@@ -103,15 +103,17 @@ fn take_chars(text: &str, cap: usize) -> String {
     text.chars().take(cap).collect()
 }
 
-pub struct EmbedderSlot(OnceLock<Result<std::sync::Arc<Embedder>, String>>);
+/// Every slot uses the same immutable bundled model in this process.
+pub struct EmbedderSlot(());
 
 impl EmbedderSlot {
     pub const fn new() -> Self {
-        Self(OnceLock::new())
+        Self(())
     }
 
     pub fn get(&self) -> Result<&std::sync::Arc<Embedder>, &str> {
-        let slot = self.0.get_or_init(|| {
+        static MODEL: OnceLock<Result<std::sync::Arc<Embedder>, String>> = OnceLock::new();
+        let slot = MODEL.get_or_init(|| {
             Embedder::load()
                 .map(std::sync::Arc::new)
                 .map_err(|e| e.to_string())

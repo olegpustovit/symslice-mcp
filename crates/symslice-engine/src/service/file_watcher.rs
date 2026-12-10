@@ -14,7 +14,7 @@ use crate::indexing::{Indexer, code_index};
 use crate::server_support::reindex_state::ReindexStateManager;
 use symslice_retrieval::embedder::EmbedderSlot;
 
-const DEBOUNCE: Duration = Duration::from_millis(150);
+const DEBOUNCE: Duration = Duration::from_millis(30);
 const POLL: Duration = Duration::from_millis(20);
 const RECONCILE_EVERY: Duration = Duration::from_secs(60);
 const RETRY_AFTER: Duration = Duration::from_secs(2);
@@ -133,11 +133,12 @@ fn run_watcher(
         return Ok(());
     }
     watcher.watch(root, RecursiveMode::Recursive)?;
+    let model = EmbedderSlot::new();
+    let _ = model.get();
     let storage = config
         .index_root()
         .canonicalize()
         .unwrap_or_else(|_| config.index_root().to_owned());
-    let mut model = EmbedderSlot::new();
     let mut periodic = Instant::now() + RETRY_AFTER;
     let mut pending = FxHashSet::default();
     let mut deadline = None;
@@ -197,9 +198,6 @@ fn run_watcher(
         let result = result.and_then(|outcome| {
             for warning in &outcome.warnings {
                 tracing::debug!(code = warning.code, %repo, message = %warning.message, "watcher indexing warning");
-            }
-            if outcome.warnings.iter().any(|warning| warning.code == "SEMANTIC_EMBED_SKIPPED") {
-                model = EmbedderSlot::new();
             }
             if let Some(warning) = outcome.warnings.iter().find(|warning| warning.code == "INDEX_FILES_FAILED") {
                 anyhow::bail!("{}", warning.message);

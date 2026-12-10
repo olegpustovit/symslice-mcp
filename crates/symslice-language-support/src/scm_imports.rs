@@ -10,6 +10,9 @@
 //! whose nested `use a::{b::C, d}` trees resist simple capture grouping)
 //! override `Language::extract_imports` with a hand-rolled walker.
 
+use std::sync::{Arc, LazyLock, RwLock};
+
+use rustc_hash::FxHashMap;
 use streaming_iterator::StreamingIterator;
 use tree_sitter::{Query, QueryCursor};
 
@@ -23,14 +26,14 @@ use crate::imports_types::{ImportEdge, deduplicate_edges};
 pub fn extract(
     source: &str,
     grammar: tree_sitter::Language,
-    query_src: &str,
+    query_src: &'static str,
 ) -> Option<Vec<ImportEdge>> {
     let tree = parse_tree(grammar.clone(), source)?;
     let root = tree.root_node();
     if root.has_error() {
         return None;
     }
-    let query = Query::new(&grammar, query_src).ok()?;
+    let query = cached_query(grammar, query_src)?;
     let mut cursor = QueryCursor::new();
     let specifier_idx = query.capture_index_for_name("specifier");
     let name_idx = query.capture_index_for_name("name");
@@ -62,6 +65,22 @@ pub fn extract(
     }
 
     Some(deduplicate_edges(edges))
+}
+
+fn cached_query(grammar: tree_sitter::Language, query_src: &'static str) -> Option<Arc<Query>> {
+    type Queries = FxHashMap<(tree_sitter::Language, &'static str), Arc<Query>>;
+    static QUERIES: LazyLock<RwLock<Queries>> = LazyLock::new(RwLock::default);
+    let key = (grammar, query_src);
+    if let Some(query) = QUERIES.read().ok()?.get(&key).cloned() {
+        return Some(query);
+    }
+    let mut cache = QUERIES.write().ok()?;
+    if let Some(query) = cache.get(&key) {
+        return Some(query.clone());
+    }
+    let query = Arc::new(Query::new(&key.0, query_src).ok()?);
+    cache.insert(key, query.clone());
+    Some(query)
 }
 
 fn unquote(s: &str) -> &str {
