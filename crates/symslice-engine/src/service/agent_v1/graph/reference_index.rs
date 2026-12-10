@@ -171,18 +171,43 @@ impl Resolver<'_> {
                 None => None,
             });
         }
-        if let Some(t) = self.target_where(&|d| d.file_path == file && !is_member(d)) {
-            return Ok(Some((Quality::Resolved, Some(t))));
-        }
-        let shadowed = self
-            .definitions
+        // Same-file definitions: the one whose container encloses the
+        // record wins; several equally close ones stay ambiguous.
+        let scope = row.enclosing.as_deref().map(enclosing_path).unwrap_or("");
+        let local: Vec<usize> = (0..self.definitions.len())
+            .filter(|&d| {
+                let def = &self.definitions[d];
+                def.file_path == file
+                    && !is_member(def)
+                    && encloses(container(&def.qualified_name), scope)
+            })
+            .collect();
+        if let Some(depth) = local
             .iter()
-            .any(|d| d.file_path == file && !is_member(d));
+            .map(|&d| container(&self.definitions[d].qualified_name).len())
+            .max()
+        {
+            let closest: Vec<usize> = local
+                .into_iter()
+                .filter(|&d| container(&self.definitions[d].qualified_name).len() == depth)
+                .collect();
+            return Ok(match closest.as_slice() {
+                [only] => self
+                    .targets
+                    .iter()
+                    .position(|t| t == only)
+                    .map(|t| (Quality::Resolved, Some(t))),
+                many if many.iter().any(|d| self.targets.contains(d)) => {
+                    Some((Quality::Ambiguous, None))
+                }
+                _ => None,
+            });
+        }
         let reachable = self
             .targets
             .iter()
             .any(|&t| !is_member(&self.definitions[t]));
-        Ok((!shadowed && reachable).then_some((Quality::Ambiguous, None)))
+        Ok(reachable.then_some((Quality::Ambiguous, None)))
     }
 
     fn classify_member(&mut self, file: &str, row: &StoredReference) -> anyhow::Result<Verdict> {
@@ -232,8 +257,32 @@ fn looks_internal(specifier: &str) -> bool {
             .any(|anchor| specifier.split("::").next() == Some(anchor))
 }
 
+/// Methods and type-level members: the container is a type (capitalised by
+/// convention in the languages indexed) or the symbol is a method. Nested
+/// functions and module items are not members.
 fn is_member(symbol: &NamedSymbol) -> bool {
-    !container(&symbol.qualified_name).is_empty() && symbol.kind != "function"
+    symbol.kind == "method"
+        || last_segment(container(&symbol.qualified_name))
+            .chars()
+            .next()
+            .is_some_and(char::is_uppercase)
+}
+
+/// Whether a definition container (`a.b`) encloses a record's scope path.
+fn encloses(container: &str, scope: &str) -> bool {
+    container.is_empty()
+        || scope == container
+        || scope
+            .strip_prefix(container)
+            .is_some_and(|rest| rest.starts_with('.'))
+}
+
+/// The qualified path of an enclosing symbol id (`path::a.b#kind` -> `a.b`).
+fn enclosing_path(id: &str) -> &str {
+    let qualified = id.split_once("::").map_or(id, |(_, rest)| rest);
+    qualified
+        .split_once('#')
+        .map_or(qualified, |(name, _)| name)
 }
 
 fn container(qualified: &str) -> &str {

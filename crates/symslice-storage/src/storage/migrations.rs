@@ -209,18 +209,22 @@ fn migrate_v11_dependency_targets(conn: &Connection) -> StorageResult<()> {
 
 fn migrate_v12_symbol_refs(conn: &Connection) -> StorageResult<()> {
     conn.execute_batch(
-        "CREATE TABLE IF NOT EXISTS symbol_refs (
-             file_path TEXT NOT NULL,
-             name TEXT NOT NULL,
+        "CREATE TABLE IF NOT EXISTS ref_files (
+             id INTEGER PRIMARY KEY,
+             file_path TEXT NOT NULL UNIQUE
+         );
+         CREATE TABLE IF NOT EXISTS symbol_refs (
+             file_id INTEGER NOT NULL,
              line INTEGER NOT NULL,
              col INTEGER NOT NULL,
-             enclosing TEXT,
+             name TEXT NOT NULL,
+             enclosing INTEGER,
              qualifier TEXT,
              specifier TEXT,
-             flags INTEGER NOT NULL
-         );
+             flags INTEGER NOT NULL,
+             PRIMARY KEY (file_id, line, col)
+         ) WITHOUT ROWID;
          CREATE INDEX IF NOT EXISTS idx_symbol_refs_name ON symbol_refs(name);
-         CREATE INDEX IF NOT EXISTS idx_symbol_refs_file ON symbol_refs(file_path);
          CREATE TABLE IF NOT EXISTS import_targets (
              source_file TEXT NOT NULL,
              specifier TEXT NOT NULL,

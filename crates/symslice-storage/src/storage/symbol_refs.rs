@@ -2,28 +2,54 @@
 //! records and the file each import specifier resolves to.
 
 use rusqlite::{Connection, OptionalExtension, params};
+use rustc_hash::FxHashMap;
 use symslice_core::StoredReference;
 
 use super::IndexStore;
 
+/// The stable id of `file` in `ref_files`, created on first use.
+fn file_id(conn: &Connection, file: &str) -> anyhow::Result<i64> {
+    conn.prepare_cached("INSERT OR IGNORE INTO ref_files (file_path) VALUES (?1)")?
+        .execute([file])?;
+    Ok(conn
+        .prepare_cached("SELECT id FROM ref_files WHERE file_path = ?1")?
+        .query_row([file], |row| row.get(0))?)
+}
+
+/// Replace the file's records. Call after its symbols are written: the
+/// enclosing symbol is stored as its `symbols.row_id`.
 pub(crate) fn replace_for_file(
     conn: &Connection,
     file: &str,
     refs: &[StoredReference],
 ) -> anyhow::Result<()> {
-    conn.prepare_cached("DELETE FROM symbol_refs WHERE file_path = ?1")?
-        .execute([file])?;
+    let id = file_id(conn, file)?;
+    conn.prepare_cached("DELETE FROM symbol_refs WHERE file_id = ?1")?
+        .execute([id])?;
+    let mut rows: FxHashMap<&str, Option<i64>> = FxHashMap::default();
+    let mut lookup = conn.prepare_cached("SELECT row_id FROM symbols WHERE id = ?1")?;
     let mut insert = conn.prepare_cached(
-        "INSERT INTO symbol_refs (file_path, name, line, col, enclosing, qualifier, specifier, flags)
+        "INSERT OR IGNORE INTO symbol_refs (file_id, line, col, name, enclosing, qualifier, specifier, flags)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
     )?;
     for row in refs {
+        let enclosing = match row.enclosing.as_deref() {
+            Some(symbol) => match rows.get(symbol) {
+                Some(found) => *found,
+                None => {
+                    let found = lookup.query_row([symbol], |r| r.get(0)).optional()?;
+                    rows.insert(symbol, found);
+                    found
+                }
+            },
+            None => None,
+        };
         insert.execute(params![
-            file,
-            row.name,
+            id,
             row.line,
             row.column,
-            row.enclosing,
+            row.name,
+            enclosing,
             row.qualifier,
             row.specifier,
             row.flags
@@ -49,7 +75,11 @@ pub(crate) fn replace_import_targets(
 }
 
 pub(crate) fn delete_for_file(conn: &Connection, file: &str) -> anyhow::Result<()> {
-    conn.prepare_cached("DELETE FROM symbol_refs WHERE file_path = ?1")?
+    conn.prepare_cached(
+        "DELETE FROM symbol_refs WHERE file_id = (SELECT id FROM ref_files WHERE file_path = ?1)",
+    )?
+    .execute([file])?;
+    conn.prepare_cached("DELETE FROM ref_files WHERE file_path = ?1")?
         .execute([file])?;
     conn.prepare_cached("DELETE FROM import_targets WHERE source_file = ?1 OR target_file = ?1")?
         .execute([file])?;
@@ -72,8 +102,11 @@ impl IndexStore {
     pub fn references_named(&self, name: &str) -> anyhow::Result<Vec<(String, StoredReference)>> {
         let conn = self.open_read_only()?;
         let mut stmt = conn.prepare_cached(
-            "SELECT file_path, line, col, enclosing, qualifier, specifier, flags
-               FROM symbol_refs WHERE name = ?1 ORDER BY file_path, line, col",
+            "SELECT f.file_path, r.line, r.col, s.id, r.qualifier, r.specifier, r.flags
+               FROM symbol_refs r
+               JOIN ref_files f ON f.id = r.file_id
+               LEFT JOIN symbols s ON s.row_id = r.enclosing
+              WHERE r.name = ?1 ORDER BY f.file_path, r.line, r.col",
         )?;
         let rows = stmt.query_map([name], |row| {
             Ok((

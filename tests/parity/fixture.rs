@@ -314,9 +314,10 @@ pub(super) fn snapshot(path: &Path) -> [Vec<String>; 6] {
         "SELECT json_array(source_file, target_file, import_fact_quality)
            FROM dependency_edges WHERE source_file != ?1 AND target_file != ?1
           ORDER BY source_file, target_file",
-        "SELECT json_array(file_path, name, line, col, enclosing, qualifier, specifier, flags)
-           FROM symbol_refs WHERE file_path != ?1
-          ORDER BY file_path, line, col, name",
+        "SELECT json_array(f.file_path, r.name, r.line, r.col, s.id, r.qualifier, r.specifier, r.flags)
+           FROM symbol_refs r JOIN ref_files f ON f.id = r.file_id
+           LEFT JOIN symbols s ON s.row_id = r.enclosing
+          WHERE f.file_path != ?1 ORDER BY f.file_path, r.line, r.col",
         "SELECT json_array(source_file, specifier, target_file)
            FROM import_targets WHERE source_file != ?1 AND target_file != ?1
           ORDER BY source_file, specifier",

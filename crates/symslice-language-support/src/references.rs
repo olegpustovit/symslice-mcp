@@ -14,6 +14,15 @@ const MAX_QUALIFIER: usize = 120;
 const SELF_NAMES: &[&str] = &["self", "this", "cls", "Self"];
 const SKIPPED: &[&str] = &["self", "this", "cls", "Self", "super", "crate"];
 const MEMBER_OPERATORS: &[&str] = &[".", "::", "->", "?."];
+/// Parent kinds whose `name` field declares rather than references.
+const DECLARATION_SUFFIXES: &[&str] = &[
+    "_item",
+    "_definition",
+    "_declaration",
+    "_spec",
+    "variant",
+    "_signature",
+];
 /// (parent kind, field) pairs whose identifiers bind a local name; "" means
 /// every direct child.
 const BINDINGS: &[(&str, &str)] = &[
@@ -88,6 +97,9 @@ struct Binding {
 struct Walk<'a> {
     source: &'a str,
     symbols: Vec<(usize, usize, &'a StoredSymbol)>,
+    /// Sweep state: next symbol to open, and the open (enclosing) ones.
+    next_symbol: usize,
+    open: Vec<usize>,
     bindings: FxHashMap<String, Binding>,
     locals: FxHashSet<(usize, String)>,
     rows: Vec<(StoredReference, Option<usize>)>,
@@ -117,6 +129,8 @@ pub fn extract(
     let mut walk = Walk {
         source,
         symbols: ordered,
+        next_symbol: 0,
+        open: Vec::new(),
         bindings: import_bindings(language, source),
         locals: FxHashSet::default(),
         rows: Vec::new(),
@@ -156,20 +170,22 @@ impl<'a> Walk<'a> {
     }
 
     /// Innermost enclosing symbol, and the innermost function-like one.
-    fn enclosing(&self, byte: usize) -> (Option<&'a StoredSymbol>, Option<usize>) {
-        let mut inner = None;
-        let mut scope = None;
-        for (index, (start, end, symbol)) in self.symbols.iter().enumerate() {
-            if *start > byte {
-                break;
-            }
-            if byte < *end {
-                inner = Some(*symbol);
-                if matches!(symbol.kind.as_str(), "function" | "method") {
-                    scope = Some(index);
-                }
-            }
+    /// Tokens arrive in source order, so open symbols form a stack.
+    fn enclosing(&mut self, byte: usize) -> (Option<&'a StoredSymbol>, Option<usize>) {
+        while let Some(&(start, _, _)) = self.symbols.get(self.next_symbol)
+            && start <= byte
+        {
+            self.open.retain(|&index| self.symbols[index].1 > start);
+            self.open.push(self.next_symbol);
+            self.next_symbol += 1;
         }
+        let symbols = &self.symbols;
+        self.open.retain(|&index| symbols[index].1 > byte);
+        let inner = self.open.last().map(|&index| self.symbols[index].2);
+        let scope =
+            self.open.iter().rev().copied().find(|&index| {
+                matches!(self.symbols[index].2.kind.as_str(), "function" | "method")
+            });
         (inner, scope)
     }
 
@@ -290,14 +306,23 @@ impl<'a> Walk<'a> {
         ));
     }
 
-    /// The name token of a definition the extractor indexed.
+    /// The name token of a declaration, indexed or not (trait signatures,
+    /// fields and variants declare names too).
     fn is_definition(&self, node: Node<'_>, text: &str) -> bool {
-        let named = node
-            .parent()
-            .and_then(|parent| parent.child_by_field_name("name"))
+        let Some(parent) = node.parent() else {
+            return false;
+        };
+        let named = parent
+            .child_by_field_name("name")
             .is_some_and(|name| name.id() == node.id());
-        named
-            && self.symbols.iter().any(|(start, end, symbol)| {
+        if !named {
+            return false;
+        }
+        let kind = parent.kind();
+        DECLARATION_SUFFIXES
+            .iter()
+            .any(|suffix| kind.ends_with(suffix))
+            || self.symbols.iter().any(|(start, end, symbol)| {
                 symbol.name == text && *start <= node.start_byte() && node.end_byte() <= *end
             })
     }
