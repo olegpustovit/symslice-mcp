@@ -65,6 +65,13 @@ jobs:
           path: ${{ runner.temp }}/macos-crash-diagnostics
           retention-days: 7
           if-no-files-found: warn
+      - name: Clean and incremental build budgets
+        if: runner.os == 'Linux'
+        env:
+          CARGO_BUILD_JOBS: '4'
+          CC: clang
+          CXX: clang++
+        run: scripts/build-gate/run build-times
       - name: self-check
         env:
           SYMSLICE_INDEX_DIR: ${{ runner.temp }}/symslice-index

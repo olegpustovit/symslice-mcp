@@ -2,7 +2,7 @@
 set -euo pipefail
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 cd "$ROOT"
-export CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS:-5}
+export CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS:-4}
 TOOLCHAIN=${CARGO_TOOLCHAIN:-+1.100.0}
 GATE_DIR="$ROOT/scripts/build-gate"
 FAIL=0
@@ -97,7 +97,7 @@ check_build_times() {
     local label="$1" budget="$2" elapsed
     shift 2
     if ! /usr/bin/time -f '%e' -o "$target/$label.seconds" \
-      cargo "$TOOLCHAIN" build --locked --target-dir "$target" "$@" >"$target/$label.log" 2>&1; then
+      cargo "$TOOLCHAIN" build --locked --workspace --target-dir "$target" "$@" >"$target/$label.log" 2>&1; then
       tail -30 "$target/$label.log"
       return 1
     fi
@@ -107,14 +107,33 @@ check_build_times() {
       || fail "$label ${elapsed}s exceeds ${budget}s budget"
   }
 
-  measure DEBUG_CLEAN "$DEBUG_CLEAN_SEC" || return
+  check_rebuild_scope() {
+    local label="$1" edited="$2" allowed="$3" log
+    log="$target/$label.log"
+    if ! grep -qE "^ *Compiling $edited v" "$log" ||
+      grep -E '^ *Compiling ' "$log" | grep -vE "^ *Compiling ($allowed) v" ||
+      grep -E '^ *Running `.*[/\\]build[-_]script[-_]build(\.exe)?`$' "$log"; then
+      fail "$label rebuilt an unexpected unit or skipped $edited (see $log)"
+    fi
+  }
+
+  measure DEBUG_CLEAN "$DEBUG_CLEAN_SEC" --timings || return
   touch crates/symslice-core/src/lib.rs
-  measure INCR_CORE "$INCR_CORE_SEC" -p symslice-core || return
+  measure INCR_CORE "$INCR_CORE_SEC" -v || return
+  check_rebuild_scope INCR_CORE symslice-core 'symslice-(core|storage|retrieval|language-support|analysis|engine|mcp)'
   touch crates/symslice-retrieval/src/lib.rs
-  measure INCR_RETRIEVAL "$INCR_RETRIEVAL_SEC" -p symslice-retrieval || return
+  measure INCR_RETRIEVAL "$INCR_RETRIEVAL_SEC" -v || return
+  check_rebuild_scope INCR_RETRIEVAL symslice-retrieval 'symslice-(retrieval|engine|mcp)'
   touch src/main.rs
-  measure INCR_TOP "$INCR_TOP_SEC" --bin symslice-mcp || return
-  measure RELEASE_CLEAN "$RELEASE_CLEAN_SEC" --release || return
+  measure INCR_TOP "$INCR_TOP_SEC" -v || return
+  check_rebuild_scope INCR_TOP symslice-mcp symslice-mcp
+  touch crates/symslice-engine/src/lib.rs
+  measure INCR_ENGINE "$INCR_ENGINE_SEC" -v || return
+  check_rebuild_scope INCR_ENGINE symslice-engine 'symslice-(engine|mcp)'
+  touch crates/symslice-language-support/src/languages/rust/mod.rs
+  measure INCR_LANGUAGE "$INCR_LANGUAGE_SEC" -v || return
+  check_rebuild_scope INCR_LANGUAGE symslice-language-support 'symslice-(language-support|analysis|engine|mcp)'
+  measure RELEASE_CLEAN "$RELEASE_CLEAN_SEC" --release --timings || return
   say "RELEASE_BYTES $(wc -c < "$target/release/symslice-mcp")"
 }
 
