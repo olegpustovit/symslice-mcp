@@ -1,0 +1,208 @@
+{
+  "commit": "c7a9b589756b3417abd6ac8ad2ffd4837e118d8b",
+  "binary_sha256": "c3db8b0a338de8e763c3458c3607900ad3a04bf126296562c9303b8f8833a403",
+  "recorded_at_utc": "2026-12-10T15:35:48.184690+00:00",
+  "machine": "Linux-6.18.33.2-microsoft-standard-WSL2-x86_64-with-glibc2.39",
+  "tool_samples": 20,
+  "cold_timeout_seconds": 600,
+  "repos": {
+    "aho-corasick": {
+      "fixture_sha": "6c0abf5681bfc30bb9d8f7f52b68a350b436fffa",
+      "tracked_files": 122,
+      "status": "ok",
+      "cold_seconds": 0.21348766799201258,
+      "peak_rss_bytes": 68657152,
+      "index_bytes": 5215001,
+      "index_sqlite_bytes": 5181440,
+      "tools": {
+        "search_keyword": {
+          "median_ms": 0.5791884905193001,
+          "p95_ms": 0.6590379925910383
+        },
+        "search_nl": {
+          "median_ms": 6.53472199337557,
+          "p95_ms": 7.559938007034361
+        },
+        "outline_file": {
+          "median_ms": 0.7275520038092509,
+          "p95_ms": 0.8333649893756956
+        },
+        "read_symbol": {
+          "median_ms": 0.4241404967615381,
+          "p95_ms": 0.4923790111206472
+        },
+        "references": {
+          "median_ms": 0.9359719988424331,
+          "p95_ms": 1.0388469963800162
+        },
+        "impact": {
+          "median_ms": 0.8081575069809332,
+          "p95_ms": 0.9402889991179109
+        },
+        "health": {
+          "median_ms": 0.5145475006429479,
+          "p95_ms": 0.5368570273276418
+        }
+      },
+      "one_file_seconds": 0.0813696870172862,
+      "index_components_bytes": {
+        "edges": 172032,
+        "dispatch": 188416,
+        "other": 65536,
+        "references": 1605632,
+        "symbols_and_lookup_indexes": 643072,
+        "vectors": 2154496,
+        "text_index": 348160
+      }
+    },
+    "ripgrep": {
+      "fixture_sha": "3e85c6c148fdce38a99ceeb9d2780dc7b03b4a4f",
+      "tracked_files": 231,
+      "status": "ok",
+      "cold_seconds": 0.6550476909906138,
+      "peak_rss_bytes": 104038400,
+      "index_bytes": 13239065,
+      "index_sqlite_bytes": 13205504,
+      "tools": {
+        "search_keyword": {
+          "median_ms": 0.7283419981831685,
+          "p95_ms": 2.526917989598587
+        },
+        "search_nl": {
+          "median_ms": 9.916090508340858,
+          "p95_ms": 12.862999981734902
+        },
+        "outline_file": {
+          "median_ms": 0.5377789930207655,
+          "p95_ms": 0.6176149763632566
+        },
+        "read_symbol": {
+          "median_ms": 0.4983990074833855,
+          "p95_ms": 0.6142539787106216
+        },
+        "references": {
+          "median_ms": 0.7068879931466654,
+          "p95_ms": 0.7850530091673136
+        },
+        "impact": {
+          "median_ms": 0.6439534918172285,
+          "p95_ms": 0.9093960106838495
+        },
+        "health": {
+          "median_ms": 0.5916349909966812,
+          "p95_ms": 0.7313220121432096
+        }
+      },
+      "one_file_seconds": 0.07118938301573507,
+      "index_components_bytes": {
+        "edges": 454656,
+        "dispatch": 425984,
+        "other": 81920,
+        "references": 4591616,
+        "symbols_and_lookup_indexes": 2347008,
+        "vectors": 5369856,
+        "text_index": 991232
+      }
+    },
+    "django": {
+      "fixture_sha": "53155300b4967a7adff142b73b32add8ade44563",
+      "tracked_files": 7109,
+      "status": "ok",
+      "cold_seconds": 7.007648155005882,
+      "peak_rss_bytes": 222191616,
+      "index_bytes": 147874586,
+      "index_sqlite_bytes": 147841024,
+      "tools": {
+        "search_keyword": {
+          "median_ms": 1.8680099892662838,
+          "p95_ms": 1.9658799865283072
+        },
+        "search_nl": {
+          "median_ms": 46.8847064912552,
+          "p95_ms": 49.95547700673342
+        },
+        "outline_file": {
+          "median_ms": 0.6962770130485296,
+          "p95_ms": 0.7810940151102841
+        },
+        "read_symbol": {
+          "median_ms": 0.6229545106180012,
+          "p95_ms": 0.9606220119167119
+        },
+        "references": {
+          "median_ms": 0.8556740067433566,
+          "p95_ms": 0.9118960006162524
+        },
+        "impact": {
+          "median_ms": 0.7695890089962631,
+          "p95_ms": 1.0225010046269745
+        },
+        "health": {
+          "median_ms": 0.6793409847887233,
+          "p95_ms": 0.7885940140113235
+        }
+      },
+      "one_file_seconds": 0.17241640901193023,
+      "index_components_bytes": {
+        "edges": 8683520,
+        "dispatch": 2760704,
+        "other": 684032,
+        "references": 32423936,
+        "symbols_and_lookup_indexes": 34996224,
+        "vectors": 52580352,
+        "text_index": 15695872
+      }
+    },
+    "kubernetes": {
+      "fixture_sha": "b63bb470f728d1215ebf2aa9c11c91ca3cdcd210",
+      "tracked_files": 32119,
+      "status": "ok",
+      "cold_seconds": 131.26944708701922,
+      "peak_rss_bytes": 283746304,
+      "index_bytes": 2029531931,
+      "index_sqlite_bytes": 2029498368,
+      "tools": {
+        "search_keyword": {
+          "median_ms": 1.9789825018960983,
+          "p95_ms": 2.0816409960389137
+        },
+        "search_nl": {
+          "status": "error",
+          "samples": 0,
+          "reason": "search {'mode': 'nl', 'query': 'schedule a pending pod', 'limit': 10}: {'error': {'category': 'transient', 'code': 'TIMEOUT', 'detail': {'budget_ms': 5000, 'hint': 'narrow the query and retry', 'tool': 'search'}, 'message': \"handler 'search' exceeded 5000ms timeout\"}, 'ok': False}"
+        },
+        "outline_file": {
+          "median_ms": 2.153409499442205,
+          "p95_ms": 2.9074359918013215
+        },
+        "read_symbol": {
+          "median_ms": 1.2368834868539125,
+          "p95_ms": 1.4992649958003312
+        },
+        "references": {
+          "median_ms": 23.540049995062873,
+          "p95_ms": 28.391009982442483
+        },
+        "impact": {
+          "median_ms": 20.861956509179436,
+          "p95_ms": 23.300144006498158
+        },
+        "health": {
+          "status": "error",
+          "samples": 0,
+          "reason": "health {'analysis': 'repo_health'}: {'error': {'category': 'transient', 'code': 'TIMEOUT', 'detail': {'budget_ms': 15000, 'hint': 'narrow the query and retry', 'tool': 'health'}, 'message': \"handler 'health' exceeded 15000ms timeout\"}, 'ok': False}"
+        }
+      },
+      "one_file_status": "Watcher never committed the edited file",
+      "index_components_bytes": {
+        "edges": 65462272,
+        "dispatch": 42225664,
+        "other": 7147520,
+        "references": 498155520,
+        "symbols_and_lookup_indexes": 572469248,
+        "vectors": 701173760,
+        "text_index": 142860288
+      }
+    }
+  }
+}

@@ -15,9 +15,9 @@ On the Django stage baseline, connection opening was 24.3% of keyword search,
 37.6% of outline and 35.3% of read. The respective SQL shares were 27.8%,
 12.0% and 3.6%. Search ranking was 6.4%. Search-specific formatting and
 response serialization were 11.4% and 9.7%. Repository freshness overhead on
-those paths was 0.1% each. The baseline sampling profiles are
-`django-search-flame.svg` and `django-read-flame.svg` in the fleet's scratch
-profile directory. Profiles record activity on both request and worker threads.
+those paths was 0.1% each. The fleet's scratch profile directory has the Django
+search, read and references flame graphs. The samplers record activity on
+both request and worker threads.
 
 ## Cold indexing profile
 
@@ -58,3 +58,18 @@ index. Grouping by the edited names makes SQLite look up just those names.
 Across two separate sets of five profiled Django edits, median dispatch
 refresh fell from 53.3 ms to 8.37 ms and median edit-to-commit fell from
 0.467 s to 0.285 s. Both runs shared the machine with other jobs.
+
+## Release ladder
+
+The [four-fixture run](results/c7a9b589756b3417abd6ac8ad2ffd4837e118d8b.json)
+used four Rayon threads and a 2 GiB systemd memory cap. Kubernetes also ran
+with the ladder's 4 GiB address-space cap. Kubernetes cold ingest took
+131.27 s at 270.6 MiB peak RSS. Its 2,029.50 MB database included 498.16 MB of
+typed-reference pages. Django used 147.84 MB of database space, including
+32.42 MB of reference pages. The Django edit committed in 0.172 s.
+
+The keyword, outline and read medians were 1.87, 0.70 and 0.62 ms on Django
+and 1.98, 2.15 and 1.24 ms on Kubernetes. Kubernetes NL search and health
+hit their request deadlines, and its watcher edit exceeded the 15 s
+observation window. The comparison gate flagged Aho-Corasick NL search and
+ripgrep disk footprint.
