@@ -228,15 +228,18 @@ fn probe_search_keyword_returns_well_formed_items() {
     let env = build_env();
     let r = env
         .svc
-        .dispatch("search", json!({ "query": "FactQuality" }))
+        .dispatch(
+            "search",
+            json!({ "query": "FactQuality", "diagnostics": true }),
+        )
         .unwrap();
     assert!(r["ok"].as_bool().unwrap(), "search failed: {r:?}");
     assert_envelope_frozen("search", &r);
     assert_tier("search", &r, TIER_DEFAULT_COLD_MS);
     let items = data(&r)
-        .get("items")
+        .get("rows")
         .and_then(Value::as_array)
-        .unwrap_or_else(|| panic!("search: data.items missing: {r:?}"));
+        .unwrap_or_else(|| panic!("search: data.rows missing: {r:?}"));
     assert!(!items.is_empty(), "search: expected at least one hit");
 }
 
@@ -245,7 +248,10 @@ fn probe_search_fuzzy_merges_into_items() {
     let env = build_env();
     let r = env
         .svc
-        .dispatch("search", json!({ "query": "FactQwality", "fuzzy": true }))
+        .dispatch(
+            "search",
+            json!({ "query": "FactQwality", "fuzzy": true, "diagnostics": true }),
+        )
         .unwrap();
     assert!(r["ok"].as_bool().unwrap(), "search fuzzy failed: {r:?}");
     assert_envelope_frozen("search.fuzzy", &r);
@@ -538,7 +544,7 @@ fn diagnostic_regex_limits_preserve_matching_lines() {
             .svc
             .dispatch(
                 "search",
-                json!({"mode":"regex", "query":"NEEDLE", "per_file_limit":cap, "limit":20}),
+                json!({"mode":"regex", "query":"NEEDLE", "per_file_limit":cap, "limit":20, "compact":false, "diagnostics":true}),
             )
             .unwrap();
         assert_tier("diagnostic.regex", &r, 150.0);

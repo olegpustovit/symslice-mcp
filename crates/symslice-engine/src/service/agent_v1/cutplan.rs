@@ -6,6 +6,7 @@
 //! enforce the frozen envelope and the 8 reliability invariants.
 
 mod live;
+mod search_output;
 pub(in crate::service) use live::dispatch_live;
 
 use serde::Deserialize;
@@ -33,6 +34,15 @@ pub struct SearchArgs {
     pub max_tokens: Option<u32>,
     #[serde(default)]
     pub fuzzy: Option<bool>,
+    pub exact_names: Option<bool>,
+    pub identifier_matching: Option<bool>,
+    pub nl_ranking: Option<bool>,
+    pub trace_frames: Option<bool>,
+    pub score_gap: Option<bool>,
+    pub compact: Option<bool>,
+    pub diagnostics: Option<bool>,
+    pub with_neighbors: Option<bool>,
+    pub cursor: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -139,7 +149,8 @@ fn freeze_envelope(value: &mut Value) {
 
 impl CodeService {
     pub(in crate::service) fn cutplan_search(&self, v: Value) -> anyhow::Result<Value> {
-        let args: SearchArgs = match serde_json::from_value(v) {
+        let started = std::time::Instant::now();
+        let args: SearchArgs = match serde_json::from_value(v.clone()) {
             Ok(a) => a,
             Err(e) => {
                 return self.error_response(
@@ -191,8 +202,14 @@ impl CodeService {
             "query": args.query,
             "query_mode": query_mode,
             "domain": domain,
-            "limit": args.limit.unwrap_or(25),
+            "limit": 50,
             "fuzzy": args.fuzzy.unwrap_or(false),
+            "exact_names": args.exact_names.unwrap_or(true),
+            "identifier_matching": args.identifier_matching.unwrap_or(true),
+            "nl_ranking": args.nl_ranking.unwrap_or(true),
+            "trace_frames": args.trace_frames.unwrap_or(true),
+            "search_neighbors": args.with_neighbors.unwrap_or(false),
+            "search_generation": true,
         });
         if let Some(uk) = unit_kinds {
             translated["unit_kinds"] = json!(uk);
@@ -204,10 +221,6 @@ impl CodeService {
                 translated["scope"] = json!(scope);
             }
         }
-        if let Some(t) = args.max_tokens {
-            translated["max_tokens"] = json!(t);
-        }
-
         if let Some(cap) = args.per_file_limit {
             translated["per_file_limit"] = json!(cap);
         }
@@ -230,7 +243,10 @@ impl CodeService {
                 items.push(tagged);
             }
         }
-        Ok(result)
+        if args.diagnostics.unwrap_or(false) {
+            result["_meta"]["timing_ms"] = json!(started.elapsed().as_secs_f64() * 1000.0);
+        }
+        Ok(search_output::render(result, &args, v))
     }
 
     // ── outline adapter ────────────────────────────────────────────────────

@@ -57,12 +57,16 @@ def is_answer(path, symbol, line, row):
             and row["start"] <= line <= row["end"])
 
 
-def rank_search(mcp, row, mode, query):
-    payload, _ = mcp.call("search", {"mode": mode, "query": query, "limit": LIMIT})
-    for rank, item in enumerate(payload["data"]["items"], 1):
-        ref = item["ref"]
-        title = ref.get("title", "").split("::")[-1]
-        if is_answer(ref["path"], title, item.get("line") or 0, row):
+def rank_search(mcp, row, mode, query, options):
+    payload, _ = mcp.call("search", {"mode": mode, "query": query, "limit": LIMIT, **options})
+    data = payload["data"]
+    if "rows" in data:
+        hits = [(data["files"][file], name, line) for file, line, _, name, *_ in data["rows"]]
+    else:
+        hits = [(item["ref"]["path"], item["ref"].get("title", ""), item.get("line"))
+                for item in data.get("items", [])]
+    for rank, (path, title, line) in enumerate(hits, 1):
+        if is_answer(path, title.split("::")[-1], line or 0, row):
             return rank, [warning["code"] for warning in payload.get("warnings", [])]
     return None, [warning["code"] for warning in payload.get("warnings", [])]
 
@@ -102,7 +106,7 @@ def metrics(rows):
     return report
 
 
-def score(binary, repo, rows, index):
+def score(binary, repo, rows, index, options):
     env = {key: value for key, value in os.environ.items() if not key.startswith("SYMSLICE_")}
     env.update(SYMSLICE_INDEX_DIR=str(index), RUST_LOG="warn")
     result = subprocess.run([binary, "ingest", repo, "--domains", "code"], env=env,
@@ -117,7 +121,7 @@ def score(binary, repo, rows, index):
             ranks = {}
             warnings = {}
             for mode, query in [("nl", row["question"]), ("keyword", " ".join(row["keywords"]))]:
-                ranks[mode], warnings[mode] = rank_search(mcp, row, mode, query)
+                ranks[mode], warnings[mode] = rank_search(mcp, row, mode, query, options)
             ranks["grep"] = rank_grep(repo, row)
             results.append({"repo": row["repo"], "answer": row["answer"], "rank": ranks, "warnings": warnings})
     return results
@@ -129,6 +133,7 @@ def main():
     parser.add_argument("--repos", type=Path, default=SCRATCH / "symslice-perf-repos")
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--repoqa-archive", type=Path, help="use a cached copy of the versioned public dataset")
+    parser.add_argument("--search-options", default={}, type=json.loads, help="JSON search arguments for ablations")
     args = parser.parse_args()
     binary = args.binary.resolve()
     benchmark = json.loads((BENCH / "results" / "42eb40cf756961cea51930839a762c3f6f0ac558.json").read_text())
@@ -149,11 +154,11 @@ def main():
             if subprocess.check_output(["git", "-C", repo, "status", "--porcelain"], text=True):
                 raise ValueError(f"{name} checkout has uncommitted changes")
             fixture_shas[name] = sha
-            groups[name] = score(binary, repo, [row for row in rows if row["repo"] == name], scratch / name)
+            groups[name] = score(binary, repo, [row for row in rows if row["repo"] == name], scratch / name, args.search_options)
             print(name, metrics(groups[name]), flush=True)
         needles, repo = repoqa_rows(args.repoqa_archive, source, scratch)
         fixture_shas["nom"] = source["fixture_sha"]
-        groups["repoqa"] = score(binary, repo, needles, scratch / "nom-index")
+        groups["repoqa"] = score(binary, repo, needles, scratch / "nom-index", args.search_options)
         print("repoqa", metrics(groups["repoqa"]), flush=True)
     handmade = [row for name, results in groups.items() if name != "repoqa" for row in results]
     report = {
@@ -161,6 +166,7 @@ def main():
         "binary_sha256": hashlib.sha256(binary.read_bytes()).hexdigest(),
         "fixture_shas": fixture_shas,
         "repoqa_version": source["version"],
+        "search_options": args.search_options,
         "metrics": {"handmade": metrics(handmade), **{name: metrics(rows) for name, rows in groups.items()}},
         "results": groups,
     }

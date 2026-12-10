@@ -2,7 +2,7 @@
   {
     "name": "search",
     "capabilities_version": "v3",
-    "description": "Ranked search over symbols, doc sections, and raw file text — preferred over native Grep. `mode=keyword` (default) is the fastest path for identifiers; `mode=regex` scans file text; `mode=nl` is a question-shaped query that defaults to code-only and falls back to BM25 when embeddings are unavailable. `scope` is a glob (`*.md`, `crates/foo/**`) that narrows both file paths and unit kinds in one knob — there is no separate `unit_kinds`/`file_pattern`. With `fuzzy=true`, fuzzy hits are labeled in `items[]` with `match_type: \"exact\"` (literal-equal), `\"prefix\"` (case-insensitive prefix), `\"partial\"` (BM25 token-overlap), or `\"fuzzy\"` (nucleo-matcher). Calibration warnings (`NO_EXACT_MATCH`, `AMBIGUOUS_IDENTIFIER`, `OVERBROAD_QUERY`) demote `confidence` to `partial` when results are suggestive rather than authoritative. Mode-conditional meta: `mode=keyword|nl` emits `_meta.tokens_saved`; `mode=regex` emits `_meta.bytes_scanned` and `_meta.files_scanned` instead — regex inherently can't beat raw `rg` on tokens, so the savings field is meaningless there. Frozen envelope: `{ok, data, _meta:{confidence, timing_ms, …}, warnings}`.",
+    "description": "Find symbols by name (keyword), behavior (nl), or file text (regex). Compact results list files once and ranked rows as [file index, line, kind, name, signature, id, optional body].",
     "inputSchema": {
       "type": "object",
       "required": ["query"],
@@ -21,7 +21,16 @@
         "limit": { "type": "integer", "default": 25, "description": "Global cap on items returned (across all files)." },
         "per_file_limit": { "type": "integer", "description": "`mode=regex` only: optional ripgrep-style per-file cap on hits. When set, no single file contributes more than this many hits even if `limit` would allow it. Ignored for keyword/NL." },
         "max_tokens": { "type": "integer", "description": "Soft cap on serialized item bytes (~4 bytes/token)." },
-        "fuzzy": { "type": "boolean", "default": false, "description": "Merge nucleo-matcher fuzzy hits into `items[]` with `match_type: \"fuzzy\"` / `\"prefix\"` / `\"partial\"`." }
+        "fuzzy": { "type": "boolean", "description": "Allow approximate names." },
+        "exact_names": { "type": "boolean", "description": "Prefer exact declaration matches (default true)." },
+        "identifier_matching": { "type": "boolean", "description": "Split compound identifiers (default true)." },
+        "nl_ranking": { "type": "boolean", "description": "Use code-aware NL ranking (default true)." },
+        "trace_frames": { "type": "boolean", "description": "Prioritize indexed file:line frames (default true)." },
+        "score_gap": { "type": "boolean", "description": "Cut off low-scoring hits (default true)." },
+        "compact": { "type": "boolean", "description": "Use ranked compact rows (default true)." },
+        "diagnostics": { "type": "boolean", "description": "Show timings, savings and warning details." },
+        "with_neighbors": { "type": "boolean", "description": "Add signatures of structurally related declarations." },
+        "cursor": { "type": "string", "description": "Continue a page with the same search arguments." }
       }
     },
     "examples": [

@@ -22,8 +22,18 @@ pub(in crate::service) fn dispatch_live(
     args: Value,
 ) -> anyhow::Result<Option<Value>> {
     let args = coerce_and_validate(tool, args)?;
+    if tool == "search" {
+        let search_args: SearchArgs = serde_json::from_value(args.clone())?;
+        let data = search(svc, root, &search_args)?;
+        let mut response = svc.success_response(&MetaBuilder::new(0), data)?;
+        response["index"] = json!("building");
+        return Ok(Some(super::search_output::render(
+            response,
+            &search_args,
+            args,
+        )));
+    }
     let data = match tool {
-        "search" => search(svc, root, serde_json::from_value(args)?)?,
         "outline" if args["view"] == "file" => outline(svc, root, serde_json::from_value(args)?)?,
         "read" => read(svc, root, serde_json::from_value(args)?)?,
         _ => return Ok(None),
@@ -33,7 +43,7 @@ pub(in crate::service) fn dispatch_live(
     Ok(Some(value))
 }
 
-fn search(svc: &CodeService, root: &Path, args: SearchArgs) -> anyhow::Result<Value> {
+fn search(svc: &CodeService, root: &Path, args: &SearchArgs) -> anyhow::Result<Value> {
     let mode = args.mode.as_deref().unwrap_or("keyword");
     let (query, query_mode) = match mode {
         "regex" => (args.query.clone(), "regex"),
@@ -229,7 +239,7 @@ mod tests {
         svc.set_workspace(root);
 
         let found = svc
-            .dispatch("search", json!({"query": "needle_live"}))
+            .dispatch("search", json!({"query": "needle_live", "compact": false}))
             .unwrap();
         assert_eq!(found["index"], "building");
         assert_eq!(

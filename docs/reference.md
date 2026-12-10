@@ -183,7 +183,11 @@ from the index, so a Rust enum is `#type` (for example
 | `impact` | `analysis` = `blast_radius` \| `rename_safety`; `ref` | `new_name` (rename); `limit` (50) | Files that use a symbol; rename coverage and name collisions |
 | `health` | `analysis` = `quality_signal` \| `hotspots` \| `dead_code` \| `repo_health` \| `test_gaps` | `scope`; `top_n`; `min_confidence`; `include_tests`; `max_tokens` | Agent-readiness dimensions, churn × complexity hotspots, dead-code and heuristic test-gap candidates |
 
-Regex search returns matching lines; `per_file_limit` caps each file and `limit` caps the total. Omitted lines produce `TRUNCATED`.
+Keyword search checks exact declarations first, including `Type::method` and `Type.method`. A unique declaration includes its body when it fits. Unmatched code-shaped names return `NO_MATCH`. Use `fuzzy=true` for approximate names. Natural-language search ranks code candidates and promotes indexed locations named in a stack trace.
+
+Search lists each path in `data.files` and preserves result rank in `data.rows`. Each row contains the file index, line, kind, name, signature and ID, then an optional body and flags. Pass `compact=false` for object rows in `data.items`, `diagnostics=true` for timing and savings estimates, or `with_neighbors=true` for related signatures. Send the cursor with the original arguments to continue through the candidate list. Restart the query if the index changes and the tool returns `STALE_SEARCH_CURSOR`.
+
+Regex search returns matching lines. `per_file_limit` caps each file and `limit` caps the total. Omitted lines produce `TRUNCATED`.
 
 ## Trust contract
 

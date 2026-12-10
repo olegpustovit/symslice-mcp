@@ -14,6 +14,43 @@ use super::row_utils::{
 use super::types::SearchCandidate;
 
 impl IndexStore {
+    /// Exact declaration matches, independent of FTS tokenization and caps.
+    pub fn search_exact_symbols(
+        &self,
+        query: &str,
+        kind: Option<&str>,
+        scope: Option<&str>,
+        exclude: &[String],
+    ) -> anyhow::Result<Vec<SearchSymbol>> {
+        let mut sql = String::from(
+            "SELECT id, kind, name, file_path, start_line, signature, summary
+             FROM symbols s WHERE (s.name = ? OR s.qualified_name = ? OR s.qualified_name = ?)",
+        );
+        let mut params = vec![
+            query.to_owned().into(),
+            query.to_owned().into(),
+            query.replace("::", ".").into(),
+        ];
+        if let Some(kind) = kind {
+            sql.push_str(" AND s.kind = ?");
+            params.push(kind.to_owned().into());
+        }
+        if let Some(scope) = scope.filter(|scope| scope.contains(['*', '?'])) {
+            sql.push_str(" AND s.file_path GLOB ?");
+            params.push(scope.to_owned().into());
+        } else {
+            push_scope_clause(&mut sql, &mut params, "s.file_path", scope);
+        }
+        push_exclude_clause(&mut sql, &mut params, "s.file_path", exclude);
+        sql.push_str(" ORDER BY s.file_path, s.start_line, s.id LIMIT 50");
+        let conn = self.open_read_only()?;
+        let mut stmt = conn.prepare_cached(&sql)?;
+        let rows = stmt.query_map(rusqlite::params_from_iter(params.iter()), |row| {
+            search_symbol_from_row(row, 1.0)
+        })?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
+    }
+
     pub fn search_symbols(
         &self,
         query: &str,

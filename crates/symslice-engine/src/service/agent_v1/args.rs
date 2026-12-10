@@ -42,6 +42,18 @@ pub struct CatalogSourcesArgs {
 
 #[derive(Debug, Deserialize, Serialize)]
 pub struct SearchCatalogArgs {
+    #[serde(default)]
+    pub exact_names: Option<bool>,
+    #[serde(default)]
+    pub identifier_matching: bool,
+    #[serde(default)]
+    pub nl_ranking: bool,
+    #[serde(default)]
+    pub trace_frames: bool,
+    #[serde(default)]
+    pub search_neighbors: bool,
+    #[serde(default)]
+    pub search_generation: bool,
     pub source_id: String,
     pub query: String,
     #[serde(default)]

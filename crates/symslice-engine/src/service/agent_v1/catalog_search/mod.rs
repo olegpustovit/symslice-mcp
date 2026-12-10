@@ -5,6 +5,7 @@ mod files;
 mod fuzzy;
 mod intent;
 mod plan;
+mod ranking;
 mod response;
 mod semantic;
 
@@ -455,9 +456,16 @@ impl CodeService {
             let name_only = args.name_only.unwrap_or(false)
                 && args.query_mode.as_deref().unwrap_or("keyword") == "keyword";
             name_only_applied = name_only;
+            let nl = args.query_mode.as_deref() == Some("natural_language");
+            let terms = ranking::query_terms(&args.query, nl && args.nl_ranking);
+            let prepared_query = if args.identifier_matching && !terms.is_empty() {
+                terms.join(" ")
+            } else {
+                args.query.clone()
+            };
             let mut symbols = self.run_search_ex(
                 store,
-                args.query.clone(),
+                prepared_query,
                 scope.cloned(),
                 exclude,
                 args.kind.clone(),
@@ -599,6 +607,60 @@ impl CodeService {
                 Err(e) => return self.error_response(&MetaBuilder::new(0), e),
             };
 
+        let generation = |code: Option<&IndexStore>, docs: Option<&DocStore>| match (code, docs) {
+            (Some(store), _) => store.current_index_version().ok(),
+            (_, Some(store)) => store.current_index_version().ok(),
+            _ => None,
+        };
+        let before = args
+            .search_generation
+            .then(|| generation(code_store.as_ref(), doc_store.as_ref()))
+            .flatten();
+        if let Some(store) = code_store.as_ref()
+            && plan.query_mode_effective == "keyword"
+            && plan.flags.want_symbol
+            && args.exact_names == Some(true)
+            && !args.fuzzy.unwrap_or(false)
+            && ranking::identifier(&args.query)
+            && plan.output_mode == "items"
+        {
+            let query = args.query.trim();
+            let rows = store.search_exact_symbols(
+                query,
+                args.kind.as_deref(),
+                plan.scope.as_deref(),
+                args.exclude.as_deref().unwrap_or(&[]),
+            )?;
+            if !rows.is_empty()
+                || query.contains(['_', '.', ':'])
+                || query
+                    .chars()
+                    .any(|c| c.is_uppercase() || c.is_ascii_digit())
+            {
+                let hits: Vec<_> = rows
+                    .iter()
+                    .map(|row| {
+                        self.checked_symbol_hit(store, &args.source_id, row, rows.len() == 1, 0)
+                    })
+                    .collect();
+                let mut result = self.success_response_with_meta_extra(
+                    &MetaBuilder::new(0).with_confidence(Confidence::Safe),
+                    json!({"items":hits}),
+                    warnings,
+                    Vec::new(),
+                )?;
+                if rows.is_empty() {
+                    result["warnings"] = json!([{"code":"NO_MATCH"}]);
+                }
+                if before == generation(Some(store), None) {
+                    result["_search_generation"] = json!(before);
+                }
+                if args.search_neighbors {
+                    result["data"]["neighbors"] = json!(ranking::neighbors(store, &hits));
+                }
+                return Ok(result);
+            }
+        }
         let mut items: Vec<Value> = Vec::new();
         // ROADMAP P1.4: when `fuzzy=true` is explicit, the fuzzy lane is
         // populated alongside (not inside) the exact `items` lane.
@@ -688,11 +750,51 @@ impl CodeService {
             let p = apply_intent_doc_penalty(&mut items, plan.query_intent);
             (p.multiplier, p.rank_demotion)
         };
-        if plan.query_mode_effective == "natural_language" {
+        let nl = plan.query_mode_effective == "natural_language";
+        if (nl && args.nl_ranking)
+            || (!nl && args.identifier_matching && plan.query_mode_effective == "keyword")
+        {
+            ranking::prioritize(&mut items, &ranking::query_terms(&args.query, nl), nl);
+        } else if nl {
             if !args.include_tests.unwrap_or(false) {
                 drop_tests(&mut items);
             }
             apply_directory_prior(&mut items);
+        }
+
+        if args.trace_frames
+            && plan.flags.want_symbol
+            && let Some(store) = code_store.as_ref()
+        {
+            let mut ids = Vec::new();
+            for (file, line) in ranking::frames(&args.query, &store.root_path()?) {
+                if let Some(scope) = plan.scope.as_deref() {
+                    let within = if scope.contains(['*', '?']) {
+                        globset::Glob::new(scope)
+                            .is_ok_and(|glob| glob.compile_matcher().is_match(&file))
+                    } else {
+                        file.contains(scope)
+                    };
+                    if !within {
+                        continue;
+                    }
+                }
+                if let Some(id) = store.symbol_id_at_location(&file, line)?
+                    && !ids.contains(&id)
+                {
+                    ids.push(id);
+                }
+            }
+            let mut rows = store.search_symbols_by_ids(&ids)?;
+            rows.sort_by_key(|row| ids.iter().position(|id| id == &row.id));
+            let mut pinned = Vec::new();
+            for mut row in rows {
+                row.score = 1.0;
+                pinned.push(self.checked_symbol_hit(store, &args.source_id, &row, false, 0));
+            }
+            pinned.append(&mut items);
+            dedupe_by_stable_id(&mut pinned);
+            items = pinned;
         }
 
         // ROADMAP P2.1: when a hybrid search returns only doc-section hits
@@ -779,7 +881,22 @@ impl CodeService {
             counts,
             fuzzy_items,
         };
-        format_output(self, &fmt_ctx, items, &timer, warnings, extra)
+        let neighbors = if args.search_neighbors {
+            code_store
+                .as_ref()
+                .map(|store| ranking::neighbors(store, &items))
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        let mut response = format_output(self, &fmt_ctx, items, &timer, warnings, extra)?;
+        if !neighbors.is_empty() {
+            response["data"]["neighbors"] = json!(neighbors);
+        }
+        if before.is_some() && before == generation(code_store.as_ref(), doc_store.as_ref()) {
+            response["_search_generation"] = json!(before);
+        }
+        Ok(response)
     }
 
     fn run_count_pass(
@@ -914,7 +1031,7 @@ impl CodeService {
         // regex callers asked for a literal match; we don't second-guess
         // their ordering. See `apply_nl_rerank` for the rules and the
         // cross-encoder follow-up note.
-        if plan.query_mode_effective == "natural_language" {
+        if plan.query_mode_effective == "natural_language" && !args.nl_ranking {
             dense::apply_nl_rerank(items, &args.query);
         }
         Ok(true)
