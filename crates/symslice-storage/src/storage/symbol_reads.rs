@@ -22,7 +22,7 @@ use super::row_utils::symbol_record_from_row;
 /// Symbol id format: `<file_path>::<segment>(.<segment>)*#<kind>`. The
 /// segments encode nesting; we walk parent prefixes and drop the row when
 /// any ancestor matches a known function/method in this file.
-fn filter_function_local(rows: Vec<Value>) -> Vec<Value> {
+pub fn filter_function_local(rows: Vec<Value>) -> Vec<Value> {
     use std::collections::HashSet;
 
     let function_paths: HashSet<String> = rows

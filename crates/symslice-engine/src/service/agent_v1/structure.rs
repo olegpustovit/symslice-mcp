@@ -131,6 +131,43 @@ impl CodeService {
         self.success_response(&timer, body)
     }
 
+    #[tracing::instrument(level = "debug", name = "query_freshness_outline", skip_all)]
+    fn checked_file_outline(
+        &self,
+        store: &IndexStore,
+        path: &str,
+        indexed: Vec<Value>,
+    ) -> anyhow::Result<Vec<Value>> {
+        let Some(expected_hash) = store.file_content_hash(path)? else {
+            return Ok(indexed);
+        };
+        let root = store.root_path()?;
+        let (source, _) = symslice_storage::source_file::read_source(&root, path)
+            .map_err(|error| crate::service::code_tools::source_read_error(path, error))?;
+        if blake3::hash(source.as_bytes()).to_hex().as_str() == expected_hash {
+            return Ok(indexed);
+        }
+        let registry = self.indexer().registry_for(&root);
+        let Some(language) = registry.for_path(Path::new(path)) else {
+            return Ok(Vec::new());
+        };
+        let rows = language
+            .extract_symbols(path, &source)?
+            .into_iter()
+            .map(|symbol| {
+                json!({
+                    "id": symbol.id,
+                    "kind": symbol.kind,
+                    "name": symbol.name,
+                    "signature": symbol.signature,
+                    "line": symbol.start_line,
+                    "end_line": symbol.end_line,
+                })
+            })
+            .collect();
+        Ok(symslice_storage::storage::filter_function_local(rows))
+    }
+
     fn structure_file_outline(&self, args: &InspectStructureArgs) -> anyhow::Result<Value> {
         let (store, timer) = match self.setup_repo_call(args)? {
             Ok(pair) => pair,
@@ -156,15 +193,12 @@ impl CodeService {
             let languages = store.file_languages_batch(&refs)?;
             let mut results = Vec::with_capacity(paths.len());
             for p in paths {
-                let symbols = outlines.remove(p.as_str()).unwrap_or_default();
+                let indexed = outlines.remove(p.as_str()).unwrap_or_default();
                 let lang = languages.get(p.as_str()).cloned().unwrap_or_default();
-                let count = symbols.len();
-                results.push(json!({
-                    "file": p,
-                    "language": lang,
-                    "items": symbols,
-                    "symbol_count": count,
-                }));
+                results.push(match self.checked_file_outline(&store, p, indexed) {
+                    Ok(symbols) => json!({"file": p, "language": lang, "symbol_count": symbols.len(), "items": symbols}),
+                    Err(error) => json!({"file": p, "language": lang, "symbol_count": 0, "items": [], "error": error.to_string()}),
+                });
             }
             return self.success_response(
                 &timer,
@@ -188,7 +222,7 @@ impl CodeService {
         let bytes_opt = store.file_bytes(p)?;
         let raw_bytes = bytes_opt.unwrap_or(0);
         let timer = MetaBuilder::new(raw_bytes).with_confidence(Confidence::Safe);
-        let symbols = store.file_outline(p)?;
+        let symbols = self.checked_file_outline(&store, p, store.file_outline(p)?)?;
         let lang = store.file_language(p)?.unwrap_or_default();
         let mut warnings: Vec<Value> = Vec::new();
         if bytes_opt.is_none() {
@@ -211,6 +245,34 @@ impl CodeService {
             }),
             warnings,
         )
+    }
+}
+
+#[cfg(test)]
+mod freshness_tests {
+    use super::*;
+
+    #[test]
+    fn outline_uses_live_symbols_before_the_next_generation() {
+        let folder = tempfile::tempdir().unwrap();
+        let root = folder.path().canonicalize().unwrap();
+        let path = root.join("a.py");
+        std::fs::write(&path, "def old(): pass\n").unwrap();
+        let config = crate::config::AppConfig::new(root.join("index"));
+        let service = CodeService::new(config.clone()).unwrap();
+        let outcome =
+            crate::indexing::code_index::index_workspace(&config, &root, service.indexer())
+                .unwrap();
+        let store = IndexStore::open_existing(config.repo_db_path(&outcome.summary.repo))
+            .unwrap()
+            .unwrap();
+        let before = store.file_outline("a.py").unwrap();
+        assert_eq!(before[0]["name"], "old");
+        std::fs::write(&path, "def new(): pass\n").unwrap();
+        let after = service
+            .checked_file_outline(&store, "a.py", before)
+            .unwrap();
+        assert_eq!(after[0]["name"], "new");
     }
 }
 

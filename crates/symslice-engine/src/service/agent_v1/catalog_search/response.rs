@@ -1,7 +1,9 @@
 //! `search_catalog` response shaping: offset, `max_tokens` packing, server
 //! byte cap, and mode-specific JSON envelope (items / count / files_with_matches).
 
+use rustc_hash::FxHashMap;
 use serde_json::{Value, json};
+use symslice_storage::{source_file::read_source, storage::IndexStore};
 
 use crate::service::CodeService;
 use crate::service::agent_v1::util::pack_catalog_items_to_token_budget;
@@ -25,6 +27,7 @@ const MAX_RESPONSE_BYTES: usize = 24_000;
 const BYTE_CAP_ITEM_FLOOR: usize = 3;
 
 pub(super) struct FormatCtx<'a> {
+    pub(super) store: Option<&'a IndexStore>,
     pub(super) output_mode: &'a str,
     pub(super) query: &'a str,
     pub(super) query_mode_effective: &'a str,
@@ -37,6 +40,53 @@ pub(super) struct FormatCtx<'a> {
     /// Empty when the caller did not ask for fuzzy or the fuzzy lane has
     /// nothing to report.
     pub(super) fuzzy_items: Vec<Value>,
+}
+
+#[tracing::instrument(level = "debug", name = "query_freshness_search", skip_all)]
+pub(super) fn check_symbol_paths(
+    store: Option<&IndexStore>,
+    page: &mut [Value],
+    fuzzy: &mut [Value],
+) -> anyhow::Result<bool> {
+    let Some(store) = store else {
+        return Ok(false);
+    };
+    if page.is_empty() && fuzzy.is_empty() {
+        return Ok(false);
+    }
+    let root = store.root_path()?;
+    let mut current = FxHashMap::default();
+    let mut stale = false;
+    for hit in page.iter_mut().chain(fuzzy) {
+        let Some(id) = hit.pointer("/ref/id").and_then(Value::as_str) else {
+            continue;
+        };
+        let Some((_, kind)) = id.rsplit_once('#') else {
+            continue;
+        };
+        if kind == "file"
+            || kind
+                .strip_prefix('h')
+                .is_some_and(|level| level.parse::<u8>().is_ok())
+        {
+            continue;
+        }
+        let Some(path) = hit.pointer("/ref/path").and_then(Value::as_str) else {
+            continue;
+        };
+        let fresh = current.entry(path.to_owned()).or_insert_with(|| {
+            let Ok(Some(hash)) = store.file_content_hash(path) else {
+                return false;
+            };
+            read_source(&root, path)
+                .is_ok_and(|(source, _)| blake3::hash(source.as_bytes()).to_hex().as_str() == hash)
+        });
+        if !*fresh {
+            hit["source_drift"] = json!(true);
+            stale = true;
+        }
+    }
+    Ok(stale)
 }
 
 /// Format collected items for count / files_with_matches / items modes.
@@ -162,19 +212,24 @@ pub(super) fn format_output(
                 }));
             }
 
+            let mut fuzzy_items = ctx.fuzzy_items.clone();
+            let stale = check_symbol_paths(ctx.store, &mut items, &mut fuzzy_items)?;
+            if stale {
+                warnings.push(json!({"code": "SOURCE_DRIFT", "message": "One or more files changed since indexing."}));
+            }
             let meta_truncated = !truncated_by.is_empty();
             let mut data = json!({
                 "items": items,
                 "total_matches": total_matches,
                 "total_files_with_matches": total_files_with_matches,
             });
-            if !ctx.fuzzy_items.is_empty()
+            if !fuzzy_items.is_empty()
                 && let Value::Object(ref mut map) = data
             {
                 // ROADMAP P1.4: two-lane response — exact BM25 hits live in
                 // `items`, fuzzy candidates live in `fuzzy` so the agent can
                 // pick without string-matching `match_type`.
-                map.insert("fuzzy".to_string(), json!(ctx.fuzzy_items.clone()));
+                map.insert("fuzzy".to_string(), json!(fuzzy_items));
             }
             if meta_truncated && let Value::Object(ref mut map) = data {
                 map.insert("truncated".to_string(), json!(true));
@@ -200,7 +255,12 @@ pub(super) fn format_output(
                 }
             }
 
-            svc.success_response_with_meta_extra(timer, data, warnings, extra)
+            let mut response =
+                svc.success_response_with_meta_extra(timer, data, warnings, extra)?;
+            if stale && response["_meta"]["confidence"] == "safe" {
+                response["_meta"]["confidence"] = json!("partial");
+            }
+            Ok(response)
         }
     }
 }

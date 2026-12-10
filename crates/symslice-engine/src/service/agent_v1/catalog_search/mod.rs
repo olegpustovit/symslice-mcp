@@ -30,7 +30,7 @@ use intent::apply_intent_doc_penalty;
 use plan::{
     CodeSideStats, KindFlags, LexicalStats, MetaExtras, SearchCounts, SearchPlan, build_meta_extras,
 };
-use response::{FormatCtx, format_output};
+use response::{FormatCtx, check_symbol_paths, format_output};
 use semantic::{run_dense_lane, semantic_fallback_warning};
 
 /// File-class prior applied to natural-language search results. Items are
@@ -645,8 +645,14 @@ impl CodeService {
                     })
                     .collect();
                 hits.sort_by_key(item_file_class);
+                let stale = check_symbol_paths(Some(store), &mut hits, &mut [])?;
+                if stale {
+                    warnings.push(json!({"code": "SOURCE_DRIFT"}));
+                }
                 let confidence = if rows.len() > 1 {
                     warnings.push(json!({"code":"AMBIGUOUS_IDENTIFIER"}));
+                    Confidence::Partial
+                } else if stale {
                     Confidence::Partial
                 } else {
                     Confidence::Safe
@@ -889,6 +895,7 @@ impl CodeService {
         });
 
         let fmt_ctx = FormatCtx {
+            store: code_store.as_ref(),
             output_mode: &plan.output_mode,
             query: &args.query,
             query_mode_effective: &plan.query_mode_effective,

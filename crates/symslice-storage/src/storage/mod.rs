@@ -29,7 +29,7 @@ pub use index_store::IndexWrite;
 pub use repo_summary::RepoMetadata;
 pub use schema::EMBEDDING_DIM;
 pub use snapshot_store::QualitySnapshot;
-pub use symbol_reads::is_in_skip_dir;
+pub use symbol_reads::{filter_function_local, is_in_skip_dir};
 pub use symbol_record::{SymbolMetadata, SymbolRecord};
 pub use symbol_refs::NamedSymbol;
 pub use types::{AnalysisSymbol, RetrievedSymbol, SearchSymbol, SymbolSourceRecord};
