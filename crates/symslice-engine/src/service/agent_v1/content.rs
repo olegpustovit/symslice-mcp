@@ -184,7 +184,7 @@ impl CodeService {
             }
         };
         *raw_bytes += source.len() as u64;
-        let sections = symslice_retrieval::sections::extract_sections(path, &source);
+        let (source, sections) = symslice_retrieval::sections::extract_section_view(path, source);
         let target = sections.into_iter().find(|s| {
             s.heading.eq_ignore_ascii_case(heading) || s.heading_path.eq_ignore_ascii_case(heading)
         });

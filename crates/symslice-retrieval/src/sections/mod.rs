@@ -48,31 +48,48 @@ pub struct Section {
 /// in practice).  For `.txt`, further falls back to paragraph splitting.
 /// For `.ipynb`, preprocesses notebook JSON into Markdown first.
 pub fn extract_sections(file_path: &str, source: &str) -> Vec<Section> {
+    if let Some(view) = markdown_view(file_path, source) {
+        return extract_markdown_sections(file_path, &view);
+    }
+    extract_native_sections(file_path, source)
+}
+
+/// The text the section byte and line coordinates refer to.
+pub fn extract_section_view(file_path: &str, source: String) -> (String, Vec<Section>) {
+    if let Some(view) = markdown_view(file_path, &source) {
+        let sections = extract_markdown_sections(file_path, &view);
+        (view, sections)
+    } else {
+        let sections = extract_native_sections(file_path, &source);
+        (source, sections)
+    }
+}
+
+fn markdown_view(file_path: &str, source: &str) -> Option<String> {
     let lower = file_path.to_ascii_lowercase();
     if lower.ends_with(".ipynb") {
-        let (md, _lang) = preprocess_notebook(source);
-        if md.is_empty() {
-            return Vec::new();
-        }
-        return extract_markdown_sections(file_path, &md);
+        return Some(preprocess_notebook(source).0);
     }
     if lower.ends_with(".html") || lower.ends_with(".htm") {
-        return extract_html_sections(file_path, source);
+        return Some(convert_html_to_markdown(source));
     }
     if (lower.ends_with(".yaml") || lower.ends_with(".yml") || lower.ends_with(".json"))
         && sniff_openapi(source, file_path)
     {
-        let md = convert_openapi(source);
-        if !md.is_empty() {
-            return extract_markdown_sections(file_path, &md);
+        let markdown = convert_openapi(source);
+        if !markdown.is_empty() {
+            return Some(markdown);
         }
     }
     if lower.ends_with(".json") {
-        let md = convert_json(source, file_path);
-        if !md.is_empty() {
-            return extract_markdown_sections(file_path, &md);
-        }
+        let markdown = convert_json(source, file_path);
+        return (!markdown.is_empty()).then_some(markdown);
     }
+    None
+}
+
+fn extract_native_sections(file_path: &str, source: &str) -> Vec<Section> {
+    let lower = file_path.to_ascii_lowercase();
     if lower.ends_with(".rst") {
         let native = extract_rst_sections(file_path, source);
         if native.is_empty() {

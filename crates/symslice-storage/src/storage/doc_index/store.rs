@@ -74,7 +74,7 @@ impl DocStore {
             file.content_hash
         ])?;
         for section in &file.sections {
-            Self::insert_section(tx, section, &file.source)?;
+            Self::insert_section(tx, section, file)?;
         }
         Ok(())
     }
@@ -118,9 +118,10 @@ impl DocStore {
     fn insert_section(
         tx: &Transaction<'_>,
         section: &DocSectionInput,
-        source: &str,
+        file: &DocFileUpdate,
     ) -> anyhow::Result<()> {
-        let content_text = source
+        let content_text = file
+            .source
             .get(section.start_byte..section.end_byte)
             .unwrap_or("");
         tx.prepare_cached(
@@ -142,7 +143,7 @@ impl DocStore {
             section.start_byte as i64,
             section.end_byte as i64,
             section.content_hash,
-            source.len() as i64,
+            file.size_bytes as i64,
         ])?;
         Ok(())
     }

@@ -420,7 +420,7 @@ fn reconcile_with(
     }
     if files_reindexed > 0 || !removed.is_empty() || invalidate {
         diagnostics.record("dispatch_roots_start", None, counts);
-        if let Err(error) = super::dispatch_cache::populate(&store) {
+        if let Err(error) = super::dispatch_cache::populate(&store, checkpoint) {
             tracing::debug!(?error, "dispatch roots cache population failed");
         }
         diagnostics.record("dispatch_roots_end", None, counts);

@@ -7,7 +7,11 @@ use symslice_storage::storage::{
     dispatch_roots::{DispatchRoot, DispatchStrength},
 };
 
-pub(super) fn populate(store: &IndexStore) -> anyhow::Result<()> {
+pub(super) fn populate(
+    store: &IndexStore,
+    checkpoint: &dyn Fn() -> anyhow::Result<()>,
+) -> anyhow::Result<()> {
+    checkpoint()?;
     let symbols = store.dispatch_definitions()?;
     let mut definitions: FxHashMap<&str, FxHashSet<&str>> = FxHashMap::default();
     let is_test = symslice_language_support::is_test_file;
@@ -20,6 +24,7 @@ pub(super) fn populate(store: &IndexStore) -> anyhow::Result<()> {
     if !definitions.is_empty() {
         let root = store.root_path()?;
         for (path, fingerprint) in store.file_fingerprints()? {
+            checkpoint()?;
             if is_test(&path) {
                 continue;
             }

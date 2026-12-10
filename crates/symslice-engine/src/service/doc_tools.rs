@@ -109,53 +109,51 @@ impl CodeService {
             symslice_storage::source_file::read_source(&record.root_path, &record.file_path)
                 .map_err(|error| super::code_tools::source_read_error(&record.file_path, error))?;
         let drift = blake3::hash(source.as_bytes()).to_hex().as_str() != record.file_hash;
-        let (start_byte, end_byte, start_line, end_line, heading, level) = if drift {
-            let live = symslice_retrieval::sections::extract_sections(&record.file_path, &source)
-                .into_iter()
-                .find(|section| section.id == section_id)
-                .ok_or_else(|| {
-                    ToolError::new(
-                        ToolErrorCategory::Transient,
-                        "STALE_ID",
-                        format!("Section '{section_id}' could not be located in the live file."),
-                        json!({ "id": section_id }),
-                    )
-                })?;
-            (
-                live.start_byte,
-                live.end_byte,
-                live.start_line,
-                live.end_line,
-                live.heading,
-                live.level,
-            )
-        } else {
-            (
-                record.start_byte,
-                record.end_byte,
-                record.start_line,
-                record.end_line,
-                record.heading,
-                record.level,
+        let raw_span_matches = source
+            .get(record.start_byte..record.end_byte)
+            .is_some_and(|body| {
+                blake3::hash(body.as_bytes()).to_hex().as_str() == record.content_hash
+            });
+        let stale_section = || {
+            ToolError::new(
+                ToolErrorCategory::Transient,
+                "STALE_ID",
+                format!("Section '{section_id}' could not be located in the live file."),
+                json!({ "id": section_id }),
             )
         };
-        // Notebook and OpenAPI offsets are expressed in generated Markdown.
-        // Keep the existing indexed representation only at the checked hash.
-        let body = if drift {
-            source.get(start_byte..end_byte).ok_or_else(|| {
-                ToolError::new(
-                    ToolErrorCategory::Transient,
-                    "STALE_ID",
-                    "Live section offsets are unavailable.",
-                    json!({ "id": section_id }),
+        let (view, start_byte, end_byte, start_line, end_line, heading, level) =
+            if drift || !raw_span_matches {
+                let (view, sections) =
+                    symslice_retrieval::sections::extract_section_view(&record.file_path, source);
+                let live = sections
+                    .into_iter()
+                    .find(|section| section.id == section_id)
+                    .ok_or_else(stale_section)?;
+                (
+                    view,
+                    live.start_byte,
+                    live.end_byte,
+                    live.start_line,
+                    live.end_line,
+                    live.heading,
+                    live.level,
                 )
-            })?
-        } else {
-            &record.content_text
-        };
+            } else {
+                (
+                    source,
+                    record.start_byte,
+                    record.end_byte,
+                    record.start_line,
+                    record.end_line,
+                    record.heading,
+                    record.level,
+                )
+            };
+        let body = view.get(start_byte..end_byte).ok_or_else(stale_section)?;
         let content_hash = blake3::hash(body.as_bytes()).to_hex().to_string();
         let (line, end_line, content) = if context > 0 {
-            super::helpers::expand_context(&source, start_line, end_line, context)
+            super::helpers::expand_context(&view, start_line, end_line, context)
         } else {
             (start_line, end_line, body.to_owned())
         };
@@ -277,5 +275,38 @@ impl CodeService {
                 message: format!("Doc source '{repo}' has not been indexed."),
                 detail: json!({ "source_id": repo }),
             })
+    }
+}
+
+#[cfg(test)]
+mod live_section_tests {
+    use super::*;
+
+    #[test]
+    fn live_html_section_uses_the_converted_texts_offsets() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().canonicalize().unwrap();
+        let doc = root.join("guide.html");
+        std::fs::write(&doc, "<h1>Usage</h1><p>old body</p>").unwrap();
+        let path = root.join("docs/index.sqlite3");
+        crate::indexing::doc_index::index_local_docs(path.clone(), &root).unwrap();
+        let store = DocStore::open(path).unwrap();
+        let record = store.all_sections().unwrap().remove(0);
+        std::fs::write(
+            &doc,
+            "<h1>Preface</h1><p>other</p><h1>Usage</h1><p>current body</p>",
+        )
+        .unwrap();
+        let service = CodeService::new(crate::config::AppConfig::new(root.join("index"))).unwrap();
+        let section = service
+            .retrieve_section(&store, &record.id, false, 0)
+            .unwrap();
+        assert_eq!(section.source_drift, Some(true));
+        assert!(section.line > record.start_line);
+        assert!(
+            section.content.contains("current body"),
+            "{}",
+            section.content
+        );
     }
 }

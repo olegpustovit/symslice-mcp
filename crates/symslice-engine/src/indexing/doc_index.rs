@@ -9,7 +9,7 @@ use ignore::WalkBuilder;
 use rustc_hash::FxHashSet;
 
 use symslice_language_support::is_default_excluded;
-use symslice_retrieval::sections::{Section, extract_sections, is_doc_file};
+use symslice_retrieval::sections::{Section, extract_section_view, is_doc_file};
 use symslice_storage::db::SKIP_DIRS;
 use symslice_storage::storage::doc_index::{
     DocFileUpdate, DocIndexSummary, DocSectionInput, DocStore,
@@ -104,10 +104,8 @@ where
             continue;
         }
 
-        let sections = extract_sections(&relative_path, &source)
-            .into_iter()
-            .map(section_to_input)
-            .collect();
+        let (source, sections) = extract_section_view(&relative_path, source);
+        let sections = sections.into_iter().map(section_to_input).collect();
 
         let format = if relative_path.ends_with(".md") || relative_path.ends_with(".markdown") {
             "markdown"

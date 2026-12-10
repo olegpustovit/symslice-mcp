@@ -120,7 +120,7 @@ impl IndexStore {
     }
 
     pub fn current_index_version(&self) -> anyhow::Result<u32> {
-        let conn = self.open_connection()?;
+        let conn = self.open_read_only()?;
         Ok(conn
             .query_row("SELECT index_version FROM repo_info LIMIT 1", [], |row| {
                 row.get::<_, u32>(0)
@@ -133,7 +133,7 @@ impl IndexStore {
     /// column. Callers compare this against the current build stamp to
     /// decide whether to invalidate cached file fingerprints.
     pub fn stored_extractor_version(&self) -> anyhow::Result<String> {
-        let conn = self.open_connection()?;
+        let conn = self.open_read_only()?;
         Ok(conn
             .query_row(
                 "SELECT extractor_version FROM repo_info LIMIT 1",
@@ -144,7 +144,7 @@ impl IndexStore {
     }
 
     pub fn file_fingerprints(&self) -> anyhow::Result<FxHashMap<String, FileFingerprint>> {
-        let conn = self.open_connection()?;
+        let conn = self.open_read_only()?;
         let mut stmt = conn.prepare_cached(
             "SELECT file_path, language, size_bytes, modified_ns, content_hash FROM files",
         )?;
