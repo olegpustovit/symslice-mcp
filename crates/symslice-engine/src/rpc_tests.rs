@@ -269,7 +269,7 @@ fn client_roots_choose_the_workspace() {
     client.init(json!({"roots":{"listChanged":false}}));
     let request = client.next();
     assert_eq!(request["method"], "roots/list");
-    let other = client.root().join("b");
+    let other = client.root().join("b/sub");
     client.call(1, "search", json!({"query":"needle_beta"}));
     client.send(json!({"jsonrpc":"2.0","id":request["id"],"result":{"roots":[{"uri":format!("file://{}", other.display())}]}}));
     let text = client.payload(1).to_string();

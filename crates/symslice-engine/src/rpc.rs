@@ -291,7 +291,8 @@ impl Session<'_> {
 
     fn select_root(&mut self, client: Option<PathBuf>) {
         self.roots_by = None;
-        let root = self.explicit_root.take().or(client).unwrap_or_else(|| nearest_workspace(&self.start));
+        // Clients often report the folder they started in; widen it to its git root.
+        let root = self.explicit_root.take().unwrap_or_else(|| nearest_workspace(client.as_deref().unwrap_or(&self.start)));
         let cancel = Arc::new(Cancellation::new(None));
         let flag = cancel.clone();
         let svc = self.service.clone();
