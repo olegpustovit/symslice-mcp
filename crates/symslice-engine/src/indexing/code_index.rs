@@ -11,7 +11,7 @@ use ignore::WalkBuilder;
 use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
 use symslice_core::pipeline::{FileFingerprint, IndexedFileUpdate};
-use symslice_core::{StructuralEdge, symbols::FactQuality};
+use symslice_core::{StoredReference, StructuralEdge, symbols::FactQuality};
 use symslice_language_support::{LanguageRegistry, dep_graph};
 use symslice_retrieval::embedder::{EmbedderSlot, symbol_chunk_text};
 use symslice_storage::source_file::{MAX_SOURCE_BYTES, read_source, relative_path};
@@ -370,7 +370,11 @@ fn reconcile_with(
                         }
                         if let Some(update) = entry.update {
                             if entry.changed {
-                                writer.update_file(&update, &entry.reachability)?;
+                                writer.update_file(
+                                    &update,
+                                    &entry.reachability,
+                                    &entry.references,
+                                )?;
                                 files_reindexed += 1;
                                 counts.symbols += update.symbols.len();
                                 if diagnostics.0 {
@@ -381,6 +385,7 @@ fn reconcile_with(
                         }
                         if let Some(edges) = entry.imports {
                             writer.replace_imports(path, &edges)?;
+                            writer.replace_import_targets(path, &entry.import_targets)?;
                         }
                     }
                     if !embeds.is_empty() {
@@ -635,13 +640,18 @@ struct ImportContext {
     workspace_crates: FxHashMap<String, String>,
 }
 
+type DependencyEdge = (String, String, FactQuality);
+
 struct ParsedFile {
     fingerprint: FileFingerprint,
     touched: bool,
     changed: bool,
     update: Option<IndexedFileUpdate>,
-    imports: Option<Vec<(String, String, FactQuality)>>,
+    imports: Option<Vec<DependencyEdge>>,
+    /// The file each import specifier resolved to, written with `imports`.
+    import_targets: Vec<(String, String)>,
     reachability: Vec<StructuralEdge>,
+    references: Vec<StoredReference>,
 }
 
 fn process_file(
@@ -681,6 +691,7 @@ fn process_file(
     };
     let mut update = None;
     let mut reachability = Vec::new();
+    let mut references = Vec::new();
     if changed || missing_vectors {
         graph
             .diagnostics
@@ -718,6 +729,8 @@ fn process_file(
                 .diagnostics
                 .record("reachability_start", Some(path), measured);
             reachability = language.reachability_edges(&source, path);
+            references =
+                symslice_language_support::references::extract(language, &source, &symbols);
             graph
                 .diagnostics
                 .record("reachability_end", Some(path), measured);
@@ -731,11 +744,12 @@ fn process_file(
             symbols,
         });
     }
+    let mut import_targets = Vec::new();
     let imports = (changed || resolve_all).then(|| {
         graph
             .diagnostics
             .record("dependency_graph_start", Some(path), measured);
-        let edges = dep_graph::resolve_file_imports(
+        let resolved = dep_graph::resolve_file_import_targets(
             path,
             &source,
             &graph.known,
@@ -746,7 +760,20 @@ fn process_file(
         graph
             .diagnostics
             .record("dependency_graph_end", Some(path), measured);
-        edges
+        for (specifier, target, _) in &resolved {
+            if !import_targets
+                .iter()
+                .any(|(known, _): &(String, String)| known == specifier)
+            {
+                import_targets.push((specifier.clone(), target.clone()));
+            }
+        }
+        dep_graph::dedupe_preserve_quality(
+            resolved
+                .into_iter()
+                .map(|(_, target, quality)| (path.clone(), target, quality))
+                .collect(),
+        )
     });
     let edge_bytes = imports
         .iter()
@@ -774,7 +801,9 @@ fn process_file(
         touched,
         update,
         imports,
+        import_targets,
         reachability,
+        references,
     })
 }
 

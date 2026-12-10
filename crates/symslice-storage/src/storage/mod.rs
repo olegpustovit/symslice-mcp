@@ -17,6 +17,7 @@ mod search;
 mod snapshot_store;
 mod symbol_reads;
 mod symbol_record;
+mod symbol_refs;
 mod types;
 pub mod vector_index;
 
@@ -30,6 +31,7 @@ pub use schema::EMBEDDING_DIM;
 pub use snapshot_store::QualitySnapshot;
 pub use symbol_reads::is_in_skip_dir;
 pub use symbol_record::{SymbolMetadata, SymbolRecord};
+pub use symbol_refs::NamedSymbol;
 pub use types::{AnalysisSymbol, RetrievedSymbol, SearchSymbol, SymbolSourceRecord};
 
 #[derive(Clone)]

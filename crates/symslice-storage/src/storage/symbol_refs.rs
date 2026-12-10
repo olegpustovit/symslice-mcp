@@ -1,0 +1,139 @@
+//! DAO for the `symbol_refs` and `import_targets` tables: per-file reference
+//! records and the file each import specifier resolves to.
+
+use rusqlite::{Connection, OptionalExtension, params};
+use symslice_core::StoredReference;
+
+use super::IndexStore;
+
+pub(crate) fn replace_for_file(
+    conn: &Connection,
+    file: &str,
+    refs: &[StoredReference],
+) -> anyhow::Result<()> {
+    conn.prepare_cached("DELETE FROM symbol_refs WHERE file_path = ?1")?
+        .execute([file])?;
+    let mut insert = conn.prepare_cached(
+        "INSERT INTO symbol_refs (file_path, name, line, col, enclosing, qualifier, specifier, flags)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+    )?;
+    for row in refs {
+        insert.execute(params![
+            file,
+            row.name,
+            row.line,
+            row.column,
+            row.enclosing,
+            row.qualifier,
+            row.specifier,
+            row.flags
+        ])?;
+    }
+    Ok(())
+}
+
+pub(crate) fn replace_import_targets(
+    conn: &Connection,
+    file: &str,
+    targets: &[(String, String)],
+) -> anyhow::Result<()> {
+    conn.prepare_cached("DELETE FROM import_targets WHERE source_file = ?1")?
+        .execute([file])?;
+    let mut insert = conn.prepare_cached(
+        "INSERT OR IGNORE INTO import_targets (source_file, specifier, target_file) VALUES (?1, ?2, ?3)",
+    )?;
+    for (specifier, target) in targets {
+        insert.execute(params![file, specifier, target])?;
+    }
+    Ok(())
+}
+
+pub(crate) fn delete_for_file(conn: &Connection, file: &str) -> anyhow::Result<()> {
+    conn.prepare_cached("DELETE FROM symbol_refs WHERE file_path = ?1")?
+        .execute([file])?;
+    conn.prepare_cached("DELETE FROM import_targets WHERE source_file = ?1 OR target_file = ?1")?
+        .execute([file])?;
+    Ok(())
+}
+
+/// A definition candidate for a referenced name.
+#[derive(Debug, Clone)]
+pub struct NamedSymbol {
+    pub id: String,
+    pub file_path: String,
+    pub kind: String,
+    pub qualified_name: String,
+    pub start_line: u32,
+    pub end_line: u32,
+}
+
+impl IndexStore {
+    /// Every reference record whose name is `name`, as `(file, record)`.
+    pub fn references_named(&self, name: &str) -> anyhow::Result<Vec<(String, StoredReference)>> {
+        let conn = self.open_read_only()?;
+        let mut stmt = conn.prepare_cached(
+            "SELECT file_path, line, col, enclosing, qualifier, specifier, flags
+               FROM symbol_refs WHERE name = ?1 ORDER BY file_path, line, col",
+        )?;
+        let rows = stmt.query_map([name], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                StoredReference {
+                    name: name.to_owned(),
+                    line: row.get(1)?,
+                    column: row.get(2)?,
+                    enclosing: row.get(3)?,
+                    qualifier: row.get(4)?,
+                    specifier: row.get(5)?,
+                    flags: row.get(6)?,
+                },
+            ))
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// Indexed symbols named `name`.
+    pub fn symbols_named(&self, name: &str) -> anyhow::Result<Vec<NamedSymbol>> {
+        let conn = self.open_read_only()?;
+        let mut stmt = conn.prepare_cached(
+            "SELECT id, file_path, kind, qualified_name, start_line, end_line
+               FROM symbols WHERE name = ?1 ORDER BY id",
+        )?;
+        let rows = stmt.query_map([name], |row| {
+            Ok(NamedSymbol {
+                id: row.get(0)?,
+                file_path: row.get(1)?,
+                kind: row.get(2)?,
+                qualified_name: row.get(3)?,
+                start_line: row.get(4)?,
+                end_line: row.get(5)?,
+            })
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// The published generation: `(index_version, indexed_at)`.
+    pub fn index_generation(&self) -> anyhow::Result<(u32, String)> {
+        let conn = self.open_read_only()?;
+        Ok(conn
+            .prepare_cached("SELECT index_version, indexed_at FROM repo_info LIMIT 1")?
+            .query_row([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .optional()?
+            .unwrap_or_default())
+    }
+
+    /// The file `specifier` resolved to when `source_file` was indexed.
+    pub fn import_target(
+        &self,
+        source_file: &str,
+        specifier: &str,
+    ) -> anyhow::Result<Option<String>> {
+        let conn = self.open_read_only()?;
+        Ok(conn
+            .prepare_cached(
+                "SELECT target_file FROM import_targets WHERE source_file = ?1 AND specifier = ?2",
+            )?
+            .query_row([source_file, specifier], |row| row.get(0))
+            .optional()?)
+    }
+}

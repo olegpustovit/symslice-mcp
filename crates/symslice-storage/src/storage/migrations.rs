@@ -12,7 +12,7 @@ use crate::error::StorageResult;
 use super::schema::{EMBEDDING_DIM, INDEX_STORE_INIT_SQL};
 
 /// Bump when adding a migration; keep in sync with [`apply_code_index_migrations`].
-pub const CODE_INDEX_TARGET_USER_VERSION: i32 = 11;
+pub const CODE_INDEX_TARGET_USER_VERSION: i32 = 12;
 
 type MigrationStep = fn(&Connection) -> StorageResult<()>;
 
@@ -169,15 +169,7 @@ fn migrate_v9_reachability_edges(conn: &Connection) -> StorageResult<()> {
     // every existing file as needing re-extraction and fully populates the
     // new table. Tolerate the legacy case where `repo_info` doesn't yet
     // exist (very fresh DBs) — there's nothing to reset.
-    let exists: i64 = conn.query_row(
-        "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='repo_info'",
-        [],
-        |row| row.get(0),
-    )?;
-    if exists > 0 {
-        conn.execute("UPDATE repo_info SET extractor_version = ''", [])?;
-    }
-    Ok(())
+    reset_extractor_version(conn)
 }
 
 fn migrate_v10_dispatch_roots(conn: &Connection) -> StorageResult<()> {
@@ -215,6 +207,45 @@ fn migrate_v11_dependency_targets(conn: &Connection) -> StorageResult<()> {
     Ok(())
 }
 
+fn migrate_v12_symbol_refs(conn: &Connection) -> StorageResult<()> {
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS symbol_refs (
+             file_path TEXT NOT NULL,
+             name TEXT NOT NULL,
+             line INTEGER NOT NULL,
+             col INTEGER NOT NULL,
+             enclosing TEXT,
+             qualifier TEXT,
+             specifier TEXT,
+             flags INTEGER NOT NULL
+         );
+         CREATE INDEX IF NOT EXISTS idx_symbol_refs_name ON symbol_refs(name);
+         CREATE INDEX IF NOT EXISTS idx_symbol_refs_file ON symbol_refs(file_path);
+         CREATE TABLE IF NOT EXISTS import_targets (
+             source_file TEXT NOT NULL,
+             specifier TEXT NOT NULL,
+             target_file TEXT NOT NULL,
+             PRIMARY KEY (source_file, specifier)
+         ) WITHOUT ROWID;
+         CREATE INDEX IF NOT EXISTS idx_import_targets_target ON import_targets(target_file);
+         CREATE INDEX IF NOT EXISTS idx_symbols_name ON symbols(name);",
+    )?;
+    // Records exist only for files extracted after this migration.
+    reset_extractor_version(conn)
+}
+
+fn reset_extractor_version(conn: &Connection) -> StorageResult<()> {
+    let exists: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='repo_info'",
+        [],
+        |row| row.get(0),
+    )?;
+    if exists > 0 {
+        conn.execute("UPDATE repo_info SET extractor_version = ''", [])?;
+    }
+    Ok(())
+}
+
 const CODE_INDEX_MIGRATIONS: &[(i32, MigrationStep)] = &[
     (1, migrate_v1_initial),
     (2, migrate_v2_import_fact_quality),
@@ -227,6 +258,7 @@ const CODE_INDEX_MIGRATIONS: &[(i32, MigrationStep)] = &[
     (9, migrate_v9_reachability_edges),
     (10, migrate_v10_dispatch_roots),
     (11, migrate_v11_dependency_targets),
+    (12, migrate_v12_symbol_refs),
 ];
 
 /// Verdict from probing an existing index file. Callers (the engine's index

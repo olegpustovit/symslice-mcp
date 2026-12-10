@@ -274,7 +274,7 @@ pub(super) fn ingest(
     Ok(result)
 }
 
-pub(super) fn fresh_snapshot(root: &Path, indexer: &Arc<Indexer>) -> [Vec<String>; 4] {
+pub(super) fn fresh_snapshot(root: &Path, indexer: &Arc<Indexer>) -> [Vec<String>; 6] {
     let scratch = tempdir().unwrap();
     let config = AppConfig::new(scratch.path().to_path_buf());
     let source = full_index(root, &config, indexer);
@@ -299,7 +299,7 @@ fn full_index(root: &Path, config: &AppConfig, indexer: &Arc<Indexer>) -> String
     outcome.summary.repo
 }
 
-pub(super) fn snapshot(path: &Path) -> [Vec<String>; 4] {
+pub(super) fn snapshot(path: &Path) -> [Vec<String>; 6] {
     let mut conn = db::open_ro(path).unwrap();
     let tx = conn.transaction().unwrap();
     [
@@ -314,6 +314,12 @@ pub(super) fn snapshot(path: &Path) -> [Vec<String>; 4] {
         "SELECT json_array(source_file, target_file, import_fact_quality)
            FROM dependency_edges WHERE source_file != ?1 AND target_file != ?1
           ORDER BY source_file, target_file",
+        "SELECT json_array(file_path, name, line, col, enclosing, qualifier, specifier, flags)
+           FROM symbol_refs WHERE file_path != ?1
+          ORDER BY file_path, line, col, name",
+        "SELECT json_array(source_file, specifier, target_file)
+           FROM import_targets WHERE source_file != ?1 AND target_file != ?1
+          ORDER BY source_file, specifier",
     ]
     .map(|query| {
         tx.prepare(query)

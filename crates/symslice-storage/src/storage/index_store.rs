@@ -17,6 +17,7 @@ use crate::{
     db,
 };
 use rustc_hash::{FxHashMap, FxHashSet};
+use symslice_core::StoredReference;
 use symslice_core::reachability::StructuralEdge;
 
 use super::IndexStore;
@@ -287,6 +288,10 @@ impl IndexStore {
         if writer.has_futures.get() {
             // New files which could not be read or parsed never acquire rows.
             writer.conn.execute("DELETE FROM dependency_edges WHERE target_file NOT IN (SELECT file_path FROM files)", [])?;
+            writer.conn.execute(
+                "DELETE FROM import_targets WHERE target_file NOT IN (SELECT file_path FROM files)",
+                [],
+            )?;
         }
         let (previous, previous_stamp): (u32, String) = writer
             .conn
@@ -503,6 +508,7 @@ impl IndexStore {
             tx.prepare_cached("DELETE FROM reachability_edges WHERE source_file = ?1")?;
         let mut del_files = tx.prepare_cached("DELETE FROM files WHERE file_path = ?1")?;
         for file_path in removed_files {
+            super::symbol_refs::delete_for_file(tx, file_path)?;
             Self::delete_symbol_vectors_for_file(tx, file_path)?;
             del_symbols.execute([file_path])?;
             del_deps.execute([file_path])?;
@@ -651,8 +657,10 @@ impl IndexWrite {
         &self,
         file: &IndexedFileUpdate,
         reachability: &[StructuralEdge],
+        references: &[StoredReference],
     ) -> anyhow::Result<()> {
         IndexStore::replace_file(&self.conn, file)?;
+        super::symbol_refs::replace_for_file(&self.conn, &file.file_path, references)?;
         super::reachability_edges::replace_edges_for_file(
             &self.conn,
             &file.file_path,
@@ -677,6 +685,15 @@ impl IndexWrite {
             .prepare_cached("DELETE FROM dependency_edges WHERE source_file = ?1")?
             .execute([path])?;
         self.add_imports(edges)
+    }
+
+    /// Record the file each import specifier of `path` resolved to.
+    pub fn replace_import_targets(
+        &self,
+        path: &str,
+        targets: &[(String, String)],
+    ) -> anyhow::Result<()> {
+        super::symbol_refs::replace_import_targets(&self.conn, path, targets)
     }
 
     pub fn allow_future_import_targets(&self) -> anyhow::Result<()> {
