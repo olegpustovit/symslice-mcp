@@ -72,24 +72,31 @@ fn check(route: Route, operations: &[Mutation], strict: bool) -> Result<(), (usi
             ));
         }
         if strict && observed != expected {
-            let differences = ["files", "symbols", "vector rows", "dependency edges"]
-                .into_iter()
-                .zip(observed.iter().zip(&expected))
-                .filter(|(_, (left, right))| left != right)
-                .map(|(name, (left, right))| {
-                    format!(
-                        "{name}: extra {:?}; missing {:?}",
-                        left.iter()
-                            .filter(|row| !right.contains(row))
-                            .collect::<Vec<_>>(),
-                        right
-                            .iter()
-                            .filter(|row| !left.contains(row))
-                            .collect::<Vec<_>>()
-                    )
-                })
-                .collect::<Vec<_>>()
-                .join("\n");
+            let differences = [
+                "files",
+                "symbols",
+                "vector rows",
+                "dependency edges",
+                "symbol references",
+                "import targets",
+            ]
+            .into_iter()
+            .zip(observed.iter().zip(&expected))
+            .filter(|(_, (left, right))| left != right)
+            .map(|(name, (left, right))| {
+                format!(
+                    "{name}: extra {:?}; missing {:?}",
+                    left.iter()
+                        .filter(|row| !right.contains(row))
+                        .collect::<Vec<_>>(),
+                    right
+                        .iter()
+                        .filter(|row| !left.contains(row))
+                        .collect::<Vec<_>>()
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
             return Err((step, differences));
         }
     }
