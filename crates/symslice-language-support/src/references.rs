@@ -97,6 +97,7 @@ struct Binding {
 
 struct Walk<'a> {
     source: &'a str,
+    rust: bool,
     symbols: Vec<(usize, usize, &'a StoredSymbol)>,
     /// Sweep state: next symbol to open, and the open (enclosing) ones.
     next_symbol: usize,
@@ -186,6 +187,7 @@ fn records(
         next_symbol: 0,
         open: Vec::new(),
         bindings: import_bindings(language, imports),
+        rust: language.id() == crate::RUST,
         locals: FxHashSet::default(),
         types: FxHashMap::default(),
         has_errors: tree.root_node().has_error(),
@@ -203,7 +205,9 @@ fn records(
         }
         walk.alias(node);
         walk.wildcard(node);
-        if language.is_identifier_node(node.kind()) {
+        // Leaves only: `scoped_identifier` (`Candidate::Match`) is a path whose
+        // segments are recorded on their own.
+        if node.child_count() == 0 && language.is_identifier_node(node.kind()) {
             let siblings = before.last().copied().unwrap_or([None, None]);
             walk.token(node, &up, siblings);
         }
@@ -348,8 +352,12 @@ impl<'a> Walk<'a> {
             flags |= ref_flags::IMPORT;
             specifier = Some(binding.specifier);
             name = binding.original;
-        } else if previous.is_some_and(|p| MEMBER_OPERATORS.contains(&p.kind()))
-            && let Some(receiver) = before_previous
+        } else if previous.is_some_and(|p| {
+            MEMBER_OPERATORS.contains(&p.kind())
+                // `->` is C's pointer member only inside a field expression,
+                // not a return type (`fn f() -> Candidate`).
+                && (p.kind() != "->" || parent.is_some_and(|n| n.kind().contains("field")))
+        }) && let Some(receiver) = before_previous
         {
             flags |= ref_flags::MEMBER;
             let receiver = self.text(receiver);
@@ -384,6 +392,9 @@ impl<'a> Walk<'a> {
         }
         if is_callee(node, up) {
             flags |= ref_flags::CALL;
+        } else if self.rust && node.kind() == "field_identifier" {
+            // Rust cannot name a method through `.` without calling it.
+            flags |= ref_flags::FIELD;
         }
         let point = node.start_position();
         self.rows.push((

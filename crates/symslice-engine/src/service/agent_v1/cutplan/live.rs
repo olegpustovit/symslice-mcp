@@ -186,9 +186,11 @@ fn symbols(svc: &CodeService, root: &Path, rel: &str) -> Result<Vec<StoredSymbol
     let Some(language) = registry.for_path(Path::new(rel)) else {
         return Ok(Vec::new());
     };
-    language
+    let mut symbols = language
         .extract_symbols(rel, &source)
-        .map_err(crate::service::helpers::index_error)
+        .map_err(crate::service::helpers::index_error)?;
+    symslice_core::disambiguate_ids(&mut symbols);
+    Ok(symbols)
 }
 
 fn current_source(root: &Path, rel: &str) -> Result<String, ToolError> {

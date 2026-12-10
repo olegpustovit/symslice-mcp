@@ -170,6 +170,9 @@ impl Resolver<'_> {
             return Ok(Some((Quality::Ambiguous, None)));
         }
         if row.flags & ref_flags::MEMBER != 0 {
+            if self.is_field_read(row) {
+                return Ok(None);
+            }
             return self.classify_member(file, row);
         }
         if let Some(specifier) = row.specifier.as_deref() {
@@ -236,28 +239,92 @@ impl Resolver<'_> {
                 .map(|t| (Quality::Resolved, Some(t))));
         }
         if row.flags & ref_flags::SELF_RECEIVER != 0 {
-            let class = row.enclosing.as_deref().map(enclosing_class).unwrap_or("");
-            if let Some(t) =
-                self.target_where(&|d| d.file_path == file && container(&d.qualified_name) == class)
-            {
-                return Ok(Some((Quality::Resolved, Some(t))));
-            }
-            let other = self
-                .definitions
-                .iter()
-                .any(|d| d.file_path == file && container(&d.qualified_name) == class);
-            return Ok((!other).then_some((Quality::Ambiguous, None)));
+            let caller = row.enclosing.as_deref().unwrap_or("");
+            let class = enclosing_class(caller);
+            let same: Vec<usize> = (0..self.definitions.len())
+                .filter(|&d| {
+                    let def = &self.definitions[d];
+                    def.file_path == file && container(&def.qualified_name) == class
+                })
+                .collect();
+            // Several impl blocks of one type (`impl Slim<V, 1>`, `impl Slim<V, 2>`):
+            // the caller's block shares its `~n` id suffix.
+            let pick: Vec<usize> = if same.len() > 1 {
+                same.iter()
+                    .copied()
+                    .filter(|&d| block_suffix(&self.definitions[d].id) == block_suffix(caller))
+                    .collect()
+            } else {
+                same.clone()
+            };
+            return Ok(match pick.as_slice() {
+                [only] => self
+                    .targets
+                    .iter()
+                    .position(|t| t == only)
+                    .map(|t| (Quality::Resolved, Some(t))),
+                _ if same.is_empty() => Some((Quality::Ambiguous, None)),
+                _ => same
+                    .iter()
+                    .any(|d| self.targets.contains(d))
+                    .then_some((Quality::Ambiguous, None)),
+            });
         }
         let last = last_segment(qualifier);
+        // `contiguous::NFA::new` names the module as well as the type.
+        let module = qualifier.rsplit("::").nth(1).filter(|m| {
+            m.starts_with(char::is_lowercase) && !matches!(*m, "self" | "crate" | "super")
+        });
+        let in_module = |d: &NamedSymbol| module.is_none_or(|m| module_stem(&d.file_path) == m);
         if let Some(t) = self.target_where(&|d| {
-            container_last(d) == last
+            (container_last(d) == last && in_module(d))
                 || (container(&d.qualified_name).is_empty() && module_stem(&d.file_path) == last)
         }) {
+            // A type of the same name defined in this file shadows the target's.
+            if self.definitions[self.targets[t]].file_path != file
+                && self.defines_type(file, last)?
+            {
+                return Ok(None);
+            }
             return Ok(Some((Quality::Resolved, Some(t))));
         }
         let other = self.definitions.iter().any(|d| container_last(d) == last);
         Ok((!other).then_some((Quality::Ambiguous, None)))
     }
+}
+
+impl Resolver<'_> {
+    /// A field read never refers to a function or method.
+    fn is_field_read(&self, row: &StoredReference) -> bool {
+        row.flags & ref_flags::FIELD != 0
+            && self
+                .targets
+                .iter()
+                .all(|&t| matches!(self.definitions[t].kind.as_str(), "function" | "method"))
+    }
+
+    fn defines_type(&mut self, file: &str, name: &str) -> anyhow::Result<bool> {
+        let key = (file.to_owned(), format!("type:{name}"));
+        if let Some(found) = self.cache.get(&key) {
+            return Ok(found.is_some());
+        }
+        let found = self.store.symbols_named(name)?.into_iter().any(|d| {
+            d.file_path == file
+                && matches!(
+                    d.kind.as_str(),
+                    "class" | "type" | "struct" | "enum" | "interface" | "trait"
+                )
+        });
+        self.cache.insert(key, found.then(String::new));
+        Ok(found)
+    }
+}
+
+/// The `~n` part of a disambiguated id (`Slim.find~2#method` -> `2`).
+fn block_suffix(id: &str) -> &str {
+    let path = id.rsplit_once('#').map_or(id, |(path, _)| path);
+    let leaf = path.rsplit(['.', ':']).next().unwrap_or(path);
+    leaf.split_once('~').map_or("", |(_, n)| n)
 }
 
 fn looks_internal(specifier: &str) -> bool {

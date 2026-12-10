@@ -703,9 +703,10 @@ fn process_file(
         graph
             .diagnostics
             .record("extract_file_start", Some(path), measured);
-        let symbols = language
+        let mut symbols = language
             .extract_symbols(path, &source)
             .with_context(|| format!("extract {path}"))?;
+        symslice_core::disambiguate_ids(&mut symbols);
         measured.symbols = symbols.len();
         graph
             .diagnostics

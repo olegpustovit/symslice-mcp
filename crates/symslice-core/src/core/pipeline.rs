@@ -78,4 +78,26 @@ pub mod ref_flags {
     pub const LEXICAL: u32 = 8;
     /// The receiver is `self`, `this`, `cls` or `Self`.
     pub const SELF_RECEIVER: u32 = 16;
+    /// A field read (Rust `a.b` not called): never a function or method.
+    pub const FIELD: u32 = 32;
+}
+
+/// Give symbols that repeat an earlier symbol's id in the same file a `~n`
+/// suffix before `#kind`, in source order; the first keeps its id. Rust
+/// `impl Slim<V, 1>` and `impl Slim<V, 2>` both define `Slim.find_one`;
+/// without this the second was dropped at storage time.
+pub fn disambiguate_ids(symbols: &mut [StoredSymbol]) {
+    let mut order: Vec<usize> = (0..symbols.len()).collect();
+    order.sort_by_key(|&index| (symbols[index].start_byte, symbols[index].end_byte));
+    let mut seen: std::collections::HashMap<String, u32> = std::collections::HashMap::new();
+    for index in order {
+        let symbol = &mut symbols[index];
+        let count = seen.entry(symbol.id.clone()).or_insert(0);
+        *count += 1;
+        if *count > 1
+            && let Some((head, kind)) = symbol.id.rsplit_once('#')
+        {
+            symbol.id = format!("{head}~{count}#{kind}");
+        }
+    }
 }

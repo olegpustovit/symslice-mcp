@@ -76,7 +76,9 @@ impl Indexer {
         let Some(lang) = registry.for_path(file) else {
             return Vec::new();
         };
-        lang.extract_symbols(&relative, source).unwrap_or_default()
+        let mut symbols = lang.extract_symbols(&relative, source).unwrap_or_default();
+        symslice_core::disambiguate_ids(&mut symbols);
+        symbols
     }
 
     pub fn version_stamp(&self) -> String {

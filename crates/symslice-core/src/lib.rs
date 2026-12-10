@@ -2,7 +2,7 @@ mod core;
 pub mod timestamp;
 
 pub use core::confidence::Confidence;
-pub use core::pipeline::{StoredReference, StoredSymbol, ref_flags};
+pub use core::pipeline::{StoredReference, StoredSymbol, disambiguate_ids, ref_flags};
 pub use core::reachability::{EdgeKind, StructuralEdge};
 pub use core::symbol_id::{SymbolId, SymbolIdRef};
 pub use core::symbols::{ExtractionTier, FactQuality, SymbolKind};

@@ -245,9 +245,10 @@ impl CodeService {
             let language = registry
                 .for_path(std::path::Path::new(&record.file_path))
                 .ok_or_else(stale_id)?;
-            let live = language
+            let mut live = language
                 .extract_symbols(&record.file_path, &source)
                 .map_err(index_error)?;
+            symslice_core::disambiguate_ids(&mut live);
             let symbol = live
                 .into_iter()
                 .find(|symbol| symbol.id == symbol_id)

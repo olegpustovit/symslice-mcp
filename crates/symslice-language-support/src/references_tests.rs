@@ -142,3 +142,35 @@ from .other import Thing
     assert_eq!(stars[0].specifier.as_deref(), Some(".fields"));
     assert_eq!(stars[0].flags, ref_flags::IMPORT);
 }
+
+#[test]
+fn rust_enum_paths_and_return_types_are_plain_references() {
+    let src = "use crate::p::Candidate;\nfn f() -> Candidate {\n    match g() {\n        Candidate::Match(m) => m,\n    }\n}\n";
+    let found = rows("m.rs", src);
+    let candidate: Vec<_> = named(&found, "Candidate")
+        .iter()
+        .map(|row| (row.line, row.qualifier.clone()))
+        .collect();
+    assert_eq!(
+        candidate,
+        vec![(1, None), (2, None), (4, None)],
+        "{found:?}"
+    );
+    assert!(
+        found.iter().all(|row| !row.name.contains("::")),
+        "{found:?}"
+    );
+}
+
+#[test]
+fn rust_field_reads_are_flagged() {
+    let found = rows(
+        "m.rs",
+        "fn f(s: &S) {\n    s.set.len();\n    s.set(1);\n}\n",
+    );
+    let set: Vec<_> = named(&found, "set")
+        .iter()
+        .map(|row| (row.line, row.flags & (ref_flags::FIELD | ref_flags::CALL)))
+        .collect();
+    assert_eq!(set, vec![(2, ref_flags::FIELD), (3, ref_flags::CALL)]);
+}
