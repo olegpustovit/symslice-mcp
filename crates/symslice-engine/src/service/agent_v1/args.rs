@@ -49,6 +49,8 @@ pub struct SearchCatalogArgs {
     #[serde(default)]
     pub nl_ranking: bool,
     #[serde(default)]
+    pub literal_text: bool,
+    #[serde(default)]
     pub trace_frames: bool,
     #[serde(default)]
     pub search_neighbors: bool,

@@ -84,6 +84,31 @@ fn exact_qualified_body_miss_and_neighbors() {
 }
 
 #[test]
+fn literal_lane_promotes_matches_in_symbol_bodies() {
+    let (_tmp, service) = fixture();
+    let response = search(
+        &service,
+        json!({
+            "query":"Where does the code return third?", "mode":"nl", "scope":"*.py", "compact":false
+        }),
+    );
+    assert_eq!(
+        response["data"]["items"][0]["ref"]["title"], "parse_packet",
+        "{response}"
+    );
+    let disabled = search(
+        &service,
+        json!({
+            "query":"Where does the code return third?", "mode":"nl", "scope":"*.py", "compact":false, "literal_text":false
+        }),
+    );
+    assert_ne!(
+        response["data"]["items"][0]["score"],
+        disabled["data"]["items"][0]["score"]
+    );
+}
+
+#[test]
 fn frame_candidates_precede_text_and_obey_switch() {
     let (_tmp, service) = fixture();
     let query = "parse_packet crashed at example.py:3:9";

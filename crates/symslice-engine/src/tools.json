@@ -24,6 +24,7 @@
         "exact_names": { "type": "boolean" },
         "identifier_matching": { "type": "boolean" },
         "nl_ranking": { "type": "boolean" },
+        "literal_text": { "type": "boolean" },
         "trace_frames": { "type": "boolean" },
         "score_gap": { "type": "boolean" },
         "compact": { "type": "boolean" },

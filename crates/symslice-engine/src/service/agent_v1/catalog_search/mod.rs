@@ -4,6 +4,7 @@ mod dense;
 mod files;
 mod fuzzy;
 mod intent;
+mod literal;
 mod plan;
 mod ranking;
 mod response;
@@ -767,6 +768,16 @@ impl CodeService {
                 drop_tests(&mut items);
             }
             apply_directory_prior(&mut items);
+        }
+
+        if nl
+            && args.literal_text
+            && plan.flags.want_symbol
+            && plan.output_mode == "items"
+            && let Some(store) = code_store.as_ref()
+            && let Err(error) = literal::fuse(self, store, &args, &plan, &mut items)
+        {
+            tracing::debug!(%error, "literal search unavailable");
         }
 
         if args.trace_frames

@@ -59,6 +59,50 @@ impl IndexStore {
         rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
     }
 
+    /// Score distinct query terms against the indexed symbol bodies.
+    pub fn search_symbol_text(
+        &self,
+        terms: &[String],
+        kind: Option<&str>,
+        scope: Option<&str>,
+        exclude: &[String],
+        limit: usize,
+    ) -> anyhow::Result<Vec<SearchSymbol>> {
+        let clauses: Vec<_> = terms
+            .iter()
+            .flat_map(|term| db::tokenize(term))
+            .map(|term| format!("\"{term}\""))
+            .collect();
+        if clauses.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut sql = String::from(
+            "SELECT s.id, s.kind, s.name, s.file_path, s.start_line, s.signature, s.summary
+             FROM symbol_fts JOIN symbols s ON s.row_id = symbol_fts.rowid
+             WHERE symbol_fts MATCH ?",
+        );
+        let mut params = vec![format!("source_text: ({})", clauses.join(" OR ")).into()];
+        if let Some(kind) = kind {
+            sql.push_str(" AND s.kind = ?");
+            params.push(kind.to_owned().into());
+        }
+        if let Some(scope) = scope.filter(|scope| scope.contains(['*', '?'])) {
+            sql.push_str(" AND s.file_path GLOB ?");
+            params.push(scope.to_owned().into());
+        } else {
+            push_scope_clause(&mut sql, &mut params, "s.file_path", scope);
+        }
+        push_exclude_clause(&mut sql, &mut params, "s.file_path", exclude);
+        sql.push_str(" ORDER BY bm25(symbol_fts, 0, 0, 0, 0, 0, 1), s.id LIMIT ?");
+        params.push(SqlValue::Integer(limit as i64));
+        let conn = self.open_read_only()?;
+        let mut stmt = conn.prepare_cached(&sql)?;
+        let rows = stmt.query_map(rusqlite::params_from_iter(params.iter()), |row| {
+            search_symbol_from_row(row, 0.0)
+        })?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
+    }
+
     pub fn search_symbols(
         &self,
         query: &str,
