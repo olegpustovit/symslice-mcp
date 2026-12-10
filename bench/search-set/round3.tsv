@@ -1,0 +1,31 @@
+repo	answer	start	end	keywords	question
+uuid	codec.go::parseBytes	68	120	ErrInvalidBraces,EqualFold,ErrInvalidDashes	Where does UUID text parsing check for matching braces, accept a URN prefix regardless of case, and reject hyphens in the wrong positions?
+uuid	codec.go::UnmarshalBinary	199	206	ErrIncorrectByteLength,Size,copy	Where does decoding a raw byte slice reject the wrong length before copying any bytes into the destination UUID?
+uuid	generator.go::newV7	428	477	UnixMilli,maxV7Timestamp,nextV7Sequence	Where are dates before 1970 or beyond the 48-bit timestamp range brought within bounds before their milliseconds are written into a version 7 UUID?
+uuid	generator.go::NewV8	481	522	ErrV8FieldLength,customB,customC	Where does the generator require custom fields of 6, 2, and 8 bytes and overwrite their reserved version and variant bits when assembling a version 8 UUID?
+uuid	generator.go::nextV7Sequence	534	568	maxV7Counter,v7LastMs,seedV7Counter	When version 7 generation exhausts its 12-bit counter, where does the generator advance the encoded time by one millisecond and reseed the counter?
+uuid	generator.go::getClockSequence	587	612	clockSequenceOnce,lastTime,clockSequence	Where does the generator draw an initial clock sequence and then increment it when a version 1 or 6 timestamp repeats or moves backwards?
+uuid	generator.go::getHardwareAddr	615	636	hardwareAddrOnce,ReadFull,multicast	Where does the generator cache the node address and fall back to random bytes with the multicast bit set if the address provider fails?
+uuid	generator.go::defaultHWAddrFunc	647	658	netInterfaces,HardwareAddr,ErrNoHwAddressFound	Which function walks the network interfaces and takes the first hardware address of at least six bytes?
+uuid	sql.go::Scan	41	60	UnmarshalBinary,UnmarshalText,ErrTypeConvertError	Where does scanning into a plain UUID route exactly 16 bytes to the binary decoder and other byte slices to the text decoder?
+uuid	sql.go::MarshalJSON	94	103	Valid,nullJSON,encodeCanonical	Where does a nullable UUID get encoded as JSON null when invalid and as a quoted canonical string when valid?
+uuid	sql.go::UnmarshalJSON	106	117	UnmarshalText,Valid,Nil	Where does a JSON null clear a nullable UUID, while a text value makes it valid only if UUID decoding succeeds?
+uuid	uuid.go::TimestampFromV7	136	155	ErrInvalidVersion,epochStart,10000	Where do the first six bytes of a version 7 UUID get converted from Unix milliseconds to 100-nanosecond intervals since the UUID epoch?
+uuid	uuid.go::Variant	208	221	VariantNCS,VariantMicrosoft,VariantFuture	Which function distinguishes the NCS, RFC, Microsoft, and future layouts by looking at the leading bits of the ninth byte?
+uuid	uuid.go::encodeCanonical	230	247	hextable,0123456789abcdef,0x0f	Where are the four hyphens placed at fixed offsets and each UUID byte written as two lowercase hex digits?
+uuid	uuid.go::Format	266	307	FormatString,Precision,toUpperHex	Where does UUID formatting honor width and precision for %s and produce uppercase hex without hyphens for %X?
+click	src/click/core.py::_complete_visible_commands	65	81	list_commands,startswith,hidden	Where are hidden subcommands filtered out when completing a partial command name?
+click	src/click/core.py::iter_params_for_processing	173	197	is_eager,invocation_order,declaration_order	What decides which parameter callbacks run first when some options are eager and some were omitted on the command line?
+click	src/click/core.py::with_resource	663	690	enter_context,context_manager,cleaned up	How can a command tie the lifetime of a context-managed resource to its invocation?
+click	src/click/core.py::_close_with_exception_info	711	727	exit_result,exc_value,ExitStack	Where are exception details passed through to registered cleanup handlers before the context resets its resource stack?
+click	src/click/core.py::find_object	755	765	isinstance,node.parent,closest object	Where does a context walk up its parents to find the nearest attached object of a requested type?
+click	src/click/core.py::get_help_option_names	1200	1213	help_option_names,dict.fromkeys,secondary_opts	What removes conflicting help flags while retaining the configured flag order?
+click	src/click/core.py::resolve_command	2495	2522	token_normalize_func,original_name,NoSuchCommand	Where does a group retry a subcommand lookup after normalizing the input token?
+click	src/click/core.py::_consume_value	3044	3091	ParameterSource,lookup_default,envvar_value	Where is the precedence decided when a parameter can come from the command line, the environment, or configured defaults?
+click	src/click/decorators.py::pass_meta_key	96	126	ctx.meta[key],doc_description,update_wrapper	How can a callback decorator inject a named entry from the current invocation metadata as the first argument?
+click	src/click/formatting.py::write_dl	238	280	col_spacing,first_col,preserve_paragraphs	What formats pairs of help terms and descriptions, placing the description on the next line when the term is too wide?
+click	src/click/termui.py::confirm	289	345	visible_prompt_func,invalid input,prompt_suffix	Where does an interactive yes-or-no question keep prompting after a response it cannot understand?
+click	src/click/termui.py::echo_via_pager	367	399	text_generator,pager.write,pager.flush	Where is a stream of display output flushed after every chunk so a slow producer stays visible in the pager?
+click	src/click/utils.py::open_file	346	392	_LazyFile,open_stream,_KeepOpenFile	How does the file helper allow a standard input or output stream to be used in a with block without closing it?
+click	src/click/utils.py::get_app_dir	437	483	XDG_CONFIG_HOME,LOCALAPPDATA,Library/Application Support	Where is the application configuration folder chosen for Windows, macOS, and Unix?
+click	src/click/utils.py::_expand_args	570	619	expanduser,expandvars,glob_recursive	Where does the Windows argument handling expand shell patterns and preserve an original argument when a pattern matches nothing?
