@@ -368,19 +368,23 @@ impl<'a> Walk<'a> {
             if SELF_NAMES.contains(&receiver) {
                 flags |= ref_flags::SELF_RECEIVER;
             }
-            if let Some(binding) = self.receiver_binding(receiver) {
+            let inferred = self
+                .types
+                .get(&(scope.unwrap_or(usize::MAX), receiver.to_owned()))
+                .map(String::as_str)
+                .or_else(|| constructor_type(receiver));
+            if let Some(binding) = self.receiver_binding(receiver).or_else(|| {
+                inferred
+                    .and_then(|ty| self.bindings.get(ty))
+                    .filter(|binding| !binding.original.is_empty())
+            }) {
                 specifier = Some(binding.specifier.clone());
                 qualifier = Some(if binding.original.is_empty() {
                     receiver.to_owned()
                 } else {
                     binding.original.clone()
                 });
-            } else if let Some(ty) = self
-                .types
-                .get(&(scope.unwrap_or(usize::MAX), receiver.to_owned()))
-                .map(String::as_str)
-                .or_else(|| constructor_type(receiver))
-            {
+            } else if let Some(ty) = inferred {
                 qualifier = Some(ty.to_owned());
             } else if receiver.len() <= MAX_QUALIFIER {
                 qualifier = Some(receiver.to_owned());
@@ -529,6 +533,7 @@ impl<'a> Walk<'a> {
                 .iter()
                 .any(|suffix| kind.ends_with(suffix));
         named
+            || kind == "function_declarator" && is_field("declarator")
             || (is_field("name") || is_field("pattern"))
                 && self.open.iter().any(|&index| {
                     let (start, end, symbol) = self.symbols[index];

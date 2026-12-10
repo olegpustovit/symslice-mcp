@@ -526,17 +526,13 @@ fn search_catalog_regex_compile_error_message() {
             }),
         )
         .unwrap();
+    assert_eq!(r["error"]["code"], "INVALID_ARGUMENT", "{r}");
     assert!(
-        r["ok"].as_bool().unwrap(),
-        "should succeed with error item: {r}"
-    );
-    let items = r["data"]["items"].as_array().unwrap();
-    assert!(!items.is_empty(), "should have an error item");
-    let summary = items[0]["ref"]["summary"].as_str().unwrap_or("");
-    assert!(
-        summary.contains("failed to compile")
-            && summary.contains("Did you mean query_mode=keyword"),
-        "error message should be helpful: {summary}"
+        r["error"]["message"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("failed to compile"),
+        "{r}"
     );
 }
 

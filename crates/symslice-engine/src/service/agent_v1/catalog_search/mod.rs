@@ -50,6 +50,28 @@ enum FileClass {
     Vendored = 5,
 }
 
+fn skipped_in_scope(
+    store: &IndexStore,
+    scope: Option<&str>,
+    exclude: &[String],
+) -> anyhow::Result<bool> {
+    let Some(paths) = store.get_meta("search_skipped_paths")? else {
+        return Ok(false);
+    };
+    let paths: Vec<String> = serde_json::from_str(&paths)?;
+    let glob = scope
+        .filter(|scope| scope.contains(['*', '?']))
+        .and_then(|scope| globset::Glob::new(scope).ok())
+        .map(|glob| glob.compile_matcher());
+    Ok(paths.iter().any(|path| {
+        !exclude.iter().any(|pattern| path.contains(pattern))
+            && glob.as_ref().map_or_else(
+                || scope.is_none_or(|scope| path.contains(scope)),
+                |glob| glob.is_match(path),
+            )
+    }))
+}
+
 fn classify_path(path: &str) -> FileClass {
     let has_prefix = |p: &str| path == p || path.split('/').rev().skip(1).any(|part| part == p);
     if symslice_language_support::is_vendored_path(path) {
@@ -621,6 +643,19 @@ impl CodeService {
                 Err(e) => return self.error_response(&MetaBuilder::new(0), e),
             };
 
+        let scope_skipped = if let Some(store) = &code_store {
+            skipped_in_scope(
+                store,
+                plan.scope.as_deref(),
+                args.exclude.as_deref().unwrap_or(&[]),
+            )?
+        } else {
+            false
+        };
+        if scope_skipped {
+            warnings.push(json!({"code":"INDEX_FILES_SKIPPED", "message":"Some source files in this search scope could not be indexed."}));
+        }
+
         let generation = |code: Option<&IndexStore>, docs: Option<&DocStore>| match (code, docs) {
             (Some(store), _) => store.current_index_version().ok(),
             (_, Some(store)) => store.current_index_version().ok(),
@@ -665,7 +700,7 @@ impl CodeService {
                 let confidence = if rows.len() > 1 {
                     warnings.push(json!({"code":"AMBIGUOUS_IDENTIFIER"}));
                     Confidence::Partial
-                } else if stale {
+                } else if stale || scope_skipped {
                     Confidence::Partial
                 } else {
                     Confidence::Safe
@@ -676,8 +711,10 @@ impl CodeService {
                     warnings,
                     Vec::new(),
                 )?;
-                if rows.is_empty() {
-                    result["warnings"] = json!([{"code":"NO_MATCH"}]);
+                if rows.is_empty()
+                    && let Some(warnings) = result["warnings"].as_array_mut()
+                {
+                    warnings.push(json!({"code":"NO_MATCH"}));
                 }
                 if before.is_some() && before == generation(Some(store), None) {
                     result["_search_generation"] = json!([args.source_id, before]);
@@ -899,7 +936,7 @@ impl CodeService {
         //   *relative* signals only.
         let confidence = match plan.query_mode_effective.as_str() {
             "natural_language" => Confidence::Partial,
-            _ if stats.fuzzy_applied || semantic_requested => Confidence::Partial,
+            _ if stats.fuzzy_applied || semantic_requested || scope_skipped => Confidence::Partial,
             _ => {
                 let (conf, calib) = calibrate_keyword_confidence(
                     &items,

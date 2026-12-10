@@ -24,8 +24,46 @@ pub(super) struct OpenCodeStore {
 
 impl CodeService {
     pub(super) fn warm_workspace(&self, root: &std::path::Path) -> Result<(), ToolError> {
-        self.ensure_repo_store(&normalize_repo_id(root), Some(&root.to_string_lossy()))
+        let repo = normalize_repo_id(root);
+        let config = self.config();
+        let index_root = config.index_root();
+        let unavailable = |message: String| {
+            ToolError::new(
+                ToolErrorCategory::Internal,
+                "INDEX_UNAVAILABLE",
+                format!(
+                    "Index directory {} is unavailable: {message}",
+                    index_root.display()
+                ),
+                json!({"path":index_root}),
+            )
+        };
+        config
+            .ensure_layout()
+            .map_err(|error| unavailable(error.to_string()))?;
+        let database = config.repo_db_path(&repo);
+        if [
+            index_root,
+            config.repos_dir().as_path(),
+            database.parent().unwrap_or(index_root),
+            database.as_path(),
+        ]
+        .iter()
+        .any(|path| {
+            path.metadata()
+                .is_ok_and(|metadata| metadata.permissions().readonly())
+        }) {
+            return Err(unavailable("read-only permissions".to_owned()));
+        }
+        self.ensure_repo_store(&repo, Some(&root.to_string_lossy()))
             .map(|_| ())
+            .map_err(|error| {
+                if error.code == "INDEX_ERROR" {
+                    unavailable(error.message)
+                } else {
+                    error
+                }
+            })
     }
     /// Index a local folder, returning warnings alongside the index result.
     pub(crate) fn do_index_folder_with_warnings(
@@ -373,11 +411,15 @@ impl CodeService {
                         self.indexer(),
                         &self.embedder,
                     )
-                    .map_err(|e| ToolError {
-                        category: ToolErrorCategory::Internal,
-                        code: "INDEX_ERROR",
-                        message: format!("Auto-indexing failed: {e:#}"),
-                        detail: json!({ "source_id": repo }),
+                    .map_err(|error| {
+                        let busy = error.chain().any(|cause| {
+                            let sqlite = cause.downcast_ref::<rusqlite::Error>();
+                            matches!(sqlite, Some(rusqlite::Error::SqliteFailure(code, _)) if matches!(code.code,
+                                rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked))
+                        });
+                        ToolError::new(if busy { ToolErrorCategory::Transient } else { ToolErrorCategory::Internal },
+                            if busy { "INDEX_BUSY" } else { "INDEX_ERROR" },
+                            format!("Auto-indexing failed: {error:#}"), json!({ "source_id": repo }))
                     })?;
                     self.ensure_repo_store(&normalize_repo_id(&root), None)
                 } else {

@@ -128,7 +128,8 @@ impl MetaBuilder {
         let response_tokens = response_bytes / BYTES_PER_TOKEN;
         let naive_tokens = self.raw_bytes / BYTES_PER_TOKEN;
         let tokens_saved = naive_tokens.saturating_sub(response_tokens);
-        let (total_tokens_saved, total_cost_avoided) = ledger.record(tokens_saved)?;
+        let (total_tokens_saved, total_cost_avoided) =
+            ledger.record(tokens_saved).unwrap_or_default();
         // `raw_bytes == 0` means the tool has no file-read baseline to
         // compare against — surfacing `tokens_saved: 0` in that case is
         // misleading. Omit the key entirely for those tools.
@@ -148,7 +149,7 @@ impl MetaBuilder {
     }
 
     pub fn error(&self, ledger: &SavingsLedger) -> anyhow::Result<Meta> {
-        let (total_tokens_saved, total_cost_avoided) = ledger.current_state()?;
+        let (total_tokens_saved, total_cost_avoided) = ledger.current_state().unwrap_or_default();
         Ok(self.finish(
             None,
             total_tokens_saved,

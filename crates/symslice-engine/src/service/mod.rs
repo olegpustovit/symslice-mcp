@@ -63,6 +63,7 @@ fn attach_full_file_read_nudges(response: &mut Value, counts: &[(String, u8)]) {
         arr.push(warning);
     }
 }
+use anyhow::Context;
 use serde_json::{Value, json};
 use tracing::instrument;
 
@@ -142,7 +143,20 @@ pub struct CodeService {
 
 impl CodeService {
     pub fn new(config: AppConfig) -> anyhow::Result<Self> {
-        config.ensure_layout()?;
+        config
+            .ensure_layout()
+            .with_context(|| format!("index directory {}", config.index_root().display()))?;
+        Self::from_config(config)
+    }
+
+    pub fn new_for_stdio(config: AppConfig) -> anyhow::Result<Self> {
+        if let Err(error) = config.ensure_layout() {
+            tracing::warn!(path = %config.index_root().display(), %error, "index directory unavailable; serving live files");
+        }
+        Self::from_config(config)
+    }
+
+    fn from_config(config: AppConfig) -> anyhow::Result<Self> {
         agent_v1::validate::init_schemas()
             .map_err(|e| anyhow::anyhow!("tools.json schema init failed: {e}"))?;
         let ledger = SavingsLedger::new(config.savings_file());

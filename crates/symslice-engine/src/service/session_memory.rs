@@ -19,6 +19,11 @@ struct State {
     seen: HashMap<String, ([u8; 32], u64)>,
 }
 
+pub(crate) struct PendingMemory {
+    call: u64,
+    updates: Vec<(String, [u8; 32])>,
+}
+
 const NOTE: &str = "unchanged_since N: same content as in your call N of this session; pass fresh=true to get it again";
 
 impl SessionMemory {
@@ -36,14 +41,18 @@ impl SessionMemory {
         }
     }
 
-    /// Apply stubs only when the transport has accepted the reply for delivery.
-    pub(crate) fn apply(&mut self, tool: &str, fresh: bool, value: &mut Value) {
+    /// Shape a reply against delivered content and stage new hashes for after the flush.
+    pub(crate) fn prepare(
+        &self,
+        tool: &str,
+        fresh: bool,
+        value: &mut Value,
+    ) -> Option<PendingMemory> {
         if !self.enabled || value["ok"] != true {
-            return;
+            return None;
         }
-        let state = &mut self.state;
-        state.calls += 1;
-        let call = state.calls;
+        let call = self.state.calls + 1;
+        let mut updates = Vec::new();
         let mut stubbed = false;
         // Read items are compared by position and text only: drift flags describe the index, not the content.
         let mut remember = |key: String, item: &mut Value, stub: &dyn Fn(u64) -> Value| {
@@ -53,19 +62,17 @@ impl SessionMemory {
                 item.clone()
             };
             let hash = *blake3::hash(content.to_string().as_bytes()).as_bytes();
-            match state.seen.get(&key) {
+            match self.state.seen.get(&key) {
                 Some((old, at)) if *old == hash && !fresh => {
                     *item = stub(*at);
                     stubbed = true;
                 }
                 _ => {
-                    state.seen.insert(key, (hash, call));
+                    updates.push((key, hash));
                 }
             }
         };
-        let Some(data) = value.get_mut("data") else {
-            return;
-        };
+        let data = value.get_mut("data")?;
         if tool == "outline" {
             let files: Vec<&mut Value> = if data.get("files").is_some() {
                 data["files"].as_array_mut().into_iter().flatten().collect()
@@ -121,11 +128,22 @@ impl SessionMemory {
                 });
             }
         }
-        let Value::Object(body) = value else { return };
+        let body = value.as_object_mut()?;
         body.insert("call".into(), json!(call));
         if stubbed {
             body.insert("note".into(), json!(NOTE));
         }
+        Some(PendingMemory { call, updates })
+    }
+
+    pub(crate) fn commit(&mut self, pending: PendingMemory) {
+        self.state.calls = pending.call;
+        self.state.seen.extend(
+            pending
+                .updates
+                .into_iter()
+                .map(|(key, hash)| (key, (hash, pending.call))),
+        );
     }
 }
 
@@ -143,7 +161,7 @@ mod tests {
         std::fs::create_dir_all(root.join("src")).unwrap();
         std::fs::write(root.join("src/lib.rs"), body).unwrap();
         let svc = CodeService::new(AppConfig::new(dir.path().join("index"))).unwrap();
-        svc.set_workspace(root.clone());
+        svc.set_workspace(Some(root.clone()));
         svc.warm_selected_workspace();
         (dir, root, svc)
     }
@@ -151,7 +169,9 @@ mod tests {
     fn call(svc: &CodeService, memory: &mut SessionMemory, tool: &str, args: Value) -> Value {
         let fresh = args["fresh"] == true;
         let mut reply = svc.dispatch(tool, args).unwrap();
-        memory.apply(tool, fresh, &mut reply);
+        if let Some(pending) = memory.prepare(tool, fresh, &mut reply) {
+            memory.commit(pending);
+        }
         reply
     }
 

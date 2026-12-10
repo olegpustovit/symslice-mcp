@@ -326,7 +326,7 @@ fn run(workspace: Option<&Path>) -> anyhow::Result<()> {
         version = symslice_engine::config::BUILD_VERSION,
         "symslice-mcp starting"
     );
-    let service = Arc::new(build_service()?);
+    let service = Arc::new(CodeService::new_for_stdio(AppConfig::load())?);
     stdio_io::run(service, workspace, start)
 }
 

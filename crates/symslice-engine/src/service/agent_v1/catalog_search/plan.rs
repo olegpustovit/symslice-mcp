@@ -276,10 +276,7 @@ pub(super) fn build_meta_extras(input: MetaExtras<'_>) -> Vec<(String, Value)> {
     } else {
         // Tier 1.3: regex-mode meta. `tokens_saved` is meaningless here
         // (regex returns the same `path:line:snippet` rows `rg` would, so
-        // the savings baseline equals the response). The honest signal is
-        // *what we read*: bytes / files scanned. Both are 0 when the
-        // pattern failed to compile (the synthetic `regex_error` early
-        // return).
+        // the savings baseline equals the response). Report bytes and files scanned.
         extras.push(("bytes_scanned".to_string(), json!(regex_bytes_scanned)));
         extras.push(("files_scanned".to_string(), json!(regex_files_scanned)));
     }

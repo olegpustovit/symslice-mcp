@@ -3,7 +3,7 @@
 
 use std::cell::RefCell;
 use std::collections::HashMap;
-use std::io::{self, BufRead, Write};
+use std::io::{self, BufRead, Read, Write};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::{
@@ -26,7 +26,12 @@ use crate::service::{
 const PROTOCOLS: &[&str] = &["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 const ROOTS_ID: &str = "symslice-roots";
 const ROOTS_WAIT: Duration = Duration::from_secs(2);
+const EOF_DRAIN: Duration = Duration::from_millis(250);
 const MAX_CALLS: usize = DISPATCH_CONCURRENCY * 5;
+#[cfg(not(test))]
+const MAX_FRAME_BYTES: usize = 8 * 1024 * 1024;
+#[cfg(test)]
+const MAX_FRAME_BYTES: usize = 4096;
 const INSTRUCTIONS: &str = "Use Symslice instead of grep, find and whole-file reads for code: search finds symbols and text, outline lists a file's symbols, read returns exact symbols or line ranges (batch refs in one call), references and impact show who uses a symbol and what a change breaks. Use grep only for raw text outside code. Answers marked index: building come from current files while the index builds.";
 
 pub(crate) struct Cancellation {
@@ -117,9 +122,20 @@ impl Active {
 
 enum Event {
     Input(Instant, Vec<u8>),
+    OversizedInput,
     Done(Value, Option<JobReply>),
     Eof,
     Io(io::Error),
+}
+
+enum Output {
+    Wire(Value),
+    Memo {
+        id: Value,
+        tool: String,
+        fresh: bool,
+        payload: Value,
+    },
 }
 
 /// Run one MCP session on blocking reader/writer streams.
@@ -132,7 +148,7 @@ pub fn serve(
 ) -> anyhow::Result<()> {
     service.install_arc_handle();
     let (events_tx, events_rx) = mpsc::sync_channel(MAX_CALLS * 3);
-    let (output_tx, output_rx) = mpsc::channel::<Value>();
+    let (output_tx, output_rx) = mpsc::channel::<Output>();
     let (jobs_tx, jobs_rx) = mpsc::sync_channel::<Job>(MAX_CALLS);
     let jobs_rx = Arc::new(Mutex::new(jobs_rx));
     let input_tx = events_tx.clone();
@@ -140,8 +156,24 @@ pub fn serve(
         let mut line = Vec::new();
         loop {
             line.clear();
-            let event = match input.read_until(b'\n', &mut line) {
+            let event = match input
+                .by_ref()
+                .take(MAX_FRAME_BYTES as u64 + 1)
+                .read_until(b'\n', &mut line)
+            {
                 Ok(0) => Event::Eof,
+                Ok(_) if line.len() > MAX_FRAME_BYTES => {
+                    if input_tx.send(Event::OversizedInput).is_err() {
+                        break;
+                    }
+                    if line.last() != Some(&b'\n')
+                        && let Err(error) = input.skip_until(b'\n')
+                    {
+                        let _ = input_tx.send(Event::Io(error));
+                        break;
+                    }
+                    continue;
+                }
                 Ok(_) => Event::Input(Instant::now(), std::mem::take(&mut line)),
                 Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
                 Err(err) => Event::Io(err),
@@ -154,7 +186,20 @@ pub fn serve(
     });
     let io_tx = events_tx.clone();
     let writer = thread::spawn(move || {
-        for value in output_rx {
+        let mut memory = SessionMemory::from_env();
+        for message in output_rx {
+            let (value, pending) = match message {
+                Output::Wire(value) => (value, None),
+                Output::Memo {
+                    id,
+                    tool,
+                    fresh,
+                    mut payload,
+                } => {
+                    let pending = memory.prepare(&tool, fresh, &mut payload);
+                    (tool_result(&id, payload), pending)
+                }
+            };
             let result = serde_json::to_writer(&mut output, &value)
                 .map_err(io::Error::from)
                 .and_then(|()| output.write_all(b"\n"))
@@ -163,6 +208,9 @@ pub fn serve(
                 let kind = err.kind();
                 let _ = io_tx.try_send(Event::Io(io::Error::new(kind, err.to_string())));
                 return Err(err);
+            }
+            if let Some(pending) = pending {
+                memory.commit(pending);
             }
         }
         Ok(())
@@ -201,7 +249,6 @@ pub fn serve(
         wants_roots: false,
         initialized: false,
         warm: None,
-        memory: SessionMemory::from_env(),
     };
     let io_result = session.run(&events_rx);
     for request in session.active.values() {
@@ -235,7 +282,7 @@ pub fn serve(
 
 struct Session<'a> {
     service: &'a Arc<CodeService>,
-    output: mpsc::Sender<Value>,
+    output: mpsc::Sender<Output>,
     jobs: mpsc::SyncSender<Job>,
     explicit_root: Option<PathBuf>,
     start: PathBuf,
@@ -245,18 +292,22 @@ struct Session<'a> {
     wants_roots: bool,
     initialized: bool,
     warm: Option<(Arc<Cancellation>, JoinHandle<()>)>,
-    /// What this connection already received, for unchanged-content stubs.
-    memory: SessionMemory,
 }
 
 impl Session<'_> {
     fn run(&mut self, events: &mpsc::Receiver<Event>) -> io::Result<()> {
+        let mut eof_deadline = None;
         loop {
             let now = Instant::now();
             for call in self.active.values_mut() {
                 if let Some(response) = call.expire(now) {
-                    let _ = self.output.send(response);
+                    let _ = self.output.send(Output::Wire(response));
                 }
+            }
+            if eof_deadline.is_some_and(|deadline| {
+                deadline <= now || self.active.values().all(|call| call.answered)
+            }) {
+                return Ok(());
             }
             if self.roots_by.is_some_and(|when| when <= now) {
                 self.select_root(None);
@@ -267,6 +318,7 @@ impl Session<'_> {
                 .filter(|call| !call.answered)
                 .filter_map(|call| call.cancel.deadline)
                 .chain(self.roots_by)
+                .chain(eof_deadline)
                 .min();
             let event = match next {
                 Some(t) => match events.recv_timeout(t.saturating_duration_since(Instant::now())) {
@@ -288,20 +340,31 @@ impl Session<'_> {
                         if let Some(reply) = call.expire(Instant::now()) {
                             self.send(reply);
                         } else if let Some(response) = response {
-                            let reply = match response {
-                                JobReply::Tool(mut payload) => {
-                                    if let Some(fresh) = call.remember_fresh {
-                                        self.memory.apply(&call.tool, fresh, &mut payload);
-                                    }
-                                    tool_result(&id, payload)
-                                }
-                                JobReply::Rpc(reply) => reply,
+                            let output = match response {
+                                JobReply::Tool(payload) => match call.remember_fresh {
+                                    Some(fresh) => Output::Memo {
+                                        id,
+                                        tool: call.tool,
+                                        fresh,
+                                        payload,
+                                    },
+                                    None => Output::Wire(tool_result(&id, payload)),
+                                },
+                                JobReply::Rpc(reply) => Output::Wire(reply),
                             };
-                            self.send(reply);
+                            let _ = self.output.send(output);
                         }
                     }
                 }
-                Event::Eof => return Ok(()),
+                Event::OversizedInput => {
+                    self.send(rpc_error(&Value::Null, -32700, "MCP request exceeds 8 MiB"))
+                }
+                Event::Eof => {
+                    eof_deadline = Some(Instant::now() + EOF_DRAIN);
+                    if self.roots_by.is_some() {
+                        self.select_root(None);
+                    }
+                }
                 Event::Io(err) => return Err(err),
             }
         }
@@ -399,7 +462,8 @@ impl Session<'_> {
         let root = self
             .explicit_root
             .take()
-            .unwrap_or_else(|| nearest_workspace(client.as_deref().unwrap_or(&self.start)));
+            .or_else(|| client.as_deref().map(nearest_workspace))
+            .or_else(|| project_workspace(&self.start));
         let cancel = Arc::new(Cancellation::new(None));
         let flag = cancel.clone();
         let svc = self.service.clone();
@@ -479,7 +543,7 @@ impl Session<'_> {
     }
 
     fn send(&self, value: Value) {
-        let _ = self.output.send(value);
+        let _ = self.output.send(Output::Wire(value));
     }
 }
 
@@ -559,6 +623,27 @@ fn tool_result(id: &Value, payload: Value) -> Value {
 fn tool_error(tool: &str, code: &str, message: String, mut detail: Value) -> Value {
     detail["tool"] = json!(tool);
     json!({"ok":false,"error":{"category":if code == "HANDLER_PANIC" {"internal"} else {"transient"},"code":code,"message":message,"detail":detail}})
+}
+
+fn project_workspace(start: &Path) -> Option<PathBuf> {
+    let root = nearest_workspace(start);
+    if dirs::home_dir().is_some_and(|home| home.canonicalize().unwrap_or(home) == root) {
+        return None;
+    }
+    let markers = [
+        ".git",
+        "Cargo.toml",
+        "go.mod",
+        "package.json",
+        "pyproject.toml",
+        "pom.xml",
+        "CMakeLists.txt",
+        ".symslice.toml",
+    ];
+    markers
+        .iter()
+        .any(|marker| root.join(marker).exists())
+        .then_some(root)
 }
 
 pub(crate) fn nearest_workspace(start: &Path) -> PathBuf {

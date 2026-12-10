@@ -5,7 +5,7 @@ use std::path::{Component, Path};
 
 use serde_json::{Value, json};
 
-use super::{OutlineArgs, ReadArgs, SearchArgs, parse_ref_string};
+use super::{OutlineArgs, ReadArgs, SearchArgs, checked_read_ref};
 use crate::service::CodeService;
 use crate::service::agent_v1::validate::coerce_and_validate;
 use crate::service::helpers::{ToolError, ToolErrorCategory};
@@ -145,7 +145,7 @@ fn read(svc: &CodeService, root: &Path, args: ReadArgs) -> anyhow::Result<Value>
     let mut items = Vec::new();
     for text in &args.refs {
         crate::rpc::check_cancelled()?;
-        let parsed = parse_ref_string(text);
+        let parsed = checked_read_ref(text)?;
         let item = match (parsed["kind"].as_str(), parsed["path"].as_str()) {
             (Some("file"), Some(path)) => file_slice(root, path, parsed["start_line"].as_u64(), parsed["end_line"].as_u64()),
             (Some("symbol"), Some(path)) => symbols(svc, root, path).and_then(|found| {
@@ -243,7 +243,7 @@ mod tests {
         .unwrap();
         std::fs::write(dir.path().join("secret.rs"), "x").unwrap();
         let svc = CodeService::new(AppConfig::new(dir.path().join("index"))).unwrap();
-        svc.set_workspace(root);
+        svc.set_workspace(Some(root));
 
         let health = svc
             .dispatch("health", json!({"analysis":"repo_health"}))

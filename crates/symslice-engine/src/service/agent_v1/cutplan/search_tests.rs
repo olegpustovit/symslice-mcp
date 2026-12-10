@@ -36,7 +36,7 @@ def parse_packet():
         .dispatch("ingest_sources", json!({"path": root, "domains": "code"}))
         .unwrap();
     assert_eq!(ingested["ok"], true, "{ingested}");
-    service.set_workspace(root);
+    service.set_workspace(Some(root));
     service.warm_selected_workspace();
     (tmp, service)
 }

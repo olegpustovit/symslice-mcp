@@ -15,7 +15,7 @@ use regex::Regex;
 use serde_json::{Value, json};
 
 use crate::service::CodeService;
-use crate::service::helpers::normalize_search_scope;
+use crate::service::helpers::{ToolError, ToolErrorCategory, normalize_search_scope};
 use symslice_storage::source_file::{read_source_limited, relative_path};
 
 /// Hard cap on individual file size for text search. Anything above this is
@@ -156,38 +156,14 @@ impl CodeService {
         let per_file = per_file_limit.unwrap_or(usize::MAX);
 
         let regex = if query_mode == "regex" {
-            match Regex::new(query) {
-                Ok(r) => Some(r),
-                Err(e) => {
-                    // Stable contract: surface the compile error as a single
-                    // synthetic file hit so the MCP boundary returns a
-                    // well-formed items list instead of a dispatcher-level
-                    // error. Counts stay at 1/1 so the client can see exactly
-                    // one result and its diagnostic summary.
-                    return Ok(FileTextSearchResult {
-                        items: vec![json!({
-                            "ref": {
-                                "id": "regex_error",
-                                "stable_id": "regex_error",
-                                "source_id": source_id,
-                                "domain": "code",
-                                "kind": "file",
-                                "path": "",
-                                "title": "regex_error",
-                                "summary": format!(
-                                    "`query` is used as a regex pattern in regex mode. Your query '{}' failed to compile: {}. Did you mean query_mode=keyword?",
-                                    query, e
-                                ),
-                            },
-                        })],
-                        total_matches: 1,
-                        files_with_matches: 1,
-                        more_file_hits: false,
-                        bytes_scanned: 0,
-                        files_scanned: 0,
-                    });
-                }
-            }
+            Some(Regex::new(query).map_err(|error| {
+                ToolError::new(
+                    ToolErrorCategory::InvalidArgument,
+                    "INVALID_ARGUMENT",
+                    format!("Regex failed to compile: {error}"),
+                    json!({"argument":"query"}),
+                )
+            })?)
         } else {
             None
         };

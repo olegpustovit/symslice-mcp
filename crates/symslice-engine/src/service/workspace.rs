@@ -23,9 +23,13 @@ pub(super) struct Workspace {
 }
 
 impl CodeService {
-    pub(crate) fn set_workspace(&self, root: PathBuf) {
+    pub(crate) fn set_workspace(&self, root: Option<PathBuf>) {
         let _ = self.workspace.set(Workspace {
-            root: resolve_root(&root).and_then(|path| {
+            root: root.ok_or_else(|| ToolError::new(
+                ToolErrorCategory::InvalidArgument, "NO_WORKSPACE",
+                "No workspace selected. Open a project, supply an MCP root, or set --workspace.",
+                json!({}),
+            )).and_then(|root| resolve_root(&root)).and_then(|path| {
                 if let TrustCheckResult::Untrusted { error } = check_trust(self.config(), &path) {
                     return Err(ToolError::new(
                         ToolErrorCategory::InvalidArgument,
@@ -83,21 +87,35 @@ impl CodeService {
             return agent_v1::dispatch(self, tool, args);
         };
         let root = workspace.root.as_ref().map_err(Clone::clone)?;
-        let state = workspace.index.lock().clone();
-        if let Index::Failed(_) = state {
+        let mut current = workspace.index.lock();
+        let state = current.clone();
+        if let Index::Failed(error) = &state
+            && error.code == "INDEX_BUSY"
+        {
             // A failed build (e.g. another process held the store) is retried once per failure.
-            *workspace.index.lock() = Index::Building;
+            *current = Index::Building;
+            drop(current);
             match self.shared_handle() {
                 Some(svc) => {
                     std::thread::spawn(move || svc.warm_selected_workspace());
                 }
                 None => self.warm_selected_workspace(),
             }
+        } else {
+            drop(current);
         }
+        let state = workspace.index.lock().clone();
         if !matches!(state, Index::Ready)
-            && matches!(*workspace.index.lock(), Index::Building)
-            && let Some(live) = agent_v1::cutplan::dispatch_live(self, root, tool, args.clone())?
+            && !matches!(&state, Index::Failed(_) if tool == "health")
+            && let Some(mut live) =
+                agent_v1::cutplan::dispatch_live(self, root, tool, args.clone())?
         {
+            if let Index::Failed(error) = state {
+                live["index"] = json!("unavailable");
+                if let Some(warnings) = live["warnings"].as_array_mut() {
+                    warnings.push(json!({"code":error.code, "message":error.message}));
+                }
+            }
             return Ok(live);
         }
         // Graph tools wait for the index; the request deadline still applies.
@@ -152,10 +170,10 @@ mod tests {
         )
         .unwrap();
         let svc = CodeService::new(AppConfig::new(dir.path().join("index"))).unwrap();
-        svc.set_workspace(root);
+        svc.set_workspace(Some(root));
         let locked = ToolError::new(
-            ToolErrorCategory::Internal,
-            "INDEX_ERROR",
+            ToolErrorCategory::Transient,
+            "INDEX_BUSY",
             "database is locked",
             json!({}),
         );

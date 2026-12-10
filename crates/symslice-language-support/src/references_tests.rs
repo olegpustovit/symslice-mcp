@@ -207,3 +207,30 @@ fn result_types_come_from_signatures() {
     assert_eq!(result_type("func list() []T {"), None);
     assert_eq!(result_type("func one() *T { return g() }"), Some("T"));
 }
+
+#[test]
+fn member_calls_through_aliased_python_constructors_keep_the_import_target() {
+    let found = rows(
+        "pkg/shadow.py",
+        "from pkg.a import Alpha as Beta\n\ndef invoke():\n    Beta().run()\n    instance = Beta()\n    instance.run()\n",
+    );
+    let hits = named(&found, "run");
+    assert_eq!(hits.len(), 2, "{found:?}");
+    assert!(
+        hits.iter()
+            .all(|hit| hit.qualifier.as_deref() == Some("Alpha")
+                && hit.specifier.as_deref() == Some("pkg.a")),
+        "{found:?}"
+    );
+}
+
+#[test]
+fn c_function_declarators_are_not_uses() {
+    let found = rows(
+        "example.c",
+        "#define API(type) type\nAPI(int) api_target(void) { return 1; }\nint caller(void) { return api_target(); }\n",
+    );
+    let hits = named(&found, "api_target");
+    assert_eq!(hits.len(), 1, "{found:?}");
+    assert_eq!(hits[0].line, 3);
+}

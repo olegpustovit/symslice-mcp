@@ -337,10 +337,11 @@ impl CodeService {
         // Translate string refs into the legacy form. Support these patterns:
         //   "path:N-M", "path:N", "path::Name#kind", "id:<stable_id>",
         //   "section:path::heading"
-        let mut object_refs: Vec<Value> = Vec::with_capacity(args.refs.len());
-        for ref_str in &args.refs {
-            object_refs.push(parse_ref_string(ref_str));
-        }
+        let object_refs = args
+            .refs
+            .iter()
+            .map(|reference| checked_read_ref(reference))
+            .collect::<Result<Vec<_>, _>>()?;
 
         let mut translated = json!({
             "source_id": sid,
@@ -902,6 +903,21 @@ impl CodeService {
 ///   "path::Name#kind"     → { kind: "symbol", path, stable_id: "path::Name#kind" }
 ///   "id:<stable_id>"      → { kind: "symbol", stable_id }
 ///   "section:path::head"  → { kind: "section", stable_id: "section:path::head" }
+fn checked_read_ref(reference: &str) -> Result<Value, ToolError> {
+    let parsed = parse_ref_string(reference);
+    if let Some(start) = parsed["start_line"].as_u64()
+        && (start == 0 || parsed["end_line"].as_u64().is_some_and(|end| end < start))
+    {
+        return Err(ToolError::new(
+            ToolErrorCategory::InvalidArgument,
+            "INVALID_ARGUMENT",
+            "Read ranges must start at line 1 or later and end at or after the start.",
+            json!({"ref":reference}),
+        ));
+    }
+    Ok(parsed)
+}
+
 fn parse_ref_string(s: &str) -> Value {
     let trimmed = s.trim();
     if let Some(stable_id) = trimmed.strip_prefix("id:") {

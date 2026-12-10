@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
-use super::{check_cancelled, registry, serve};
+use super::{MAX_FRAME_BYTES, check_cancelled, registry, serve};
 use crate::config::AppConfig;
 use crate::service::CodeService;
 
@@ -432,6 +432,17 @@ fn stdio_invalid_utf8_reports_parse_error_and_continues() {
     client.send(json!({"jsonrpc":"2.0","id":1,"method":"ping"}));
     assert_eq!(client.reply(Value::Null)["error"]["code"], -32700);
     assert_eq!(client.reply(json!(1))["result"], json!({}));
+    // JSON containing a lone surrogate is a parse error rather than a stream error.
+    let input = client.input.as_mut().unwrap();
+    writeln!(
+        input,
+        "{}",
+        r#"{"jsonrpc":"2.0","id":2,"method":"ping","text":"\ud800"}"#
+    )
+    .unwrap();
+    client.send(json!({"jsonrpc":"2.0","id":3,"method":"ping"}));
+    assert_eq!(client.reply(Value::Null)["error"]["code"], -32700);
+    assert_eq!(client.reply(json!(3))["result"], json!({}));
 }
 
 #[test]
@@ -451,5 +462,162 @@ fn stdio_cancelled_read_does_not_seed_stubs() {
     assert_eq!(
         client.payload(3)["data"]["items"][0]["unchanged_since"],
         first["call"]
+    );
+}
+
+#[test]
+fn stdio_invalid_regex_and_range_are_invalid_arguments() {
+    let mut client = start(None, "a");
+    client.init(json!({}));
+    client.call(1, "search", json!({"mode":"regex","query":"("}));
+    client.call(2, "read", json!({"refs":["src/lib.rs:3-1"]}));
+    client.call(3, "read", json!({"refs":["src/lib.rs:0"]}));
+    for id in 1..=3 {
+        let response = client.payload(id);
+        assert_eq!(response["error"]["code"], "INVALID_ARGUMENT", "{response}");
+    }
+}
+
+#[test]
+fn stdio_start_without_project_requires_a_workspace() {
+    let mut client = start(None, "");
+    client.init(json!({}));
+    client.call(1, "search", json!({"query":"needle_alpha"}));
+    let response = client.payload(1);
+    assert_eq!(response["error"]["code"], "NO_WORKSPACE", "{response}");
+}
+
+#[test]
+fn stdio_drains_tool_reply_after_end_of_input() {
+    let mut client = start(None, "a");
+    client.init(json!({}));
+    client.call(1, "test_block", json!({"tag":"eof-drained","ms":40}));
+    drop(client.input.take());
+    assert_eq!(client.payload(1)["ok"], true);
+    client.close().unwrap();
+}
+
+#[test]
+fn stdio_search_discloses_skipped_files_in_scope() {
+    let mut client = start(None, "a");
+    let root = client.root().join("a");
+    std::fs::write(root.join("src/latin.rs"), b"fn undecodable() {} // \xff\n").unwrap();
+    std::fs::File::create(root.join("src/large.rs"))
+        .unwrap()
+        .set_len(1024 * 1024 + 1)
+        .unwrap();
+    client.init(json!({}));
+    client.call(
+        1,
+        "references",
+        json!({"kind":"imports","path":"src/lib.rs"}),
+    );
+    assert_eq!(client.payload(1)["ok"], true);
+    for (id, scope) in [(2, "**/latin.rs"), (3, "src/large.rs"), (4, "src/lib.rs")] {
+        client.call(
+            id,
+            "search",
+            json!({"query":"missingSymbol", "scope":scope}),
+        );
+        let response = client.payload(id);
+        assert_eq!(
+            response["warnings"]
+                .as_array()
+                .is_some_and(|warnings| warnings
+                    .iter()
+                    .any(|w| w["code"] == "INDEX_FILES_SKIPPED")),
+            id != 4,
+            "{response}"
+        );
+    }
+}
+
+#[test]
+fn stdio_unusable_index_falls_back_to_live_files() {
+    let mut client = start(None, "a");
+    let index = client.root().join("index");
+    // Replace the empty fixture layout with a regular file so the failure works for root as well.
+    std::fs::remove_dir_all(&index).unwrap();
+    std::fs::write(&index, "unusable as a directory").unwrap();
+    client.init(json!({}));
+    client.call(
+        1,
+        "references",
+        json!({"kind":"imports","path":"src/lib.rs"}),
+    );
+    let error = client.payload(1);
+    assert_eq!(error["error"]["code"], "INDEX_UNAVAILABLE", "{error}");
+    assert!(
+        error["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains(index.to_str().unwrap())
+    );
+    client.call(2, "outline", json!({"view":"file","path":"src/lib.rs"}));
+    let live = client.payload(2);
+    assert_eq!(live["index"], "unavailable", "{live}");
+    assert_eq!(live["data"]["symbols"][0][2], "needle_alpha#function");
+}
+
+#[test]
+fn stdio_rejects_an_overlimit_frame_and_accepts_the_next() {
+    let mut client = start(None, "a");
+    client.init(json!({}));
+    let input = client.input.as_mut().unwrap();
+    input.write_all(&vec![b' '; MAX_FRAME_BYTES + 2]).unwrap();
+    input.write_all(b"\n").unwrap();
+    client.send(json!({"jsonrpc":"2.0","id":1,"method":"ping"}));
+    let error = client.reply(Value::Null);
+    assert_eq!(error["error"]["code"], -32700);
+    assert!(
+        error["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("exceeds")
+    );
+    assert_eq!(client.reply(json!(1))["result"], json!({}));
+}
+
+#[test]
+fn stdio_resolves_python_method_of_aliased_import() {
+    let mut client = start(None, "a");
+    let root = client.root().join("a");
+    std::fs::create_dir(root.join("pkg")).unwrap();
+    for (name, body) in [
+        (
+            "a.py",
+            "class Alpha:\n    def run(self):\n        return 1\n",
+        ),
+        (
+            "b.py",
+            "class Beta:\n    def run(self):\n        return 2\n",
+        ),
+        (
+            "caller.py",
+            "from pkg.a import Alpha as Beta\n\ndef caller():\n    return Beta().run()\n",
+        ),
+    ] {
+        std::fs::write(root.join("pkg").join(name), body).unwrap();
+    }
+    client.init(json!({}));
+    client.call(
+        1,
+        "references",
+        json!({"kind":"symbol","ref":"pkg/a.py::Alpha.run#method"}),
+    );
+    client.call(
+        2,
+        "references",
+        json!({"kind":"symbol","ref":"pkg/b.py::Beta.run#method"}),
+    );
+    let right = client.payload(1);
+    assert_eq!(
+        right["data"]["files"]["pkg/caller.py"][0][2], "call",
+        "{right}"
+    );
+    let wrong = client.payload(2);
+    assert!(
+        wrong["data"]["files"].get("pkg/caller.py").is_none(),
+        "{wrong}"
     );
 }

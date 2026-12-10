@@ -26,6 +26,10 @@
 - Reads and outlines check indexed source against current files.
 - MCP only dispatches the six advertised tools and keeps the connection open after malformed UTF-8 input.
 - Cancelled or timed-out replies cannot seed unchanged-content stubs.
+- Invalid regex and read ranges return actionable errors. Search warns when files in its scope were skipped.
+- Python member calls through import aliases preserve their original type and module. C declarations are excluded from uses.
+- Stdio rejects oversized request lines and briefly drains pending replies when stdin closes. Automatic workspace selection requires a project marker when the client supplies no root.
+- An unusable index directory is reported by path. Search, file outlines and reads can continue using live files.
 
 ## v0.2.0 — 2026-10-23
 

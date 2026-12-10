@@ -176,7 +176,7 @@ Answers are compact and keep a fixed key order:
   `path::ref` is the symbol id (for example `main#function` in `src/main.rs` reads as
   `src/main.rs::main#function`). Several paths give `{files: [...]}`.
 - `read`: `{items: [{id | path, lines: [start, end], text}], errors?}`.
-- `references kind=symbol`: `{identifier, files: {path: [[line, column, def|use, enclosing ref], …]}}`;
+- `references kind=symbol`: `{identifier, files: {path: [[line, column, kind, enclosing ref?], …]}}`. Definition rows have `kind="def"` and `column=null`. Other rows can be `use`, `call`, or `import`.
   `kind=imports|importers` and `impact` file lists are grouped by directory: `{"src": ["a.rs", "b.rs"]}`.
 
 **Session memory.** Over stdio the server remembers, per connection, the content hash of every

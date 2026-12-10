@@ -307,6 +307,12 @@ fn reconcile_with(
             Inventory {
                 files,
                 warnings: Vec::new(),
+                skipped: store
+                    .get_meta("search_skipped_paths")?
+                    .as_deref()
+                    .map(serde_json::from_str)
+                    .transpose()?
+                    .unwrap_or_default(),
             },
             store
                 .all_file_paths()?
@@ -353,6 +359,7 @@ fn reconcile_with(
         store.get_meta("import_resolution_hash")?.as_deref() != Some(&resolution_hash);
     let (aliases, workspace_crates) = resolution;
     let mut warnings = inventory.warnings;
+    let mut skipped = inventory.skipped;
     let mut known_vec: Vec<_> = known.iter().cloned().collect();
     known_vec.sort_unstable();
     let removed: Vec<_> = existing
@@ -401,6 +408,11 @@ fn reconcile_with(
                     .iter()
                     .any(|path| root.join(&file.relative).starts_with(path))
         });
+    }
+    if selective {
+        for file in &candidates {
+            skipped.remove(&file.relative);
+        }
     }
     let mut counts = PayloadCounts {
         candidate_files: candidates.len(),
@@ -490,6 +502,7 @@ fn reconcile_with(
                                 continue;
                             }
                             Err(error) => {
+                                skipped.insert(candidate.to_owned());
                                 failures.push(format!("{error:#}"));
                                 continue;
                             }
@@ -564,6 +577,8 @@ fn reconcile_with(
                 &serde_json::to_string(&unsupported_encoding)?,
             )?;
         }
+        skipped.extend(unsupported_encoding.iter().cloned());
+        writer.set_meta("search_skipped_paths", &serde_json::to_string(&skipped)?)?;
         if failures.is_empty() {
             writer.set_meta("import_resolution_hash", &resolution_hash)?;
             if saved_resolution.as_deref() != Some(&resolution_json) {
@@ -675,6 +690,7 @@ struct Candidate {
 struct Inventory {
     files: Vec<Candidate>,
     warnings: Vec<IndexWarning>,
+    skipped: BTreeSet<String>,
 }
 
 pub(crate) fn is_workspace_path(root: &Path, path: &Path, storage: &Path) -> bool {
@@ -796,7 +812,11 @@ fn walk_candidates(
         })
         .into_iter()
         .collect();
-    Ok(Inventory { files, warnings })
+    Ok(Inventory {
+        files,
+        warnings,
+        skipped,
+    })
 }
 
 fn skip_source(root: &Path, relative: &str, path: &Path, name: &str, size: u64) -> bool {
