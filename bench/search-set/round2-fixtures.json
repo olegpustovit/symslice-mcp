@@ -1,0 +1,27 @@
+{
+  "aho-corasick": {
+    "commit": "6c0abf5681bfc30bb9d8f7f52b68a350b436fffa",
+    "language": "rust",
+    "remote": "https://github.com/BurntSushi/aho-corasick.git"
+  },
+  "ripgrep": {
+    "commit": "3e85c6c148fdce38a99ceeb9d2780dc7b03b4a4f",
+    "language": "rust",
+    "remote": "https://github.com/BurntSushi/ripgrep.git"
+  },
+  "django": {
+    "commit": "53155300b4967a7adff142b73b32add8ade44563",
+    "language": "python",
+    "remote": "https://github.com/django/django.git"
+  },
+  "ky": {
+    "commit": "1feef4d0774c3704a5bf1e36f3c9f4e10367b72a",
+    "language": "typescript",
+    "remote": "https://github.com/sindresorhus/ky.git"
+  },
+  "pflag": {
+    "commit": "226db18e8810b68265da42f89c7d1df79ce5e067",
+    "language": "go",
+    "remote": "https://github.com/spf13/pflag.git"
+  }
+}
