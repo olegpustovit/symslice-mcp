@@ -112,6 +112,52 @@ pub fn extract(
     source: &str,
     symbols: &[StoredSymbol],
 ) -> Vec<StoredReference> {
+    if language.id().as_str() == "sql" {
+        let mut rows = dbt_refs(source);
+        rows.extend(records(language, source, symbols));
+        return rows;
+    }
+    records(language, source, symbols)
+}
+
+/// dbt models name each other in strings: `{{ ref('model') }}`,
+/// `{{ source('schema', 'table') }}`. Name-only, so lexical.
+fn dbt_refs(source: &str) -> Vec<StoredReference> {
+    let mut rows = Vec::new();
+    for (index, line) in source.lines().enumerate() {
+        for call in ["ref(", "source("] {
+            for (at, _) in line.match_indices(call) {
+                let args = &line[at + call.len()..];
+                let args = &args[..args.find(')').unwrap_or(args.len())];
+                let Some(name) = args.rsplit(',').next() else {
+                    continue;
+                };
+                let name = name.trim().trim_matches(['\'', '"']);
+                if name.is_empty() || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+                {
+                    continue;
+                }
+                let column = line[at..].find(name).map_or(at, |offset| at + offset);
+                rows.push(StoredReference {
+                    name: name.to_owned(),
+                    line: index as u32 + 1,
+                    column: column as u32 + 1,
+                    enclosing: None,
+                    qualifier: None,
+                    specifier: None,
+                    flags: ref_flags::LEXICAL,
+                });
+            }
+        }
+    }
+    rows
+}
+
+fn records(
+    language: &dyn Language,
+    source: &str,
+    symbols: &[StoredSymbol],
+) -> Vec<StoredReference> {
     if !language.is_reference_target() {
         return lexical(source);
     }
@@ -312,19 +358,22 @@ impl<'a> Walk<'a> {
         let Some(parent) = node.parent() else {
             return false;
         };
-        let named = parent
-            .child_by_field_name("name")
-            .is_some_and(|name| name.id() == node.id());
-        if !named {
-            return false;
-        }
+        let is_field = |field: &str| {
+            parent
+                .child_by_field_name(field)
+                .is_some_and(|child| child.id() == node.id())
+        };
         let kind = parent.kind();
-        DECLARATION_SUFFIXES
-            .iter()
-            .any(|suffix| kind.ends_with(suffix))
-            || self.symbols.iter().any(|(start, end, symbol)| {
-                symbol.name == text && *start <= node.start_byte() && node.end_byte() <= *end
-            })
+        // OCaml `let f x = ...` names its symbol through the `pattern` field.
+        let named = is_field("name")
+            && DECLARATION_SUFFIXES
+                .iter()
+                .any(|suffix| kind.ends_with(suffix));
+        named
+            || (is_field("name") || is_field("pattern"))
+                && self.symbols.iter().any(|(start, end, symbol)| {
+                    symbol.name == text && *start <= node.start_byte() && node.end_byte() <= *end
+                })
     }
 
     /// A receiver bound by an import: the whole receiver (`import a.b` then `a.b.x`)

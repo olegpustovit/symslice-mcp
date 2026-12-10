@@ -356,6 +356,7 @@ fn group_rows(rows: Option<&Value>) -> Value {
         let file = row["file"].as_str().unwrap_or_default().to_string();
         let kind = match (row["kind"].as_str(), row["body_match_kind"].as_str()) {
             (Some("definition"), _) => "def",
+            (Some("reference"), _) => "use",
             (_, Some("identifier_syntax")) => "use",
             (_, Some(other)) => other,
             (Some(other), None) => other,

@@ -99,20 +99,22 @@ pub struct NamedSymbol {
 
 impl IndexStore {
     /// Every reference record whose name is `name`, as `(file, record)`.
+    /// Records whose name matches `name` ignoring ASCII case; callers
+    /// treat a case mismatch as lexical.
     pub fn references_named(&self, name: &str) -> anyhow::Result<Vec<(String, StoredReference)>> {
         let conn = self.open_read_only()?;
         let mut stmt = conn.prepare_cached(
-            "SELECT f.file_path, r.line, r.col, s.id, r.qualifier, r.specifier, r.flags
+            "SELECT f.file_path, r.line, r.col, s.id, r.qualifier, r.specifier, r.flags, r.name
                FROM symbol_refs r
                JOIN ref_files f ON f.id = r.file_id
                LEFT JOIN symbols s ON s.row_id = r.enclosing
-              WHERE r.name = ?1 ORDER BY f.file_path, r.line, r.col",
+              WHERE r.name = ?1 COLLATE NOCASE ORDER BY f.file_path, r.line, r.col",
         )?;
         let rows = stmt.query_map([name], |row| {
             Ok((
                 row.get::<_, String>(0)?,
                 StoredReference {
-                    name: name.to_owned(),
+                    name: row.get(7)?,
                     line: row.get(1)?,
                     column: row.get(2)?,
                     enclosing: row.get(3)?,

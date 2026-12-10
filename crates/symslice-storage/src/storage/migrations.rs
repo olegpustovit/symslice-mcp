@@ -224,7 +224,7 @@ fn migrate_v12_symbol_refs(conn: &Connection) -> StorageResult<()> {
              flags INTEGER NOT NULL,
              PRIMARY KEY (file_id, line, col)
          ) WITHOUT ROWID;
-         CREATE INDEX IF NOT EXISTS idx_symbol_refs_name ON symbol_refs(name);
+         CREATE INDEX IF NOT EXISTS idx_symbol_refs_name ON symbol_refs(name COLLATE NOCASE);
          CREATE TABLE IF NOT EXISTS import_targets (
              source_file TEXT NOT NULL,
              specifier TEXT NOT NULL,

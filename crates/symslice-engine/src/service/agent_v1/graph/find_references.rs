@@ -74,7 +74,9 @@ fn hit_json(resolution: &Resolution, hit: &Hit) -> Value {
         // The caller's qualified path; compaction appends `#kind`.
         let symbol = symslice_core::SymbolIdRef::new(id);
         let qualified = id.split_once("::").map_or(id.as_str(), |(_, rest)| rest);
-        let qualified = qualified.split_once('#').map_or(qualified, |(name, _)| name);
+        let qualified = qualified
+            .split_once('#')
+            .map_or(qualified, |(name, _)| name);
         m.insert("enclosing_symbol".into(), json!(qualified));
         m.insert("enclosing_kind".into(), json!(symbol.kind()));
     }

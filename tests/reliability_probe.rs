@@ -340,7 +340,8 @@ fn probe_references_kind_symbol_uses_identifier_field() {
     for rows in files.values() {
         for row in rows.as_array().unwrap() {
             assert!(
-                row[0].is_u64() && matches!(row[2].as_str(), Some("def" | "use")),
+                row[0].is_u64()
+                    && matches!(row[2].as_str(), Some("def" | "use" | "call" | "import")),
                 "{row}"
             );
         }
@@ -1067,9 +1068,18 @@ fn reference_env() -> ProbeEnv {
             "def helper():\n    return 1\n\ndef same_file_caller():\n    return helper()\n",
         ),
         ("refs/beta.py", "def helper():\n    return 2\n"),
-        ("refs/use_alpha.py", "from .alpha import helper\n\ndef run():\n    return helper()\n"),
-        ("refs/use_beta.py", "from .beta import helper\n\ndef run():\n    return helper()\n"),
-        ("refs/alias.py", "from .alpha import helper as assist\n\ndef run():\n    return assist()\n"),
+        (
+            "refs/use_alpha.py",
+            "from .alpha import helper\n\ndef run():\n    return helper()\n",
+        ),
+        (
+            "refs/use_beta.py",
+            "from .beta import helper\n\ndef run():\n    return helper()\n",
+        ),
+        (
+            "refs/alias.py",
+            "from .alpha import helper as assist\n\ndef run():\n    return assist()\n",
+        ),
         (
             "refs/shadow.py",
             "from .alpha import helper\n\ndef run(helper):\n    return helper\n\ndef local():\n    helper = 3\n    return helper\n",
@@ -1125,7 +1135,10 @@ fn references_resolve_homonyms_aliases_shadowing_and_same_file_callers() {
         "{r}"
     );
     assert!(r["data"].get("ambiguous").is_none(), "{r}");
-    assert!(!r.to_string().contains("text.py"), "comments and strings are not references: {r}");
+    assert!(
+        !r.to_string().contains("text.py"),
+        "comments and strings are not references: {r}"
+    );
     assert!(!r.to_string().contains("beta.py"), "homonym leaked: {r}");
 }
 
@@ -1138,8 +1151,16 @@ fn references_label_unresolved_receivers_ambiguous() {
             json!({"kind":"symbol", "ref":"refs/shapes.py::Circle.scale#method"}),
         )
         .unwrap();
-    assert_eq!(reference_rows(&r, "files"), owned(&[("refs/shapes.py", 3)]), "{r}");
-    assert_eq!(reference_rows(&r, "ambiguous"), owned(&[("refs/shapes.py", 12)]), "{r}");
+    assert_eq!(
+        reference_rows(&r, "files"),
+        owned(&[("refs/shapes.py", 3)]),
+        "{r}"
+    );
+    assert_eq!(
+        reference_rows(&r, "ambiguous"),
+        owned(&[("refs/shapes.py", 12)]),
+        "{r}"
+    );
     let square = env
         .call(
             "references",

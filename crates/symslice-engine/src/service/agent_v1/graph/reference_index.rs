@@ -59,6 +59,7 @@ pub(crate) fn resolve(
     let rows = store.references_named(name)?;
     let mut resolver = Resolver {
         store,
+        name,
         definitions: &definitions,
         targets: &targets,
         cache: FxHashMap::default(),
@@ -88,6 +89,7 @@ pub(crate) fn resolve(
 
 struct Resolver<'a> {
     store: &'a IndexStore,
+    name: &'a str,
     definitions: &'a [NamedSymbol],
     targets: &'a [usize],
     cache: FxHashMap<(String, String), Option<String>>,
@@ -113,7 +115,9 @@ impl Resolver<'_> {
         let imports: Vec<_> = rows
             .iter()
             .filter(|(_, row)| {
-                row.flags & ref_flags::IMPORT != 0 && row.flags & ref_flags::MEMBER == 0
+                row.name == self.name
+                    && row.flags & ref_flags::IMPORT != 0
+                    && row.flags & ref_flags::MEMBER == 0
             })
             .filter_map(|(file, row)| Some((file, row.specifier.as_deref()?)))
             .collect();
@@ -153,7 +157,7 @@ impl Resolver<'_> {
     }
 
     fn classify(&mut self, file: &str, row: &StoredReference) -> anyhow::Result<Verdict> {
-        if row.flags & ref_flags::LEXICAL != 0 {
+        if row.flags & ref_flags::LEXICAL != 0 || row.name != self.name {
             return Ok(Some((Quality::Lexical, None)));
         }
         if self.targets.is_empty() {
