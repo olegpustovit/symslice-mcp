@@ -502,8 +502,35 @@ mod tests {
                         .any(|a| a.eq_ignore_ascii_case(pack_id))
             })
         };
-        for (pack_id, _, _, _) in crate::grammars::builtin_query_packs() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/languages");
+        let mut dirs: Vec<_> = std::fs::read_dir(&root)
+            .unwrap()
+            .map(|entry| entry.unwrap())
+            .filter(|entry| entry.path().join("queries/tags.scm").is_file())
+            .map(|entry| entry.file_name().into_string().unwrap())
+            .collect();
+        dirs.sort();
+        let packs = crate::grammars::builtin_query_packs();
+        assert_eq!(dirs, packs.iter().map(|row| row.0).collect::<Vec<_>>());
+        for (pack_id, tags, injections, metadata) in packs {
             assert!(resolved(pack_id), "query pack {pack_id:?} unreachable");
+            let queries = root.join(pack_id).join("queries");
+            assert_eq!(
+                std::fs::read_to_string(queries.join("tags.scm")).unwrap(),
+                *tags
+            );
+            assert_eq!(
+                std::fs::read_to_string(queries.join("injections.scm"))
+                    .ok()
+                    .as_deref(),
+                *injections
+            );
+            assert_eq!(
+                std::fs::read_to_string(queries.join("pack.toml"))
+                    .ok()
+                    .as_deref(),
+                *metadata
+            );
         }
     }
 

@@ -51,7 +51,7 @@ tempfile = "3"
 opt-level = 0
 debug = 0
 incremental = true
-codegen-units = 256
+codegen-units = 32
 
 [profile.test]
 inherits = "dev"

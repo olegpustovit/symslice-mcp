@@ -1,9 +1,9 @@
 //! Root binary build script: macOS SDK linker flag only. The engine crate
-//! owns the SYMSLICE_BUILD_* compile-time env vars, and the extractors crate
-//! owns its own query pack generator.
+//! owns the SYMSLICE_BUILD_* compile-time env vars.
 
 #[cfg(target_os = "macos")]
 fn macos_link_sdk() {
+    println!("cargo:rerun-if-env-changed=SDKROOT");
     if std::env::var_os("SDKROOT").is_some() {
         return;
     }
@@ -22,10 +22,8 @@ fn macos_link_sdk() {
     println!("cargo:rustc-link-arg={sdk_root}");
 }
 
-#[cfg(target_os = "macos")]
 fn main() {
+    println!("cargo:rerun-if-changed=build.rs");
+    #[cfg(target_os = "macos")]
     macos_link_sdk();
 }
-
-#[cfg(not(target_os = "macos"))]
-fn main() {}
