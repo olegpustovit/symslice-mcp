@@ -45,7 +45,35 @@ PY
 scan_generics() {
   git grep -E -h --no-textconv -e '^([[:blank:]]*)([^/[:blank:]].*)?(fn[[:blank:]]+[[:alnum:]_]+<|struct[[:blank:]]+[[:alnum:]_]+<|impl<|-> impl )' \
     -- 'crates/**/*.rs' 'src/**/*.rs' 'tests/**/*.rs' 'src/*.rs' 'tests/*.rs' \
-    | sed -E 's/^[[:blank:]]+//; s/[[:blank:]]*(\{|;)[[:blank:]]*$//' | LC_ALL=C sort
+    | sed -E 's/^[[:blank:]]+//; s/[[:blank:]]*(\{|;)[[:blank:]]*$//' | drop_lifetime_only | LC_ALL=C sort
+}
+
+# Lifetime-only parameter lists (`impl<'a>`, `struct Walk<'a>`) cost nothing at build time:
+# keep a line only if a generic site remains once they are removed.
+drop_lifetime_only() {
+  awk -v q="'" '{
+    s = $0
+    gsub("(fn[[:blank:]]+[[:alnum:]_]+|struct[[:blank:]]+[[:alnum:]_]+|impl)<" q "[[:alnum:]_]+([[:blank:]]*,[[:blank:]]*" q "[[:alnum:]_]+)*>", "", s)
+    if (s ~ /(fn[[:blank:]]+[[:alnum:]_]+<|struct[[:blank:]]+[[:alnum:]_]+<|impl<|-> impl )/) print
+  }'
+}
+
+test_shape_filter() {
+  local cases out
+  cases="fn named<'a>(rows: &'a [Row]) -> Vec<&'a Row>
+impl<'a, 'b> Walk<'a, 'b>
+struct Resolver<'a>
+fn pick<T>(rows: &[T]) -> usize
+struct Walk<'a, T>
+impl<T: Clone> Walk<T>
+fn named<'a>(rows: &'a [Row]) -> impl Iterator<Item = &'a Row>
+fn rows() -> impl Iterator<Item = Row>"
+  out=$(printf '%s\n' "$cases" | drop_lifetime_only)
+  [[ "$out" == "fn pick<T>(rows: &[T]) -> usize
+struct Walk<'a, T>
+impl<T: Clone> Walk<T>
+fn named<'a>(rows: &'a [Row]) -> impl Iterator<Item = &'a Row>
+fn rows() -> impl Iterator<Item = Row>" ]] || { printf 'shape filter kept:\n%s\n' "$out"; return 1; }
 }
 
 check_shape() {
@@ -92,13 +120,15 @@ check_build_times() {
 
 case "${1:-all}" in
   deps) check_deps || fail deps ;;
-  shape) check_shape || fail shape ;;
+  shape) test_shape_filter || fail shape-filter; check_shape || fail shape ;;
+  shape-test) test_shape_filter || fail shape-filter ;;
   shape-baseline) scan_generics ;;
   build-times) check_build_times || fail build-times ;;
   all)
     check_deps || fail deps
+    test_shape_filter || fail shape-filter
     check_shape || fail shape
     ;;
-  *) say "usage: build-gate [deps|shape|shape-baseline|build-times|all]"; exit 2 ;;
+  *) say "usage: build-gate [deps|shape|shape-test|shape-baseline|build-times|all]"; exit 2 ;;
 esac
 exit "$FAIL"

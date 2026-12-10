@@ -1,43 +1,22 @@
 fn apply_vendor_penalty<F>(
-fn build_symbol_index<'a>(
 fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error>
-fn ext_lower<'a>(s: &'a str) -> std::borrow::Cow<'a, str>
-fn find_by_name<'a>(
-fn find_by_name<'a>(symbols: &'a [StoredSymbol], name: &str) -> Option<&'a StoredSymbol>
-fn find_child_of_kind<'a>(node: Node<'a>, kind: &str) -> Option<Node<'a>>
-fn func_by_name<'a>(
-fn get_pair_value<'a>(node: &'a tree_sitter::Node<'a>) -> Option<tree_sitter::Node<'a>>
 fn iter_string_literal_identifiers(source: &str) -> impl Iterator<Item = &str>
 fn ledger_success_meta<T: serde::Serialize>(
-fn lookup_by_name<'a>(registry: &'a LanguageRegistry, name: &str) -> Option<&'a dyn Language>
 fn map<I: IntoIterator<Item = (String, Vec<String>)>>(items: I) -> FxHashMap<String, Vec<String>>
-fn node_text<'a>(node: Node<'a>, source: &'a str) -> Option<&'a str>
-fn replacement_text<'a>(&'a self, to: &'a str) -> &'a str
 fn resolve_with_aliases<L: Language + ?Sized>(
 fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error>
 fn set_refs<'a, I: IntoIterator<Item = &'a String>>(items: I) -> FxHashSet<&'a String>
 fn with_ledger_locked<R>(&self, f: impl FnOnce(&SavingsLedger) -> R) -> R
-impl<'a> AgentReadinessInputs<'a>
-impl<'a> From<&'a SymbolId> for SymbolIdRef<'a>
-impl<'a> From<&'a str> for FuzzyCandidate<'a>
-impl<'a> RefFilter<'a>
-impl<'a> ReindexGuard<'a>
-impl<'a> SymbolIdRef<'a>
-impl<'a> TopLevelScanner<'a>
-impl<'a> fmt::Display for SymbolIdRef<'a>
-impl<'de> serde::Deserialize<'de> for LanguageId
 impl<K: Eq + Hash + Clone> GenerationalCache<K>
 impl<T: DeserializeOwned> ValidatedArgs<T>
 impl<T> Take for Wrapper<T>
 impl<T> ValidatedArgs<T>
 impl<T> Wrapper<T>
 impl<const INTERFACE: bool> Language for OcamlSupport<INTERFACE>
-let impl_prefix_b = "impl<".to_string()
 pub fn all(&self) -> impl Iterator<Item = &dyn Language>
 pub fn curated_languages(&self) -> impl Iterator<Item = LanguageId> + '_
 pub fn edges_from_imports<L: Language + ?Sized>(
 pub fn extract_return_type_after_params<'a, L: Language + ?Sized>(
-pub fn find_html_tag_blocks<'a>(source: &'a str, tag_name: &str) -> Result<Vec<HtmlTagBlock<'a>>>
 pub fn fuzzy_rank<'a, I>(query: &str, candidates: I) -> Vec<(usize, f32)>
 pub fn index_local_docs_with_section_vectors<F>(
 pub fn index_workspace_with_symbol_vectors<F>(
@@ -45,46 +24,20 @@ pub fn is_stale<F>(&self, root_path: &Path, is_source_file: F) -> anyhow::Result
 pub fn iter(&self) -> impl Iterator<Item = &QueryPackDefinition>
 pub fn iter(&self) -> impl Iterator<Item = GrammarDefinition> + '_
 pub fn iter_identifiers(src: &str) -> impl Iterator<Item = &str>
-pub fn match_route<'a>(url: &str, routes: &'a [RouteInfo]) -> Option<&'a RouteInfo>
 pub fn measure_colon_after_name<L, F>(
 pub fn measure_type_before_name<L: Language + ?Sized>(source: &str, lang: &L) -> Option<f64>
-pub fn node_text<'a>(node: Node<'_>, source: &'a str) -> ExtractResult<&'a str>
-pub fn open_cached_ro<'a>(cache: &'a RoConnCache, path: &Path) -> StorageResult<RoConn<'a>>
 pub fn pagerank_scores_cached_with<F>(
 pub fn parser_for_language<T, F>(lang: &tree_sitter::Language, f: F) -> T
 pub fn register<F>(&mut self, factory: F)
 pub fn resolve_specifier<L: Language + ?Sized>(
 pub fn rrf<I, J>(lexical: I, dense: J) -> Vec<(String, f64)>
 pub fn scopes(&self) -> impl Iterator<Item = &'a str>
-pub fn source_slice<'a>(node: Node<'_>, source: &'a str) -> ExtractResult<&'a str>
-pub fn source_slice<'a>(node: tree_sitter::Node<'_>, source: &'a str) -> Option<&'a str>
 pub fn stale_paths<F>(
 pub fn success<T: serde::Serialize>(
-pub fn take_until_top_level_char<'a>(text: &'a str, stop_chars: &[char]) -> &'a str
 pub fn walk_files(dir: &Path) -> impl Iterator<Item = PathBuf>
 pub fn worst_of<I>(others: I) -> Option<Self>
-pub struct AgentReadinessInputs<'a>
-pub struct FuzzyCandidate<'a>
-pub struct HtmlTagBlock<'a>
 pub struct OcamlSupport<const INTERFACE: bool>
-pub struct RemapOptions<'a>
-pub struct SymbolIdRef<'a>
-pub struct ToolCallRecord<'a>
-pub struct TopLevelScanner<'a>
 pub struct ValidatedArgs<T>
-pub struct VectorRow<'a>
-pub struct WrappedSegment<'a>
-pub(super) fn build_function_facts<'a>(
-pub(super) fn import_graph_path<'a>(
 pub(super) fn weighted_health<F>(facts: &[FunctionFacts<'_>], predicate: F) -> f64
-pub(super) struct FormatCtx<'a>
-pub(super) struct FunctionFacts<'a>
-pub(super) struct MetaExtras<'a>
-struct BladePhpBlock<'a>
 struct GenerationalCache<K: Eq + Hash + Clone>
-struct ReadOpts<'a>
-struct RefFilter<'a>
-struct ReindexGuard<'a>
-struct ScriptBlock<'a>
-struct Session<'a>
 struct Wrapper<T>(T)
