@@ -21,3 +21,8 @@ slow-timeout = { period = "10s", terminate-after = 1, grace-period = "0s" }
 [[profile.default.overrides]]
 filter = "binary(=integration) & test(=incremental::incremental_suite)"
 slow-timeout = { period = "10s", terminate-after = 1, grace-period = "0s" }
+
+# Eight single-file ingest and validation scenarios run serially in this case.
+[[profile.default.overrides]]
+filter = "binary(=integration) & test(=index_file::index_file_suite)"
+slow-timeout = { period = "8s", terminate-after = 1, grace-period = "0s" }
