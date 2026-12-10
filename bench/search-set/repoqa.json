@@ -1,0 +1,13 @@
+{
+  "version": "2024-06-23",
+  "url": "https://github.com/evalplus/repoqa_release/releases/download/2024-06-23/repoqa-2024-06-23.json.gz",
+  "sha256": "c050a2ad90a7df89d9dc1f1c3b3b20683edd20a56293b35fcaae43dec115d681",
+  "repository_url": "https://github.com/rust-bakery/nom.git",
+  "fixture_sha": "e87c7da9fa2ddb943306369f6c6d9e914256edbc",
+  "needles": {
+    "src/multi/mod.rs::many1_count": ["parser", "counting", "successful"],
+    "src/multi/mod.rs::fold_many1": ["parser", "accumulate", "initializer"],
+    "src/multi/mod.rs::length_count": ["parser", "sequence", "length"],
+    "src/traits.rs::test_offset_u8": ["offset", "slice", "byte"]
+  }
+}

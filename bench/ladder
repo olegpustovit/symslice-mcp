@@ -1,0 +1,191 @@
+#!/usr/bin/env -S uv run --script
+# /// script
+# requires-python = ">=3.10"
+# dependencies = []
+# ///
+
+import argparse
+from datetime import datetime, timezone
+import hashlib
+import json
+from math import ceil
+import os
+from pathlib import Path
+import platform
+import re
+import sqlite3
+from statistics import median
+import subprocess
+from tempfile import TemporaryDirectory
+from time import perf_counter, sleep
+
+from mcp_stdio import Session
+
+
+BENCH = Path(__file__).resolve().parent
+ROOT = BENCH.parent
+SCRATCH = Path.home() / "scratch"
+REPOS = SCRATCH / "symslice-perf-repos"
+CASES = {
+    "aho-corasick": ("src/ahocorasick.rs", "AhoCorasick", "struct", "find overlapping matches"),
+    "ripgrep": ("crates/core/main.rs", "main", "function", "choose the search exit status"),
+    "django": ("django/urls/resolvers.py", "URLResolver", "class", "resolve an incoming URL path"),
+    "kubernetes": ("pkg/scheduler/scheduler.go", "Scheduler", "struct", "schedule a pending pod"),
+}
+SAMPLES = 20
+
+
+def git(repo, *args):
+    return subprocess.check_output(["git", "-C", repo, *args], text=True).strip()
+
+
+def ingest(command, repo, env, timing_file):
+    start = perf_counter()
+    result = subprocess.run(
+        ["/usr/bin/time", "-f", "%M", "-o", timing_file, "timeout", "--kill-after=5s", "180s",
+         *command, "ingest", repo, "--domains", "code"], env=env,
+        capture_output=True, text=True,
+    )
+    elapsed = perf_counter() - start
+    peak = int(timing_file.read_text().splitlines()[-1]) * 1024
+    if result.returncode == 124:
+        return {"status": "killed", "cold_seconds": elapsed, "peak_rss_bytes": peak,
+                "reason": "180 s timeout"}
+    if result.returncode:
+        if command[0] == "prlimit" and (
+            result.returncode in (134, 137) or
+            re.search(r"memory allocation|out of memory|cannot allocate memory", result.stderr, re.I)
+        ):
+            return {"status": "killed", "reason": "4 GiB address-space cap",
+                    "cold_seconds": elapsed, "peak_rss_bytes": peak}
+        raise RuntimeError(result.stderr[-4000:])
+    if not json.loads(result.stdout)["ok"]:
+        raise RuntimeError(result.stdout[-4000:])
+    return {"status": "ok", "cold_seconds": elapsed, "peak_rss_bytes": peak}
+
+
+def wait_for_edit(repo, relative, db):
+    path = repo / relative
+    data = path.read_bytes()
+    marker = b"\n# Symslice ladder edit\n" if path.suffix == ".py" else b"\n// Symslice ladder edit\n"
+    with sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=0.1) as conn:
+        previous, = conn.execute("SELECT content_hash FROM files WHERE file_path=?", (relative,)).fetchone()
+        start = perf_counter()
+        path.write_bytes(data + marker)
+        while perf_counter() - start < 15:
+            row = conn.execute("SELECT size_bytes, content_hash FROM files WHERE file_path=?", (relative,)).fetchone()
+            if row and row[0] == len(data + marker) and row[1] != previous:
+                return perf_counter() - start
+            sleep(0.01)
+    raise RuntimeError("Watcher never committed the edited file")
+
+
+def measure(binary, source, name):
+    path, symbol, kind, query = CASES[name]
+    sha = git(source, "rev-parse", "HEAD")
+    command = [str(binary)]
+    if name == "kubernetes":
+        command[:0] = ["prlimit", "--as=4294967296", "--"]
+    with TemporaryDirectory(prefix=f"symslice-ladder-{name}-", dir=SCRATCH) as scratch:
+        scratch = Path(scratch)
+        repo = scratch / name
+        subprocess.run(["git", "clone", "--quiet", "--shared", "--no-checkout", source, repo], check=True)
+        git(repo, "checkout", "--quiet", "--detach", sha)
+        index = scratch / "index"
+        env = {key: value for key, value in os.environ.items() if not key.startswith("SYMSLICE_")}
+        env.update(SYMSLICE_INDEX_DIR=str(index), RUST_LOG="warn")
+        row = {"fixture_sha": sha, "tracked_files": git(repo, "ls-files", "-z").count("\0")}
+        row.update(ingest(command, repo, env, scratch / "time.txt"))
+        if row["status"] == "killed":
+            return row
+        row["index_bytes"] = sum(file.stat().st_size for file in index.rglob("*") if file.is_file())
+        db = next(index.rglob("index.sqlite3"))
+        ref = f"{path}::{symbol}#{kind}"
+        calls = {
+            "search_keyword": ("search", {"mode": "keyword", "query": symbol, "limit": 10}),
+            "search_nl": ("search", {"mode": "nl", "query": query, "limit": 10}),
+            "outline_file": ("outline", {"view": "file", "path": path}),
+            "read_symbol": ("read", {"refs": [ref]}),
+            "references": ("references", {"kind": "symbol", "ref": ref, "limit": 20}),
+            "impact": ("impact", {"analysis": "blast_radius", "ref": ref, "limit": 20}),
+            "health": ("health", {"analysis": "repo_health"}),
+        }
+        row["tools"] = {}
+        with Session(command, repo, env) as mcp:
+            for label, (tool, args) in calls.items():
+                mcp.call(tool, args)
+                samples = sorted(mcp.call(tool, args)[1] for _ in range(SAMPLES))
+                row["tools"][label] = {"median_ms": median(samples),
+                                       "p95_ms": samples[ceil(0.95 * len(samples)) - 1]}
+            row["one_file_seconds"] = wait_for_edit(repo, path, db)
+        return row
+
+
+def compare(base, current):
+    errors = []
+    for name, old in base["repos"].items():
+        new = current["repos"].get(name, {})
+        if old["fixture_sha"] != new.get("fixture_sha"):
+            errors.append(f"{name}: fixture commit changed")
+            continue
+        if old["status"] == "killed":
+            continue  # Time and RSS at a kill are censored observations.
+        if new.get("status") != "ok":
+            errors.append(f"{name}: completed in baseline, status is {new.get('status')}")
+            continue
+        groups = [(name, old, new, ("cold_seconds", "peak_rss_bytes", "index_bytes", "one_file_seconds"))]
+        for tool, previous in old["tools"].items():
+            groups.append((f"{name}/{tool}", previous, new["tools"].get(tool, {}), ("median_ms", "p95_ms")))
+        for label, previous, present, metrics in groups:
+            for metric in metrics:
+                value = present.get(metric)
+                if value is None or value > previous[metric] * 1.10:
+                    errors.append(f"{label} {metric}: {previous[metric]:g} -> {value}")
+    return errors
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Release-build cold index and stdio MCP timing ladder")
+    parser.add_argument("--compare", type=Path, help="fail if any comparable measurement is over 10 percent worse")
+    parser.add_argument("--repos", type=Path, default=REPOS)
+    parser.add_argument("--binary", type=Path, help="reuse an existing release binary")
+    parser.add_argument("--commit", help="Git revision of an existing release binary")
+    args = parser.parse_args()
+    if args.commit and not args.binary:
+        parser.error("--commit requires --binary")
+    sha = git(ROOT, "rev-parse", args.commit or "HEAD")
+    if args.binary:
+        binary = args.binary.resolve()
+    else:
+        if git(ROOT, "status", "--porcelain", "--untracked-files=no"):
+            parser.error("commit tracked changes before recording results under HEAD")
+        env = dict(os.environ, CARGO_BUILD_JOBS="5", SOURCE_DATE_EPOCH=git(ROOT, "show", "-s", "--format=%ct", sha))
+        subprocess.run(["cargo", "build", "--locked", "--release", "--bin", "symslice-mcp"],
+                       cwd=ROOT, env=env, check=True)
+        metadata = subprocess.check_output(["cargo", "metadata", "--no-deps", "--format-version=1"], cwd=ROOT)
+        binary = Path(json.loads(metadata)["target_directory"]) / "release/symslice-mcp"
+    binary_bytes = binary.read_bytes()
+    if sha[:12].encode() not in binary_bytes:
+        parser.error("release binary does not contain the requested build stamp")
+    result = {"commit": sha, "binary_sha256": hashlib.sha256(binary_bytes).hexdigest(),
+              "recorded_at_utc": datetime.now(timezone.utc).isoformat(),
+              "machine": platform.platform(), "tool_samples": SAMPLES, "repos": {}}
+    base = json.loads(args.compare.read_text()) if args.compare else None
+    for name in CASES:
+        row = measure(binary, args.repos.resolve() / name, name)
+        result["repos"][name] = row
+        print(name, row, flush=True)
+    output = BENCH / "results" / f"{sha}.json"
+    output.parent.mkdir(exist_ok=True)
+    temporary = output.with_suffix(".json.new")
+    temporary.write_text(json.dumps(result, indent=2) + "\n")
+    temporary.replace(output)
+    print(output)
+    if base:
+        errors = compare(base, result)
+        if errors:
+            raise SystemExit("Performance regression (>10%) or missing result:\n" + "\n".join(errors))
+
+
+if __name__ == "__main__":
+    main()

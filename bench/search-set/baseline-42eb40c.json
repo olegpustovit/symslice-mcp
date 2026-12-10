@@ -1,0 +1,777 @@
+{
+  "recorded_at_utc": "2026-12-10T12:54:13.086301+00:00",
+  "binary_sha256": "d7cd43e2ec2ca608512b990a811540aee325e232b63ab7eafa6ac9ad11d3ab2a",
+  "fixture_shas": {
+    "aho-corasick": "6c0abf5681bfc30bb9d8f7f52b68a350b436fffa",
+    "ripgrep": "3e85c6c148fdce38a99ceeb9d2780dc7b03b4a4f",
+    "django": "53155300b4967a7adff142b73b32add8ade44563",
+    "nom": "e87c7da9fa2ddb943306369f6c6d9e914256edbc"
+  },
+  "repoqa_version": "2024-06-23",
+  "metrics": {
+    "handmade": {
+      "nl": {
+        "top1": 6,
+        "top5": 11,
+        "mrr_at_25": 0.29018518518518516,
+        "n": 30
+      },
+      "keyword": {
+        "top1": 7,
+        "top5": 12,
+        "mrr_at_25": 0.3244814882474729,
+        "n": 30
+      },
+      "grep": {
+        "top1": 3,
+        "top5": 8,
+        "mrr_at_25": 0.19137686387686387,
+        "n": 30
+      }
+    },
+    "aho-corasick": {
+      "nl": {
+        "top1": 1,
+        "top5": 4,
+        "mrr_at_25": 0.21527777777777776,
+        "n": 10
+      },
+      "keyword": {
+        "top1": 2,
+        "top5": 5,
+        "mrr_at_25": 0.36083333333333334,
+        "n": 10
+      },
+      "grep": {
+        "top1": 0,
+        "top5": 1,
+        "mrr_at_25": 0.05476190476190476,
+        "n": 10
+      }
+    },
+    "ripgrep": {
+      "nl": {
+        "top1": 1,
+        "top5": 2,
+        "mrr_at_25": 0.17583333333333334,
+        "n": 10
+      },
+      "keyword": {
+        "top1": 1,
+        "top5": 2,
+        "mrr_at_25": 0.160230179028133,
+        "n": 10
+      },
+      "grep": {
+        "top1": 1,
+        "top5": 3,
+        "mrr_at_25": 0.1825,
+        "n": 10
+      }
+    },
+    "django": {
+      "nl": {
+        "top1": 4,
+        "top5": 5,
+        "mrr_at_25": 0.47944444444444445,
+        "n": 10
+      },
+      "keyword": {
+        "top1": 4,
+        "top5": 5,
+        "mrr_at_25": 0.4523809523809524,
+        "n": 10
+      },
+      "grep": {
+        "top1": 2,
+        "top5": 4,
+        "mrr_at_25": 0.3368686868686869,
+        "n": 10
+      }
+    },
+    "repoqa": {
+      "nl": {
+        "top1": 1,
+        "top5": 1,
+        "mrr_at_25": 0.25,
+        "n": 4
+      },
+      "keyword": {
+        "top1": 0,
+        "top5": 0,
+        "mrr_at_25": 0.05637254901960784,
+        "n": 4
+      },
+      "grep": {
+        "top1": 0,
+        "top5": 0,
+        "mrr_at_25": 0,
+        "n": 4
+      }
+    }
+  },
+  "results": {
+    "aho-corasick": [
+      {
+        "repo": "aho-corasick",
+        "answer": "src/ahocorasick.rs::try_find_overlapping_iter",
+        "rank": {
+          "nl": null,
+          "keyword": 12,
+          "grep": null
+        },
+        "warnings": {
+          "nl": [
+            "TRUNCATED"
+          ],
+          "keyword": [
+            "OVERBROAD_QUERY",
+            "NO_EXACT_MATCH",
+            "AMBIGUOUS_IDENTIFIER",
+            "TRUNCATED"
+          ]
+        }
+      },
+      {
+        "repo": "aho-corasick",
+        "answer": "src/ahocorasick.rs::try_stream_find_iter",
+        "rank": {
+          "nl": 4,
+          "keyword": 2,
+          "grep": null
+        },
+        "warnings": {
+          "nl": [
+            "TRUNCATED"
+          ],
+          "keyword": [
+            "NO_EXACT_MATCH",
+            "AMBIGUOUS_IDENTIFIER",
+            "TRUNCATED"
+          ]
+        }
+      },
+      {
+        "repo": "aho-corasick",
+        "answer": "src/ahocorasick.rs::try_stream_replace_all",
+        "rank": {
+          "nl": 8,
+          "keyword": 1,
+          "grep": 7
+        },
+        "warnings": {
+          "nl": [
+            "TRUNCATED"
+          ],
+          "keyword": [
+            "NO_EXACT_MATCH",
+            "AMBIGUOUS_IDENTIFIER",
+            "TRUNCATED"
+          ]
+        }
+      },
+      {
+        "repo": "aho-corasick",
+        "answer": "src/ahocorasick.rs::ascii_case_insensitive",
+        "rank": {
+          "nl": null,
+          "keyword": 3,
+          "grep": 3
+        },
+        "warnings": {
+          "nl": [
+            "TRUNCATED"
+          ],
+          "keyword": [
+            "NO_EXACT_MATCH",
+            "AMBIGUOUS_IDENTIFIER",
+            "TRUNCATED"
+          ]
+        }
+      },
+      {
+        "repo": "aho-corasick",
+        "answer": "src/util/search.rs::set_span",
+        "rank": {
+          "nl": null,
+          "keyword": 8,
+          "grep": null
+        },
+        "warnings": {
+          "nl": [
+            "TRUNCATED"
+          ],
+          "keyword": [
+            "NO_EXACT_MATCH",
+            "AMBIGUOUS_IDENTIFIER",
+            "TRUNCATED"
+          ]
+        }
+      },
+      {
+        "repo": "aho-corasick",
+        "answer": "src/util/search.rs::set_earliest",
+        "rank": {
+          "nl": null,
+          "keyword": 3,
+          "grep": null
+        },
+        "warnings": {
+          "nl": [
+            "TRUNCATED"
+          ],
+          "keyword": [
+            "NO_EXACT_MATCH",
+            "AMBIGUOUS_IDENTIFIER",
+            "TRUNCATED"
+          ]
+        }
+      },
+      {
+        "repo": "aho-corasick",
+        "answer": "src/util/search.rs::offset",
+        "rank": {
+          "nl": 3,
+          "keyword": 1,
+          "grep": 14
+        },
+        "warnings": {
+          "nl": [
+            "TRUNCATED"
+          ],
+          "keyword": [
+            "NO_EXACT_MATCH",
+            "TRUNCATED"
+          ]
+        }
+      },
+      {
+        "repo": "aho-corasick",
+        "answer": "src/dfa.rs::start_state",
+        "rank": {
+          "nl": 3,
+          "keyword": 6,
+          "grep": null
+        },
+        "warnings": {
+          "nl": [
+            "TRUNCATED"
+          ],
+          "keyword": [
+            "NO_EXACT_MATCH",
+            "TRUNCATED"
+          ]
+        }
+      },
+      {
+        "repo": "aho-corasick",
+        "answer": "src/dfa.rs::next_state",
+        "rank": {
+          "nl": 1,
+          "keyword": 15,
+          "grep": null
+        },
+        "warnings": {
+          "nl": [
+            "TRUNCATED"
+          ],
+          "keyword": [
+            "OVERBROAD_QUERY",
+            "NO_EXACT_MATCH",
+            "AMBIGUOUS_IDENTIFIER",
+            "TRUNCATED"
+          ]
+        }
+      },
+      {
+        "repo": "aho-corasick",
+        "answer": "src/packed/api.rs::build",
+        "rank": {
+          "nl": 9,
+          "keyword": null,
+          "grep": null
+        },
+        "warnings": {
+          "nl": [
+            "TRUNCATED"
+          ],
+          "keyword": [
+            "OVERBROAD_QUERY",
+            "NO_EXACT_MATCH",
+            "TRUNCATED"
+          ]
+        }
+      }
+    ],
+    "ripgrep": [
+      {
+        "repo": "ripgrep",
+        "answer": "crates/core/main.rs::main",
+        "rank": {
+          "nl": 1,
+          "keyword": 17,
+          "grep": 8
+        },
+        "warnings": {
+          "nl": [
+            "TRUNCATED"
+          ],
+          "keyword": [
+            "NO_EXACT_MATCH",
+            "TRUNCATED"
+          ]
+        }
+      },
+      {
+        "repo": "ripgrep",
+        "answer": "crates/core/main.rs::run",
+        "rank": {
+          "nl": 12,
+          "keyword": 16,
+          "grep": null
+        },
+        "warnings": {
+          "nl": [
+            "TRUNCATED"
+          ],
+          "keyword": [
+            "OVERBROAD_QUERY",
+            "NO_EXACT_MATCH",
+            "TRUNCATED"
+          ]
+        }
+      },
+      {
+        "repo": "ripgrep",
+        "answer": "crates/core/main.rs::types",
+        "rank": {
+          "nl": null,
+          "keyword": 8,
+          "grep": 5
+        },
+        "warnings": {
+          "nl": [
+            "TRUNCATED"
+          ],
+          "keyword": [
+            "OVERBROAD_QUERY",
+            "NO_EXACT_MATCH",
+            "TRUNCATED"
+          ]
+        }
+      },
+      {
+        "repo": "ripgrep",
+        "answer": "crates/core/flags/config.rs::parse_reader",
+        "rank": {
+          "nl": 20,
+          "keyword": null,
+          "grep": null
+        },
+        "warnings": {
+          "nl": [
+            "TRUNCATED"
+          ],
+          "keyword": [
+            "OVERBROAD_QUERY",
+            "NO_EXACT_MATCH",
+            "AMBIGUOUS_IDENTIFIER",
+            "TRUNCATED"
+          ]
+        }
+      },
+      {
+        "repo": "ripgrep",
+        "answer": "crates/core/flags/parse.rs::parse_low",
+        "rank": {
+          "nl": null,
+          "keyword": null,
+          "grep": null
+        },
+        "warnings": {
+          "nl": [
+            "TRUNCATED"
+          ],
+          "keyword": [
+            "OVERBROAD_QUERY",
+            "NO_EXACT_MATCH",
+            "AMBIGUOUS_IDENTIFIER",
+            "TRUNCATED"
+          ]
+        }
+      },
+      {
+        "repo": "ripgrep",
+        "answer": "crates/core/flags/parse.rs::find_similar_names",
+        "rank": {
+          "nl": 4,
+          "keyword": 16,
+          "grep": 2
+        },
+        "warnings": {
+          "nl": [
+            "TRUNCATED"
+          ],
+          "keyword": [
+            "NO_EXACT_MATCH"
+          ]
+        }
+      },
+      {
+        "repo": "ripgrep",
+        "answer": "crates/ignore/src/gitignore.rs::matched_path_or_any_parents",
+        "rank": {
+          "nl": 8,
+          "keyword": 4,
+          "grep": null
+        },
+        "warnings": {
+          "nl": [
+            "TRUNCATED"
+          ],
+          "keyword": [
+            "OVERBROAD_QUERY",
+            "NO_EXACT_MATCH",
+            "AMBIGUOUS_IDENTIFIER",
+            "TRUNCATED"
+          ]
+        }
+      },
+      {
+        "repo": "ripgrep",
+        "answer": "crates/ignore/src/gitignore.rs::matched_stripped",
+        "rank": {
+          "nl": null,
+          "keyword": null,
+          "grep": null
+        },
+        "warnings": {
+          "nl": [
+            "TRUNCATED"
+          ],
+          "keyword": [
+            "OVERBROAD_QUERY",
+            "NO_EXACT_MATCH",
+            "TRUNCATED"
+          ]
+        }
+      },
+      {
+        "repo": "ripgrep",
+        "answer": "crates/ignore/src/gitignore.rs::trim_trailing_unescaped_spaces",
+        "rank": {
+          "nl": 6,
+          "keyword": 1,
+          "grep": 1
+        },
+        "warnings": {
+          "nl": [
+            "TRUNCATED"
+          ],
+          "keyword": [
+            "OVERBROAD_QUERY",
+            "NO_EXACT_MATCH",
+            "AMBIGUOUS_IDENTIFIER",
+            "TRUNCATED"
+          ]
+        }
+      },
+      {
+        "repo": "ripgrep",
+        "answer": "crates/globset/src/glob.rs::parse_backslash",
+        "rank": {
+          "nl": 12,
+          "keyword": 23,
+          "grep": null
+        },
+        "warnings": {
+          "nl": [
+            "TRUNCATED"
+          ],
+          "keyword": [
+            "NO_EXACT_MATCH",
+            "TRUNCATED"
+          ]
+        }
+      }
+    ],
+    "django": [
+      {
+        "repo": "django",
+        "answer": "django/utils/text.py::get_valid_filename",
+        "rank": {
+          "nl": 1,
+          "keyword": 1,
+          "grep": null
+        },
+        "warnings": {
+          "nl": [
+            "TRUNCATED"
+          ],
+          "keyword": [
+            "OVERBROAD_QUERY",
+            "NO_EXACT_MATCH",
+            "AMBIGUOUS_IDENTIFIER",
+            "TRUNCATED"
+          ]
+        }
+      },
+      {
+        "repo": "django",
+        "answer": "django/utils/text.py::normalize_newlines",
+        "rank": {
+          "nl": null,
+          "keyword": 1,
+          "grep": 1
+        },
+        "warnings": {
+          "nl": [
+            "TRUNCATED"
+          ],
+          "keyword": [
+            "OVERBROAD_QUERY",
+            "NO_EXACT_MATCH",
+            "TRUNCATED"
+          ]
+        }
+      },
+      {
+        "repo": "django",
+        "answer": "django/utils/text.py::slugify",
+        "rank": {
+          "nl": 9,
+          "keyword": null,
+          "grep": 6
+        },
+        "warnings": {
+          "nl": [
+            "TRUNCATED"
+          ],
+          "keyword": [
+            "OVERBROAD_QUERY",
+            "NO_EXACT_MATCH",
+            "AMBIGUOUS_IDENTIFIER",
+            "TRUNCATED"
+          ]
+        }
+      },
+      {
+        "repo": "django",
+        "answer": "django/utils/timezone.py::make_aware",
+        "rank": {
+          "nl": 10,
+          "keyword": null,
+          "grep": null
+        },
+        "warnings": {
+          "nl": [
+            "TRUNCATED"
+          ],
+          "keyword": [
+            "OVERBROAD_QUERY",
+            "NO_EXACT_MATCH",
+            "TRUNCATED"
+          ]
+        }
+      },
+      {
+        "repo": "django",
+        "answer": "django/utils/http.py::parse_etags",
+        "rank": {
+          "nl": null,
+          "keyword": 21,
+          "grep": 1
+        },
+        "warnings": {
+          "nl": [
+            "TRUNCATED"
+          ],
+          "keyword": [
+            "OVERBROAD_QUERY",
+            "NO_EXACT_MATCH",
+            "AMBIGUOUS_IDENTIFIER",
+            "TRUNCATED"
+          ]
+        }
+      },
+      {
+        "repo": "django",
+        "answer": "django/utils/http.py::content_disposition_header",
+        "rank": {
+          "nl": 1,
+          "keyword": 3,
+          "grep": 9
+        },
+        "warnings": {
+          "nl": [
+            "TRUNCATED"
+          ],
+          "keyword": [
+            "OVERBROAD_QUERY",
+            "NO_EXACT_MATCH",
+            "TRUNCATED"
+          ]
+        }
+      },
+      {
+        "repo": "django",
+        "answer": "django/utils/cache.py::patch_vary_headers",
+        "rank": {
+          "nl": 1,
+          "keyword": 1,
+          "grep": null
+        },
+        "warnings": {
+          "nl": [
+            "TRUNCATED"
+          ],
+          "keyword": [
+            "OVERBROAD_QUERY",
+            "NO_EXACT_MATCH",
+            "AMBIGUOUS_IDENTIFIER",
+            "TRUNCATED"
+          ]
+        }
+      },
+      {
+        "repo": "django",
+        "answer": "django/core/signing.py::b62_encode",
+        "rank": {
+          "nl": 1,
+          "keyword": 7,
+          "grep": 2
+        },
+        "warnings": {
+          "nl": [
+            "TRUNCATED"
+          ],
+          "keyword": [
+            "NO_EXACT_MATCH",
+            "TRUNCATED"
+          ]
+        }
+      },
+      {
+        "repo": "django",
+        "answer": "django/middleware/csrf.py::_mask_cipher_secret",
+        "rank": {
+          "nl": 12,
+          "keyword": 1,
+          "grep": 11
+        },
+        "warnings": {
+          "nl": [
+            "TRUNCATED"
+          ],
+          "keyword": [
+            "OVERBROAD_QUERY",
+            "NO_EXACT_MATCH",
+            "TRUNCATED"
+          ]
+        }
+      },
+      {
+        "repo": "django",
+        "answer": "django/middleware/csrf.py::_does_token_match",
+        "rank": {
+          "nl": 2,
+          "keyword": null,
+          "grep": 2
+        },
+        "warnings": {
+          "nl": [
+            "TRUNCATED"
+          ],
+          "keyword": [
+            "OVERBROAD_QUERY",
+            "NO_EXACT_MATCH",
+            "AMBIGUOUS_IDENTIFIER",
+            "TRUNCATED"
+          ]
+        }
+      }
+    ],
+    "repoqa": [
+      {
+        "repo": "nom",
+        "answer": "src/multi/mod.rs::many1_count",
+        "rank": {
+          "nl": 1,
+          "keyword": null,
+          "grep": null
+        },
+        "warnings": {
+          "nl": [
+            "TRUNCATED"
+          ],
+          "keyword": [
+            "OVERBROAD_QUERY",
+            "NO_EXACT_MATCH",
+            "AMBIGUOUS_IDENTIFIER",
+            "TRUNCATED"
+          ]
+        }
+      },
+      {
+        "repo": "nom",
+        "answer": "src/traits.rs::test_offset_u8",
+        "rank": {
+          "nl": null,
+          "keyword": 6,
+          "grep": null
+        },
+        "warnings": {
+          "nl": [
+            "TRUNCATED"
+          ],
+          "keyword": [
+            "OVERBROAD_QUERY",
+            "NO_EXACT_MATCH",
+            "AMBIGUOUS_IDENTIFIER",
+            "TRUNCATED"
+          ]
+        }
+      },
+      {
+        "repo": "nom",
+        "answer": "src/multi/mod.rs::fold_many1",
+        "rank": {
+          "nl": null,
+          "keyword": null,
+          "grep": null
+        },
+        "warnings": {
+          "nl": [
+            "TRUNCATED"
+          ],
+          "keyword": [
+            "OVERBROAD_QUERY",
+            "NO_EXACT_MATCH",
+            "AMBIGUOUS_IDENTIFIER",
+            "TRUNCATED"
+          ]
+        }
+      },
+      {
+        "repo": "nom",
+        "answer": "src/multi/mod.rs::length_count",
+        "rank": {
+          "nl": null,
+          "keyword": 17,
+          "grep": null
+        },
+        "warnings": {
+          "nl": [
+            "TRUNCATED"
+          ],
+          "keyword": [
+            "OVERBROAD_QUERY",
+            "NO_EXACT_MATCH",
+            "AMBIGUOUS_IDENTIFIER",
+            "TRUNCATED"
+          ]
+        }
+      }
+    ]
+  }
+}

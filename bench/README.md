@@ -1,0 +1,41 @@
+# Symslice benchmarks
+
+On Linux, run `bench/ladder` from a committed checkout. It builds once and uses
+the four clones in `~/scratch/symslice-perf-repos`. It makes disposable shared
+clones for edits and writes `bench/results/<git-sha>.json`. To check for >10%
+regressions, add `--compare bench/results/42eb40cf756961cea51930839a762c3f6f0ac558.json`.
+
+Cold timings cover a separate CLI code ingest with an empty index. Peak RSS
+comes from GNU time. The Kubernetes process has a 4 GiB address-space cap.
+The one-file timing runs from writing an edit until its fingerprint appears in
+SQLite, including the watcher debounce and up to 10 ms of observation lag.
+Tool timing covers 20 sequential stdio MCP round trips after one warm-up per tool.
+The p95 is the nearest-rank sample. Comparisons require matching fixture commits.
+A killed run has no completed performance sample.
+
+Run `bench/search-set/score --binary target/release/symslice-mcp --output scores.json`
+against the pinned checkouts. The scorer uses the full question for NL and the same
+manually selected terms for keyword and grep. Grep candidates are matching lines
+ordered by number of distinct terms, then path and line. Symslice candidates are
+symbols ordered by the tool. Both are scored at a cutoff of 25 candidates. The
+RepoQA experiment uses four Rust needles from the release pinned in
+`search-set/repoqa.json`. The two question sets have separate scores.
+
+## Parity checks
+
+```sh
+SYMSLICE_PARITY=1 scripts/cargo-t --test integration -E 'test(parity::)'
+```
+
+The reference starts with an empty database at each step and creates one fixture
+vector per extracted symbol. The test compares row counts, source hashes and
+ranges, and dependency edges. The live path uses a watcher commit barrier
+observable in the database.
+
+The extended seeded delta/ingest campaign uses Cargo directly so it can exceed
+the wrapper’s per-case deadline. The live watcher still runs one fixture per
+mutation.
+
+```sh
+SYMSLICE_PARITY=1 SYMSLICE_PARITY_CASES=10000 RAYON_NUM_THREADS=2 CARGO_BUILD_JOBS=5 cargo test --locked --test integration parity:: -- --test-threads 4
+```

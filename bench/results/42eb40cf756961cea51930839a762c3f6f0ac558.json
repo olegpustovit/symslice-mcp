@@ -1,0 +1,134 @@
+{
+  "commit": "42eb40cf756961cea51930839a762c3f6f0ac558",
+  "binary_sha256": "d7cd43e2ec2ca608512b990a811540aee325e232b63ab7eafa6ac9ad11d3ab2a",
+  "recorded_at_utc": "2026-12-10T12:46:27.468226+00:00",
+  "machine": "Linux-6.18.33.2-microsoft-standard-WSL2-x86_64-with-glibc2.39",
+  "tool_samples": 20,
+  "repos": {
+    "aho-corasick": {
+      "fixture_sha": "6c0abf5681bfc30bb9d8f7f52b68a350b436fffa",
+      "tracked_files": 122,
+      "status": "ok",
+      "cold_seconds": 6.806276226008777,
+      "peak_rss_bytes": 962523136,
+      "index_bytes": 25535270,
+      "tools": {
+        "search_keyword": {
+          "median_ms": 3.9084574818843976,
+          "p95_ms": 4.1130070167128
+        },
+        "search_nl": {
+          "median_ms": 5.235067495959811,
+          "p95_ms": 5.635141977109015
+        },
+        "outline_file": {
+          "median_ms": 3.307585502625443,
+          "p95_ms": 3.4699249954428524
+        },
+        "read_symbol": {
+          "median_ms": 2.9803509823977947,
+          "p95_ms": 3.358055022545159
+        },
+        "references": {
+          "median_ms": 53.17522150289733,
+          "p95_ms": 57.30335199041292
+        },
+        "impact": {
+          "median_ms": 53.13465400831774,
+          "p95_ms": 56.13549897680059
+        },
+        "health": {
+          "median_ms": 64.36925649177283,
+          "p95_ms": 69.3320159916766
+        }
+      },
+      "one_file_seconds": 0.6369257209880743
+    },
+    "ripgrep": {
+      "fixture_sha": "3e85c6c148fdce38a99ceeb9d2780dc7b03b4a4f",
+      "tracked_files": 231,
+      "status": "ok",
+      "cold_seconds": 0.7655776799947489,
+      "peak_rss_bytes": 233725952,
+      "index_bytes": 9544485,
+      "tools": {
+        "search_keyword": {
+          "median_ms": 4.9952645058510825,
+          "p95_ms": 6.43488101195544
+        },
+        "search_nl": {
+          "median_ms": 9.756594998179935,
+          "p95_ms": 11.813902005087584
+        },
+        "outline_file": {
+          "median_ms": 4.514929503784515,
+          "p95_ms": 5.113179009640589
+        },
+        "read_symbol": {
+          "median_ms": 4.578760010190308,
+          "p95_ms": 4.75067098159343
+        },
+        "references": {
+          "median_ms": 142.3557264934061,
+          "p95_ms": 147.33481197617948
+        },
+        "impact": {
+          "median_ms": 148.00494600785896,
+          "p95_ms": 154.49780799099244
+        },
+        "health": {
+          "median_ms": 93.95245250198059,
+          "p95_ms": 104.29399998974986
+        }
+      },
+      "one_file_seconds": 0.5998971390072256
+    },
+    "django": {
+      "fixture_sha": "53155300b4967a7adff142b73b32add8ade44563",
+      "tracked_files": 7109,
+      "status": "ok",
+      "cold_seconds": 7.881583101989236,
+      "peak_rss_bytes": 528064512,
+      "index_bytes": 148108070,
+      "tools": {
+        "search_keyword": {
+          "median_ms": 138.6271409865003,
+          "p95_ms": 145.48777902382426
+        },
+        "search_nl": {
+          "median_ms": 191.4471189957112,
+          "p95_ms": 195.4216699814424
+        },
+        "outline_file": {
+          "median_ms": 140.90148749528453,
+          "p95_ms": 174.5685639907606
+        },
+        "read_symbol": {
+          "median_ms": 147.12029600923415,
+          "p95_ms": 163.6865969921928
+        },
+        "references": {
+          "median_ms": 680.5533954902785,
+          "p95_ms": 785.6733470107429
+        },
+        "impact": {
+          "median_ms": 680.0105059955968,
+          "p95_ms": 806.4543599903118
+        },
+        "health": {
+          "median_ms": 1764.5170869946014,
+          "p95_ms": 3093.370667018462
+        }
+      },
+      "one_file_seconds": 0.9409311619820073
+    },
+    "kubernetes": {
+      "fixture_sha": "b63bb470f728d1215ebf2aa9c11c91ca3cdcd210",
+      "tracked_files": 32119,
+      "status": "killed",
+      "reason": "4 GiB address-space cap",
+      "cold_seconds": 31.653832723997766,
+      "peak_rss_bytes": 3509624832
+    }
+  }
+}

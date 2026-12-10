@@ -1,0 +1,172 @@
+#!/usr/bin/env -S uv run --script
+# /// script
+# requires-python = ">=3.10"
+# dependencies = []
+# ///
+
+import argparse
+import csv
+from datetime import datetime, timezone
+import gzip
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+from statistics import mean
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+from urllib.request import urlopen
+
+
+SEARCH_SET = Path(__file__).resolve().parent
+BENCH = SEARCH_SET.parent
+sys.path.insert(0, str(BENCH))
+from mcp_stdio import Session
+
+SCRATCH = Path.home() / "scratch"
+LIMIT = 25
+
+
+def repoqa_rows(dataset_path, source, scratch):
+    raw = dataset_path.read_bytes() if dataset_path else urlopen(source["url"], timeout=30).read()
+    if hashlib.sha256(raw).hexdigest() != source["sha256"]:
+        raise ValueError("RepoQA release checksum mismatch")
+    dataset = json.loads(gzip.decompress(raw))
+    repo = next(repo for repo in dataset["rust"] if repo["commit_sha"] == source["fixture_sha"])
+    fixture = scratch / "nom"
+    subprocess.run(["git", "init", "-q", fixture], check=True)
+    subprocess.run(["git", "-C", fixture, "fetch", "-q", "--depth", "1",
+                    source["repository_url"], source["fixture_sha"]], check=True, timeout=90)
+    subprocess.run(["git", "-C", fixture, "checkout", "-q", "--detach", "FETCH_HEAD"], check=True)
+    rows = []
+    for needle in repo["needles"]:
+        answer = f'{needle["path"]}::{needle["name"]}'
+        if answer in source["needles"]:
+            rows.append({"repo": "nom", "answer": answer, "start": needle["start_line"] + 1,
+                         "end": needle["end_line"] + 1, "question": needle["description"].strip(),
+                         "keywords": source["needles"][answer]})
+    assert len(rows) == len(source["needles"])
+    return rows, fixture
+
+
+def is_answer(path, symbol, line, row):
+    answer_path, answer_symbol = row["answer"].split("::", 1)
+    return (path == answer_path and (symbol is None or symbol == answer_symbol)
+            and row["start"] <= line <= row["end"])
+
+
+def rank_search(mcp, row, mode, query):
+    payload, _ = mcp.call("search", {"mode": mode, "query": query, "limit": LIMIT})
+    for rank, item in enumerate(payload["data"]["items"], 1):
+        ref = item["ref"]
+        title = ref.get("title", "").split("::")[-1]
+        if is_answer(ref["path"], title, item.get("line") or 0, row):
+            return rank, [warning["code"] for warning in payload.get("warnings", [])]
+    return None, [warning["code"] for warning in payload.get("warnings", [])]
+
+
+def rank_grep(repo, row):
+    result = subprocess.run(["rg", "--no-config", "--json", "--sort", "path", "--fixed-strings",
+                             "--ignore-case", *[flag for word in row["keywords"] for flag in ("-e", word)],
+                             "."], cwd=repo, capture_output=True, text=True, timeout=30)
+    if result.returncode not in (0, 1):
+        raise RuntimeError(result.stderr)
+    hits = []
+    for line in result.stdout.splitlines():
+        event = json.loads(line)
+        if event["type"] != "match":
+            continue
+        data = event["data"]
+        if "text" in data["path"] and "text" in data["lines"]:
+            matched = data["lines"]["text"].casefold()
+            distinct = sum(word.casefold() in matched for word in row["keywords"])
+            hits.append((-distinct, data["path"]["text"].removeprefix("./"), data["line_number"]))
+    for rank, (_, path, line) in enumerate(sorted(hits)[:LIMIT], 1):
+        if is_answer(path, None, line, row):
+            return rank
+    return None
+
+
+def metrics(rows):
+    report = {}
+    for method in ("nl", "keyword", "grep"):
+        ranks = [row["rank"][method] for row in rows]
+        report[method] = {
+            "top1": sum(rank == 1 for rank in ranks),
+            "top5": sum(rank is not None and rank <= 5 for rank in ranks),
+            "mrr_at_25": mean(1 / rank if rank else 0 for rank in ranks),
+            "n": len(ranks),
+        }
+    return report
+
+
+def score(binary, repo, rows, index):
+    env = {key: value for key, value in os.environ.items() if not key.startswith("SYMSLICE_")}
+    env.update(SYMSLICE_INDEX_DIR=str(index), RUST_LOG="warn")
+    result = subprocess.run([binary, "ingest", repo, "--domains", "code"], env=env,
+                            text=True, stdout=subprocess.PIPE, check=True, timeout=90)
+    assert json.loads(result.stdout)["ok"], result.stdout
+    results = []
+    with Session([str(binary)], repo, env) as mcp:
+        for row in rows:
+            path, symbol = row["answer"].split("::", 1)
+            lines = (repo / path).read_text().splitlines()[row["start"] - 1:row["end"]]
+            assert re.search(rf"\b(?:fn|def)\s+{re.escape(symbol)}\b", "\n".join(lines)), row
+            ranks = {}
+            warnings = {}
+            for mode, query in [("nl", row["question"]), ("keyword", " ".join(row["keywords"]))]:
+                ranks[mode], warnings[mode] = rank_search(mcp, row, mode, query)
+            ranks["grep"] = rank_grep(repo, row)
+            results.append({"repo": row["repo"], "answer": row["answer"], "rank": ranks, "warnings": warnings})
+    return results
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Score the fixed code-search questions at rank 25")
+    parser.add_argument("--binary", type=Path, required=True)
+    parser.add_argument("--repos", type=Path, default=SCRATCH / "symslice-perf-repos")
+    parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--repoqa-archive", type=Path, help="use a cached copy of the versioned public dataset")
+    args = parser.parse_args()
+    binary = args.binary.resolve()
+    benchmark = json.loads((BENCH / "results" / "42eb40cf756961cea51930839a762c3f6f0ac558.json").read_text())
+    with (SEARCH_SET / "questions.tsv").open() as file:
+        rows = list(csv.DictReader(file, delimiter="\t"))
+    for row in rows:
+        row.update(start=int(row["start"]), end=int(row["end"]), keywords=row["keywords"].split(","))
+    source = json.loads((SEARCH_SET / "repoqa.json").read_text())
+    with TemporaryDirectory(prefix="symslice-search-", dir=SCRATCH) as scratch:
+        scratch = Path(scratch)
+        groups = {}
+        fixture_shas = {}
+        for name in ("aho-corasick", "ripgrep", "django"):
+            repo = args.repos.resolve() / name
+            sha = subprocess.check_output(["git", "-C", repo, "rev-parse", "HEAD"], text=True).strip()
+            if sha != benchmark["repos"][name]["fixture_sha"]:
+                raise ValueError(f"{name} checkout differs from the labeled revision")
+            if subprocess.check_output(["git", "-C", repo, "status", "--porcelain"], text=True):
+                raise ValueError(f"{name} checkout has uncommitted changes")
+            fixture_shas[name] = sha
+            groups[name] = score(binary, repo, [row for row in rows if row["repo"] == name], scratch / name)
+            print(name, metrics(groups[name]), flush=True)
+        needles, repo = repoqa_rows(args.repoqa_archive, source, scratch)
+        fixture_shas["nom"] = source["fixture_sha"]
+        groups["repoqa"] = score(binary, repo, needles, scratch / "nom-index")
+        print("repoqa", metrics(groups["repoqa"]), flush=True)
+    handmade = [row for name, results in groups.items() if name != "repoqa" for row in results]
+    report = {
+        "recorded_at_utc": datetime.now(timezone.utc).isoformat(),
+        "binary_sha256": hashlib.sha256(binary.read_bytes()).hexdigest(),
+        "fixture_shas": fixture_shas,
+        "repoqa_version": source["version"],
+        "metrics": {"handmade": metrics(handmade), **{name: metrics(rows) for name, rows in groups.items()}},
+        "results": groups,
+    }
+    args.output.write_text(json.dumps(report, indent=2) + "\n")
+    print("handmade", report["metrics"]["handmade"])
+
+
+if __name__ == "__main__":
+    main()

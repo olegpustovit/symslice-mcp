@@ -1,0 +1,31 @@
+repo	answer	start	end	keywords	question
+ripgrep	crates/core/main.rs::main	43	64	broken pipe,exit code	Where does the CLI turn a broken output pipe into a successful exit instead of an error?
+ripgrep	crates/core/main.rs::run	77	101	matches possible,quit,errored	Where are the match and error flags turned into the process status after dispatching the requested mode?
+ripgrep	crates/core/main.rs::types	341	359	types,globs,definitions	Which function prints the named file types and the comma-separated patterns belonging to each?
+ripgrep	crates/core/flags/config.rs::parse_reader	84	107	blank,trim,config	Where does a configuration reader skip whitespace-only lines and hash comments before collecting arguments?
+ripgrep	crates/core/flags/parse.rs::parse_low	64	113	config args,final args,precedence	Where are arguments from the config file placed before arguments from the command line so the CLI gets the last word?
+ripgrep	crates/core/flags/parse.rs::find_similar_names	421	450	jaccard,ngrams,similarity	What compares an unknown option with long flag names, their negations and aliases to suggest possible spellings?
+ripgrep	crates/ignore/src/gitignore.rs::matched_path_or_any_parents	252	273	parents,matched stripped,ignore	Which matcher walks up the directory hierarchy when checking a path doesn't produce a matching ignore rule?
+ripgrep	crates/ignore/src/gitignore.rs::matched_stripped	277	299	whitelist,ignore,glob	Where does the ignore matcher scan matched patterns in reverse order so the last applicable rule wins?
+ripgrep	crates/ignore/src/gitignore.rs::trim_trailing_unescaped_spaces	336	362	spaces,escape,line	Which routine strips final whitespace from an ignore rule while preserving a space preceded by a backslash?
+ripgrep	crates/globset/src/glob.rs::parse_backslash	945	957	backslash,dangling escape,literal	Where does the glob parser decide whether a backslash escapes the next character or represents a path separator?
+django	django/utils/text.py::get_valid_filename	279	293	filename,strip,underscore	Where does Django clean a proposed filename by trimming spaces, replacing internal spaces and removing punctuation?
+django	django/utils/text.py::normalize_newlines	322	324	newlines,CRLF,normalize	Which utility makes Windows and classic Mac line endings consistent with Unix line endings?
+django	django/utils/text.py::slugify	481	498	unicode,hyphens,lowercase	Which helper turns a title into lowercase text suitable for a URL, optionally converting it to ASCII?
+django	django/utils/timezone.py::make_aware	237	245	naive,timezone,DST	Which helper attaches the selected time zone to a datetime that has no time zone yet?
+django	django/utils/http.py::parse_etags	228	242	etags,If-None-Match,quoted	Where is a conditional request header split into quoted entity tags, with a special case for the wildcard?
+django	django/utils/http.py::content_disposition_header	391	414	content disposition,filename,attachment	Where is the download header assembled with a quoted ASCII filename or a UTF-8 parameter for other names?
+django	django/utils/cache.py::patch_vary_headers	303	329	vary,headers,cache	Which helper adds response variation headers without changing the order of those already present?
+django	django/core/signing.py::b62_encode	68	77	base62,divmod,alphabet	Which signing helper turns a signed integer into compact text using digits from a 62-character alphabet?
+django	django/middleware/csrf.py::_mask_cipher_secret	59	68	csrf,mask,cipher	Where is a random prefix combined with the CSRF secret to build the token sent to the client?
+django	django/middleware/csrf.py::_does_token_match	143	157	csrf,constant time,unmask	Where is an already validated request token optionally decoded before a constant-time check against the CSRF secret?
+aho-corasick	src/ahocorasick.rs::try_find_overlapping_iter	1350	1357	overlapping,matches,iterator	Which fallible entry point constructs an iterator that can report matches sharing input bytes?
+aho-corasick	src/ahocorasick.rs::try_stream_find_iter	1677	1683	stream,reader,iterator	How do you get a fallible iterator of matches from an IO reader after checking whether unanchored searching is supported?
+aho-corasick	src/ahocorasick.rs::try_stream_replace_all	1751	1765	stream,replace,writer	Which method rewrites matches from an input stream to an output stream with replacement bytes selected by pattern index?
+aho-corasick	src/ahocorasick.rs::ascii_case_insensitive	2474	2482	ASCII,case insensitive,NFA	Where does the main builder forward case folding to the sparse NFA, compact NFA and DFA builders?
+aho-corasick	src/util/search.rs::set_span	332	342	span,haystack,bounds	Which method updates the byte window in place and rejects bounds that are invalid for the haystack?
+aho-corasick	src/util/search.rs::set_earliest	478	480	earliest,search,mode	Which method mutates an existing search input so it can return as soon as a match is found?
+aho-corasick	src/util/search.rs::offset	718	726	offset,checked add,span	Which span method moves both endpoints forward by the same number of bytes and checks for overflow?
+aho-corasick	src/dfa.rs::start_state	192	215	anchored,dead,state	Where does the DFA choose between the anchored and unanchored initial states and reject unsupported modes?
+aho-corasick	src/dfa.rs::next_state	218	226	byte classes,transition,state	Where does the DFA use the current state and a byte's equivalence class to look up the next state?
+aho-corasick	src/packed/api.rs::build	253	282	Teddy,Rabin Karp,packed	Which packed-search builder tries the Teddy matcher and only selects Rabin-Karp directly when it is forced?
