@@ -333,6 +333,7 @@ fn reconcile_with(
     let indexed_at = symslice_core::timestamp::now_rfc3339();
     let mut files_reindexed = 0;
     let mut failures = Vec::new();
+    let mut unsupported_encoding = Vec::new();
     let mut embedding_failure = None;
     diagnostics.record("store_start", None, counts);
     let transaction = tracing::debug_span!("index_transaction").entered();
@@ -371,7 +372,7 @@ fn reconcile_with(
                                 let previous = (!invalidate)
                                     .then(|| existing.get(&file.relative))
                                     .flatten();
-                                process_file(
+                                let parsed = process_file(
                                     &root,
                                     file,
                                     previous,
@@ -379,7 +380,8 @@ fn reconcile_with(
                                     resolve_all,
                                     &registry,
                                     &graph,
-                                )
+                                );
+                                (file.relative.as_str(), parsed)
                             })
                             .collect();
                         if send.send(parsed).is_err() {
@@ -394,10 +396,19 @@ fn reconcile_with(
                     checkpoint()?;
                     let mut embeds = Vec::new();
                     let write = tracing::debug_span!("index_write").entered();
-                    for entry in batch {
+                    for (candidate, entry) in batch {
                         checkpoint()?;
                         let entry = match entry {
                             Ok(file) => file,
+                            Err(error)
+                                if !existing.contains_key(candidate)
+                                    && error
+                                        .downcast_ref::<std::io::Error>()
+                                        .is_some_and(|io| io.kind() == ErrorKind::InvalidData) =>
+                            {
+                                unsupported_encoding.push(candidate.to_owned());
+                                continue;
+                            }
                             Err(error) => {
                                 failures.push(format!("{error:#}"));
                                 continue;
@@ -476,6 +487,21 @@ fn reconcile_with(
         warnings.push(IndexWarning {
             code: "NO_GITIGNORE",
             message: format!("No .gitignore found at project root and {} files were indexed. Consider excluding generated or vendored files.", metadata.file_count),
+        });
+    }
+    if !unsupported_encoding.is_empty() {
+        warnings.push(IndexWarning {
+            code: "INDEX_FILES_SKIPPED",
+            message: format!(
+                "Skipped {} non-UTF-8 source files. {}",
+                unsupported_encoding.len(),
+                unsupported_encoding
+                    .iter()
+                    .take(5)
+                    .cloned()
+                    .collect::<Vec<_>>()
+                    .join("; ")
+            ),
         });
     }
     if !failures.is_empty() {

@@ -296,6 +296,10 @@ impl IndexStore {
         extractor_version: &str,
         write: &mut dyn FnMut(&IndexWrite) -> anyhow::Result<bool>,
     ) -> anyhow::Result<()> {
+        // A retained reader can leave a cold index's entire WAL on disk.
+        if let Ok(mut reader) = self.ro_conn.try_lock() {
+            reader.take();
+        }
         let writer = IndexWrite {
             conn: self.open_connection()?,
             has_futures: Cell::new(false),
@@ -922,6 +926,21 @@ mod writer_tests {
         assert!(
             plan.contains("USING INDEX idx_dependency_edges_target"),
             "{plan}"
+        );
+    }
+
+    #[test]
+    fn cold_writer_can_checkpoint_after_inventory_reads() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("index.sqlite3");
+        let store = IndexStore::open(path.clone()).unwrap();
+        store.file_fingerprints().unwrap();
+        store
+            .apply_code_index("project", folder.path(), "test", 1, &[], &[], &[], &[])
+            .unwrap();
+        assert_eq!(
+            fs::metadata(path.with_extension("sqlite3-wal")).map_or(0, |m| m.len()),
+            0
         );
     }
 

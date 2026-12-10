@@ -162,6 +162,40 @@ fn ignore_and_directory_only_updates_can_empty_the_index() {
 }
 
 #[test]
+fn unindexed_non_utf8_source_does_not_make_future_edits_retry_the_repo() {
+    let (_folder, root, config, indexer) = fixture();
+    fs::write(root.join("opaque.css"), [0xff]).unwrap();
+    let path = root.join("valid.ts");
+    fs::write(&path, "export function before() {}\n").unwrap();
+    let initial = index_workspace(&config, &root, &indexer).unwrap();
+    assert!(
+        initial
+            .warnings
+            .iter()
+            .any(|w| w.code == "INDEX_FILES_SKIPPED")
+    );
+    assert!(
+        !initial
+            .warnings
+            .iter()
+            .any(|w| w.code == "INDEX_FILES_FAILED")
+    );
+    fs::write(&path, "export function after() {}\n").unwrap();
+    let update = reconcile(
+        &config,
+        &root,
+        &indexer,
+        None,
+        false,
+        Some(&[path]),
+        &|| Ok(()),
+    )
+    .unwrap();
+    assert_eq!(update.delta.files_reindexed, 1);
+    assert!(update.warnings.is_empty(), "{:?}", update.warnings);
+}
+
+#[test]
 fn invalid_source_preserves_last_good_fingerprint_and_recovers() {
     let (_folder, root, config, indexer) = fixture();
     let path = root.join("a.ts");
