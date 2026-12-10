@@ -5,10 +5,10 @@ use std::time::Duration;
 use parking_lot::Mutex;
 use serde_json::{Value, json};
 
+use super::CodeService;
 use super::agent_v1;
 use super::helpers::{ToolError, ToolErrorCategory};
-use super::CodeService;
-use crate::security::{check_trust, TrustCheckResult};
+use crate::security::{TrustCheckResult, check_trust};
 
 #[derive(Clone)]
 enum Index {
@@ -27,7 +27,12 @@ impl CodeService {
         let _ = self.workspace.set(Workspace {
             root: resolve_root(&root).and_then(|path| {
                 if let TrustCheckResult::Untrusted { error } = check_trust(self.config(), &path) {
-                    return Err(ToolError::new(ToolErrorCategory::InvalidArgument, "PATH_UNTRUSTED", error, json!({"path":path})));
+                    return Err(ToolError::new(
+                        ToolErrorCategory::InvalidArgument,
+                        "PATH_UNTRUSTED",
+                        error,
+                        json!({"path":path}),
+                    ));
                 }
                 Ok(path)
             }),
@@ -37,10 +42,21 @@ impl CodeService {
 
     /// Build the selected workspace's index; callers run this off the request path.
     pub(crate) fn warm_selected_workspace(&self) {
-        let Some(workspace) = self.workspace.get() else { return; };
-        let Ok(root) = &workspace.root else { return; };
-        let result = catch_unwind(AssertUnwindSafe(|| self.warm_workspace(root)))
-            .unwrap_or_else(|_| Err(ToolError::new(ToolErrorCategory::Internal, "INDEX_PANIC", "workspace indexing panicked", json!({"path":root}))));
+        let Some(workspace) = self.workspace.get() else {
+            return;
+        };
+        let Ok(root) = &workspace.root else {
+            return;
+        };
+        let result =
+            catch_unwind(AssertUnwindSafe(|| self.warm_workspace(root))).unwrap_or_else(|_| {
+                Err(ToolError::new(
+                    ToolErrorCategory::Internal,
+                    "INDEX_PANIC",
+                    "workspace indexing panicked",
+                    json!({"path":root}),
+                ))
+            });
         *workspace.index.lock() = match result {
             Ok(()) => Index::Ready,
             Err(err) => {
@@ -59,7 +75,11 @@ impl CodeService {
     }
 
     pub(super) fn dispatch_workspace(&self, tool: &str, args: Value) -> anyhow::Result<Value> {
-        let Some(workspace) = self.workspace.get().filter(|_| agent_v1::validate::tool_definitions().iter().any(|entry| entry["name"] == tool)) else {
+        let Some(workspace) = self.workspace.get().filter(|_| {
+            agent_v1::validate::tool_definitions()
+                .iter()
+                .any(|entry| entry["name"] == tool)
+        }) else {
             return agent_v1::dispatch(self, tool, args);
         };
         let root = workspace.root.as_ref().map_err(Clone::clone)?;
@@ -68,7 +88,9 @@ impl CodeService {
             // A failed build (e.g. another process held the store) is retried once per failure.
             *workspace.index.lock() = Index::Building;
             match self.shared_handle() {
-                Some(svc) => { std::thread::spawn(move || svc.warm_selected_workspace()); }
+                Some(svc) => {
+                    std::thread::spawn(move || svc.warm_selected_workspace());
+                }
                 None => self.warm_selected_workspace(),
             }
         }
@@ -101,7 +123,12 @@ fn resolve_root(root: &Path) -> Result<PathBuf, ToolError> {
 }
 
 fn bad_root(root: &Path, error: std::io::Error) -> ToolError {
-    ToolError::new(ToolErrorCategory::InvalidArgument, "CWD_UNREADABLE", format!("could not open workspace '{}': {error}", root.display()), json!({"path":root}))
+    ToolError::new(
+        ToolErrorCategory::InvalidArgument,
+        "CWD_UNREADABLE",
+        format!("could not open workspace '{}': {error}", root.display()),
+        json!({"path":root}),
+    )
 }
 
 #[cfg(test)]
@@ -118,14 +145,31 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().join("repo");
         std::fs::create_dir_all(root.join("src")).unwrap();
-        std::fs::write(root.join("src/lib.rs"), "pub fn needle() {}
-").unwrap();
+        std::fs::write(
+            root.join("src/lib.rs"),
+            "pub fn needle() {}
+",
+        )
+        .unwrap();
         let svc = CodeService::new(AppConfig::new(dir.path().join("index"))).unwrap();
         svc.set_workspace(root);
-        let locked = ToolError::new(ToolErrorCategory::Internal, "INDEX_ERROR", "database is locked", json!({}));
+        let locked = ToolError::new(
+            ToolErrorCategory::Internal,
+            "INDEX_ERROR",
+            "database is locked",
+            json!({}),
+        );
         *svc.workspace.get().unwrap().index.lock() = Index::Failed(locked);
-        let answer = svc.dispatch("references", json!({"kind": "importers", "path": "src/lib.rs"})).unwrap();
+        let answer = svc
+            .dispatch(
+                "references",
+                json!({"kind": "importers", "path": "src/lib.rs"}),
+            )
+            .unwrap();
         assert_eq!(answer["ok"], true, "{answer}");
-        assert!(matches!(*svc.workspace.get().unwrap().index.lock(), Index::Ready));
+        assert!(matches!(
+            *svc.workspace.get().unwrap().index.lock(),
+            Index::Ready
+        ));
     }
 }

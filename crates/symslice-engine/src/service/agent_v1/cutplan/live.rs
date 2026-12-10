@@ -15,7 +15,12 @@ use symslice_core::StoredSymbol;
 const MAX_LIVE_LINES: usize = 400;
 
 /// `None` means the tool needs the finished index.
-pub(in crate::service) fn dispatch_live(svc: &CodeService, root: &Path, tool: &str, args: Value) -> anyhow::Result<Option<Value>> {
+pub(in crate::service) fn dispatch_live(
+    svc: &CodeService,
+    root: &Path,
+    tool: &str,
+    args: Value,
+) -> anyhow::Result<Option<Value>> {
     let args = coerce_and_validate(tool, args)?;
     let data = match tool {
         "search" => search(svc, root, serde_json::from_value(args)?)?,
@@ -33,33 +38,78 @@ fn search(svc: &CodeService, root: &Path, args: SearchArgs) -> anyhow::Result<Va
     let (query, query_mode) = match mode {
         "regex" => (args.query.clone(), "regex"),
         "nl" => {
-            let words: Vec<String> = args.query.split(|c: char| !c.is_alphanumeric() && c != '_')
-                .filter(|w| w.len() > 2).map(regex::escape).collect();
-            if words.is_empty() { (args.query.clone(), "keyword") } else { (format!("(?i){}", words.join("|")), "regex") }
+            let words: Vec<String> = args
+                .query
+                .split(|c: char| !c.is_alphanumeric() && c != '_')
+                .filter(|w| w.len() > 2)
+                .map(regex::escape)
+                .collect();
+            if words.is_empty() {
+                (args.query.clone(), "keyword")
+            } else {
+                (format!("(?i){}", words.join("|")), "regex")
+            }
         }
         _ => (args.query.clone(), "keyword"),
     };
-    let glob = args.scope.as_deref().filter(|s| s.contains(['*', '?'])).map(|s| globset::Glob::new(s).map(|g| g.compile_matcher())).transpose()?;
+    let glob = args
+        .scope
+        .as_deref()
+        .filter(|s| s.contains(['*', '?']))
+        .map(|s| globset::Glob::new(s).map(|g| g.compile_matcher()))
+        .transpose()?;
     // A glob narrows by its literal prefix during the walk, then exactly.
-    let scope = args.scope.as_deref().map(|s| s.split(['*', '?']).next().unwrap_or_default().to_owned()).filter(|s| !s.is_empty());
+    let scope = args
+        .scope
+        .as_deref()
+        .map(|s| s.split(['*', '?']).next().unwrap_or_default().to_owned())
+        .filter(|s| !s.is_empty());
     let limit = args.limit.unwrap_or(25);
-    let found = svc.search_code_files_text(root, "live", &query, scope, &[], limit, query_mode, 0, args.per_file_limit)?;
+    let found = svc.search_code_files_text(
+        root,
+        "live",
+        &query,
+        scope,
+        &[],
+        limit,
+        query_mode,
+        0,
+        args.per_file_limit,
+    )?;
     let mut items = found.items;
-    if let Some(glob) = glob { items.retain(|item| item["ref"]["path"].as_str().is_some_and(|p| glob.is_match(p))); }
+    if let Some(glob) = glob {
+        items.retain(|item| {
+            item["ref"]["path"]
+                .as_str()
+                .is_some_and(|p| glob.is_match(p))
+        });
+    }
     let mut parsed: Option<(String, Vec<StoredSymbol>)> = None;
     for item in &mut items {
-        let (Some(path), Some(line)) = (item["ref"]["path"].as_str().map(str::to_owned), item["line"].as_u64()) else { continue };
+        let (Some(path), Some(line)) = (
+            item["ref"]["path"].as_str().map(str::to_owned),
+            item["line"].as_u64(),
+        ) else {
+            continue;
+        };
         if parsed.as_ref().is_none_or(|(p, _)| *p != path) {
             crate::rpc::check_cancelled()?;
             parsed = Some((path.clone(), symbols(svc, root, &path).unwrap_or_default()));
         }
         let line = line as u32;
-        let enclosing = parsed.as_ref().into_iter().flat_map(|(_, s)| s)
+        let enclosing = parsed
+            .as_ref()
+            .into_iter()
+            .flat_map(|(_, s)| s)
             .filter(|s| s.start_line <= line && line <= s.end_line)
             .min_by_key(|s| s.end_line - s.start_line);
-        if let Some(sym) = enclosing { item["symbol"] = json!(sym.id); }
+        if let Some(sym) = enclosing {
+            item["symbol"] = json!(sym.id);
+        }
     }
-    Ok(json!({"items": items, "total_matches": found.total_matches, "total_files_with_matches": found.files_with_matches}))
+    Ok(
+        json!({"items": items, "total_matches": found.total_matches, "total_files_with_matches": found.files_with_matches}),
+    )
 }
 
 fn outline(svc: &CodeService, root: &Path, args: OutlineArgs) -> anyhow::Result<Value> {
@@ -91,30 +141,59 @@ fn read(svc: &CodeService, root: &Path, args: ReadArgs) -> anyhow::Result<Value>
             }),
             _ => Err(ToolError::new(ToolErrorCategory::Transient, "INDEX_BUILDING", "this ref needs the index; retry shortly", json!({}))),
         };
-        items.push(item.unwrap_or_else(|err| json!({"ref": text, "error": {"code": err.code, "message": err.message}})));
+        items.push(item.unwrap_or_else(
+            |err| json!({"ref": text, "error": {"code": err.code, "message": err.message}}),
+        ));
     }
     Ok(json!({"items": items}))
 }
 
-fn file_slice(root: &Path, rel: &str, start: Option<u64>, end: Option<u64>) -> Result<Value, ToolError> {
+fn file_slice(
+    root: &Path,
+    rel: &str,
+    start: Option<u64>,
+    end: Option<u64>,
+) -> Result<Value, ToolError> {
     let text = current_source(root, rel)?;
     let start = start.unwrap_or(1).max(1) as usize;
-    let end = end.map_or(usize::MAX, |e| e as usize).min(start.saturating_add(MAX_LIVE_LINES - 1));
-    let lines: Vec<&str> = text.lines().skip(start - 1).take(end.saturating_add(1).saturating_sub(start)).collect();
+    let end = end
+        .map_or(usize::MAX, |e| e as usize)
+        .min(start.saturating_add(MAX_LIVE_LINES - 1));
+    let lines: Vec<&str> = text
+        .lines()
+        .skip(start - 1)
+        .take(end.saturating_add(1).saturating_sub(start))
+        .collect();
     let last = start + lines.len().saturating_sub(1);
-    Ok(json!({"ref": {"path": rel, "start_line": start, "end_line": last}, "text": lines.join("\n")}))
+    Ok(
+        json!({"ref": {"path": rel, "start_line": start, "end_line": last}, "text": lines.join("\n")}),
+    )
 }
 
 fn symbols(svc: &CodeService, root: &Path, rel: &str) -> Result<Vec<StoredSymbol>, ToolError> {
     let source = current_source(root, rel)?;
     let registry = svc.indexer().registry_for(root);
-    let Some(language) = registry.for_path(Path::new(rel)) else { return Ok(Vec::new()); };
-    language.extract_symbols(rel, &source).map_err(crate::service::helpers::index_error)
+    let Some(language) = registry.for_path(Path::new(rel)) else {
+        return Ok(Vec::new());
+    };
+    language
+        .extract_symbols(rel, &source)
+        .map_err(crate::service::helpers::index_error)
 }
 
 fn current_source(root: &Path, rel: &str) -> Result<String, ToolError> {
-    if Path::new(rel).components().any(|component| matches!(component, Component::ParentDir | Component::Prefix(_) | Component::RootDir)) {
-        return Err(ToolError::new(ToolErrorCategory::InvalidArgument, "PATH_OUTSIDE_WORKSPACE", format!("'{rel}' is outside the workspace"), json!({"path": rel})));
+    if Path::new(rel).components().any(|component| {
+        matches!(
+            component,
+            Component::ParentDir | Component::Prefix(_) | Component::RootDir
+        )
+    }) {
+        return Err(ToolError::new(
+            ToolErrorCategory::InvalidArgument,
+            "PATH_OUTSIDE_WORKSPACE",
+            format!("'{rel}' is outside the workspace"),
+            json!({"path": rel}),
+        ));
     }
     symslice_storage::source_file::read_source(root, rel)
         .map(|(source, _)| source)
@@ -137,24 +216,44 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().join("repo");
         std::fs::create_dir_all(root.join("src")).unwrap();
-        std::fs::write(root.join("src/lib.rs"), "pub fn needle_live() -> u32 {
+        std::fs::write(
+            root.join("src/lib.rs"),
+            "pub fn needle_live() -> u32 {
     7
 }
-").unwrap();
+",
+        )
+        .unwrap();
         std::fs::write(dir.path().join("secret.rs"), "x").unwrap();
         let svc = CodeService::new(AppConfig::new(dir.path().join("index"))).unwrap();
         svc.set_workspace(root);
 
-        let found = svc.dispatch("search", json!({"query": "needle_live"})).unwrap();
+        let found = svc
+            .dispatch("search", json!({"query": "needle_live"}))
+            .unwrap();
         assert_eq!(found["index"], "building");
-        assert_eq!(found["data"]["items"][0]["symbol"], "src/lib.rs::needle_live#function", "{found}");
+        assert_eq!(
+            found["data"]["items"][0]["symbol"], "src/lib.rs::needle_live#function",
+            "{found}"
+        );
 
-        let outline = svc.dispatch("outline", json!({"view": "file", "path": "src/lib.rs"})).unwrap();
-        assert_eq!(outline["data"]["items"][0]["symbols"][0]["name"], "needle_live", "{outline}");
+        let outline = svc
+            .dispatch("outline", json!({"view": "file", "path": "src/lib.rs"}))
+            .unwrap();
+        assert_eq!(
+            outline["data"]["items"][0]["symbols"][0]["name"], "needle_live",
+            "{outline}"
+        );
 
         let read = svc.dispatch("read", json!({"refs": ["src/lib.rs::needle_live#function", "src/lib.rs:2", "../secret.rs"]})).unwrap();
         let items = &read["data"]["items"];
-        assert!(items[0]["text"].as_str().unwrap().starts_with("pub fn needle_live"), "{read}");
+        assert!(
+            items[0]["text"]
+                .as_str()
+                .unwrap()
+                .starts_with("pub fn needle_live"),
+            "{read}"
+        );
         assert_eq!(items[1]["text"], "    7");
         assert_eq!(items[2]["error"]["code"], "PATH_OUTSIDE_WORKSPACE");
     }

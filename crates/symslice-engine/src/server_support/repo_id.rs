@@ -5,20 +5,23 @@ use std::{
 
 pub fn normalize_repo_id(root: &Path) -> String {
     // Linked git worktrees share origin but never share index state.
-    (!root.join(".git").is_file()).then(|| discover_remote_repo(root)).flatten().unwrap_or_else(|| {
-        let name = root
-            .file_name()
-            .and_then(|value| value.to_str())
-            .filter(|value| !value.is_empty())
-            .unwrap_or("repo");
-        // Include a short hash of the canonical path to avoid collisions
-        // when two folders share the same basename.
-        let canonical = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
-        let hash = blake3::hash(canonical.to_string_lossy().as_bytes())
-            .to_hex()
-            .to_string();
-        format!("local/{name}-{}", &hash[..8])
-    })
+    (!root.join(".git").is_file())
+        .then(|| discover_remote_repo(root))
+        .flatten()
+        .unwrap_or_else(|| {
+            let name = root
+                .file_name()
+                .and_then(|value| value.to_str())
+                .filter(|value| !value.is_empty())
+                .unwrap_or("repo");
+            // Include a short hash of the canonical path to avoid collisions
+            // when two folders share the same basename.
+            let canonical = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+            let hash = blake3::hash(canonical.to_string_lossy().as_bytes())
+                .to_hex()
+                .to_string();
+            format!("local/{name}-{}", &hash[..8])
+        })
 }
 
 fn discover_remote_repo(root: &Path) -> Option<String> {

@@ -139,10 +139,7 @@ fn pipeline(blocking_stdio: bool) {
             command
                 .args(["serve", "--workspace", workspace.path().to_str().unwrap()])
                 .env("SYMSLICE_INDEX_DIR", workspace.path().join("index"))
-                .env(
-                    "RUST_LOG",
-                    "symslice_mcp=info,symslice_engine::rpc=trace",
-                )
+                .env("RUST_LOG", "symslice_mcp=info,symslice_engine::rpc=trace")
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped())
                 .stderr(Stdio::from(stderr.try_clone().unwrap()))

@@ -9,9 +9,15 @@ use tracing_subscriber::{EnvFilter, fmt, prelude::*};
 mod stdio_io;
 
 #[derive(Clone, Copy)]
-enum LogFormat { Pretty, Json }
+enum LogFormat {
+    Pretty,
+    Json,
+}
 
-struct Args { log_format: LogFormat, command: Option<Command> }
+struct Args {
+    log_format: LogFormat,
+    command: Option<Command>,
+}
 
 enum Command {
     Serve {
@@ -57,44 +63,70 @@ const HELP: &str = "Usage: symslice-mcp [--log-format pretty|json] [COMMAND]\n\
 
 fn parse_args() -> anyhow::Result<Option<Args>> {
     let mut args: Vec<OsString> = std::env::args_os().skip(1).collect();
-    if matches!(args.first().and_then(|s| s.to_str()), Some("-V" | "--version")) {
+    if matches!(
+        args.first().and_then(|s| s.to_str()),
+        Some("-V" | "--version")
+    ) {
         println!("symslice-mcp {}", env!("CARGO_PKG_VERSION"));
         return Ok(None);
     }
-    let log_format = take_option(&mut args, "--log-format")?.or_else(|| std::env::var_os("SYMSLICE_LOG_FORMAT"));
+    let log_format =
+        take_option(&mut args, "--log-format")?.or_else(|| std::env::var_os("SYMSLICE_LOG_FORMAT"));
     let log_format = match log_format.as_deref().map(|s| s.to_str()) {
         None | Some(Some("pretty")) => LogFormat::Pretty,
         Some(Some("json")) => LogFormat::Json,
         _ => anyhow::bail!("--log-format must be pretty or json"),
     };
-    if matches!(args.first().and_then(|s| s.to_str()), Some("help" | "-h" | "--help"))
-        || matches!(args.get(1).and_then(|s| s.to_str()), Some("-h" | "--help"))
+    if matches!(
+        args.first().and_then(|s| s.to_str()),
+        Some("help" | "-h" | "--help")
+    ) || matches!(args.get(1).and_then(|s| s.to_str()), Some("-h" | "--help"))
     {
         println!("{HELP}");
         return Ok(None);
     }
-    let subcommand = if args.is_empty() { OsString::from("serve") } else { args.remove(0) };
+    let subcommand = if args.is_empty() {
+        OsString::from("serve")
+    } else {
+        args.remove(0)
+    };
     let command = match subcommand.to_str() {
-        Some("serve") => Command::Serve { workspace: take_option(&mut args, "--workspace")?.map(PathBuf::from) },
+        Some("serve") => Command::Serve {
+            workspace: take_option(&mut args, "--workspace")?.map(PathBuf::from),
+        },
         Some("check") => Command::Check {
             workspace: take_option(&mut args, "--workspace")?.map(PathBuf::from),
             savings: take_flag(&mut args, "--savings"),
             premium_gate: take_flag(&mut args, "--premium-gate"),
         },
-        Some("self-check") => Command::SelfCheck { workspace: take_option(&mut args, "--workspace")?.map(PathBuf::from) },
+        Some("self-check") => Command::SelfCheck {
+            workspace: take_option(&mut args, "--workspace")?.map(PathBuf::from),
+        },
         Some("ingest") => {
             let domains = option_string(&mut args, "--domains")?.unwrap_or_else(|| "auto".into());
             let full = take_flag(&mut args, "--full");
             anyhow::ensure!(args.len() == 1, "ingest requires PATH");
-            Command::Ingest { path: args.remove(0).into(), domains, full }
+            Command::Ingest {
+                path: args.remove(0).into(),
+                domains,
+                full,
+            }
         }
         Some("search") => {
-            let limit = option_string(&mut args, "--limit")?.map(|s| s.parse::<usize>()).transpose()?.unwrap_or(10);
+            let limit = option_string(&mut args, "--limit")?
+                .map(|s| s.parse::<usize>())
+                .transpose()?
+                .unwrap_or(10);
             let domain = option_string(&mut args, "--domain")?;
             anyhow::ensure!(args.len() == 2, "search requires SOURCE_ID and QUERY");
             let source_id = arg_string(args.remove(0))?;
             let query = arg_string(args.remove(0))?;
-            Command::Search { source_id, query, limit, domain }
+            Command::Search {
+                source_id,
+                query,
+                limit,
+                domain,
+            }
         }
         Some("init") => Command::Init {
             workspace: take_flag(&mut args, "--workspace"),
@@ -107,22 +139,41 @@ fn parse_args() -> anyhow::Result<Option<Args>> {
         _ => anyhow::bail!("unknown command {:?}", subcommand),
     };
     anyhow::ensure!(args.is_empty(), "unexpected arguments: {:?}", args);
-    Ok(Some(Args { log_format, command: Some(command) }))
+    Ok(Some(Args {
+        log_format,
+        command: Some(command),
+    }))
 }
 
 fn take_flag(args: &mut Vec<OsString>, name: &str) -> bool {
-    if let Some(i) = args.iter().take_while(|arg| *arg != "--").position(|arg| arg == name) {
+    if let Some(i) = args
+        .iter()
+        .take_while(|arg| *arg != "--")
+        .position(|arg| arg == name)
+    {
         args.remove(i);
         true
-    } else { false }
+    } else {
+        false
+    }
 }
 
 fn take_option(args: &mut Vec<OsString>, name: &str) -> anyhow::Result<Option<OsString>> {
     let equals = format!("{name}=");
-    let Some(i) = args.iter().take_while(|arg| *arg != "--").position(|arg| arg == name || arg.as_encoded_bytes().starts_with(equals.as_bytes())) else { return Ok(None); };
+    let Some(i) = args
+        .iter()
+        .take_while(|arg| *arg != "--")
+        .position(|arg| arg == name || arg.as_encoded_bytes().starts_with(equals.as_bytes()))
+    else {
+        return Ok(None);
+    };
     let arg = args.remove(i);
     if arg == name {
-        anyhow::ensure!(args.get(i).is_some_and(|s| !s.as_encoded_bytes().starts_with(b"-")), "{name} requires a value");
+        anyhow::ensure!(
+            args.get(i)
+                .is_some_and(|s| !s.as_encoded_bytes().starts_with(b"-")),
+            "{name} requires a value"
+        );
         return Ok(Some(args.remove(i)));
     }
     let arg = arg_string(arg)?;
@@ -134,7 +185,8 @@ fn option_string(args: &mut Vec<OsString>, name: &str) -> anyhow::Result<Option<
 }
 
 fn arg_string(arg: OsString) -> anyhow::Result<String> {
-    arg.into_string().map_err(|arg| anyhow::anyhow!("expected a UTF-8 argument, got {arg:?}"))
+    arg.into_string()
+        .map_err(|arg| anyhow::anyhow!("expected a UTF-8 argument, got {arg:?}"))
 }
 
 fn main() {
@@ -247,12 +299,23 @@ fn init_tracing(log_format: LogFormat) {
 
 fn run(workspace: Option<&Path>) -> anyhow::Result<()> {
     let start = std::env::current_dir()?.canonicalize()?;
-    let workspace = workspace.map(|dir| {
-        let resolved = dir.canonicalize().map_err(|err| anyhow::anyhow!("cannot use --workspace {}: {err}", dir.display()))?;
-        anyhow::ensure!(resolved.is_dir(), "--workspace {} is not a directory", dir.display());
-        Ok::<PathBuf, anyhow::Error>(resolved)
-    }).transpose()?;
-    tracing::info!(version = symslice_engine::config::BUILD_VERSION, "symslice-mcp starting");
+    let workspace = workspace
+        .map(|dir| {
+            let resolved = dir.canonicalize().map_err(|err| {
+                anyhow::anyhow!("cannot use --workspace {}: {err}", dir.display())
+            })?;
+            anyhow::ensure!(
+                resolved.is_dir(),
+                "--workspace {} is not a directory",
+                dir.display()
+            );
+            Ok::<PathBuf, anyhow::Error>(resolved)
+        })
+        .transpose()?;
+    tracing::info!(
+        version = symslice_engine::config::BUILD_VERSION,
+        "symslice-mcp starting"
+    );
     let service = Arc::new(build_service()?);
     stdio_io::run(service, workspace, start)
 }

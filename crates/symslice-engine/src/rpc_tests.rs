@@ -18,13 +18,22 @@ static EXITS: Mutex<Vec<(String, bool, Instant)>> = Mutex::new(Vec::new());
 pub(super) fn dispatch(service: &CodeService, tool: &str, args: Value) -> anyhow::Result<Value> {
     match tool {
         "test_block" => {
-            let until = Instant::now() + Duration::from_millis(args["ms"].as_u64().unwrap_or(3_000));
+            let until =
+                Instant::now() + Duration::from_millis(args["ms"].as_u64().unwrap_or(3_000));
             let result = loop {
-                if let Err(err) = check_cancelled() { break Err(err); }
-                if Instant::now() >= until { break Ok(json!({"ok": true})); }
+                if let Err(err) = check_cancelled() {
+                    break Err(err);
+                }
+                if Instant::now() >= until {
+                    break Ok(json!({"ok": true}));
+                }
                 thread::sleep(Duration::from_millis(5));
             };
-            EXITS.lock().unwrap().push((args["tag"].as_str().unwrap_or_default().into(), result.is_err(), Instant::now()));
+            EXITS.lock().unwrap().push((
+                args["tag"].as_str().unwrap_or_default().into(),
+                result.is_err(),
+                Instant::now(),
+            ));
             result
         }
         "test_panic" => panic!("boom"),
@@ -33,13 +42,17 @@ pub(super) fn dispatch(service: &CodeService, tool: &str, args: Value) -> anyhow
 }
 
 pub(super) fn budget(tool: &str, args: &Value) -> u64 {
-    args["budget_ms"].as_u64().unwrap_or_else(|| registry::timeout_ms(tool))
+    args["budget_ms"]
+        .as_u64()
+        .unwrap_or_else(|| registry::timeout_ms(tool))
 }
 
 fn exit_of(tag: &str) -> Option<(bool, Instant)> {
     let deadline = Instant::now() + Duration::from_secs(2);
     while Instant::now() < deadline {
-        if let Some((_, cancelled, at)) = EXITS.lock().unwrap().iter().find(|(t, ..)| t == tag) { return Some((*cancelled, *at)); }
+        if let Some((_, cancelled, at)) = EXITS.lock().unwrap().iter().find(|(t, ..)| t == tag) {
+            return Some((*cancelled, *at));
+        }
         thread::sleep(Duration::from_millis(5));
     }
     None
@@ -61,7 +74,11 @@ fn tree() -> tempfile::TempDir {
         std::fs::create_dir_all(root.join(".git")).unwrap();
         std::fs::create_dir_all(root.join("src")).unwrap();
         std::fs::create_dir_all(root.join("sub")).unwrap();
-        std::fs::write(root.join("src/lib.rs"), format!("pub fn {name}() -> u32 {{\n    7\n}}\n")).unwrap();
+        std::fs::write(
+            root.join("src/lib.rs"),
+            format!("pub fn {name}() -> u32 {{\n    7\n}}\n"),
+        )
+        .unwrap();
     }
     dir
 }
@@ -73,33 +90,60 @@ fn start(explicit: Option<PathBuf>, start_in: &str) -> Client {
     let (in_r, in_w) = pipe().unwrap();
     let (out_r, out_w) = pipe().unwrap();
     let start_dir = root.join(start_in);
-    let server = thread::spawn(move || serve(service, Box::new(BufReader::new(in_r)), Box::new(out_w), explicit, start_dir));
+    let server = thread::spawn(move || {
+        serve(
+            service,
+            Box::new(BufReader::new(in_r)),
+            Box::new(out_w),
+            explicit,
+            start_dir,
+        )
+    });
     let (tx, output) = mpsc::channel();
     thread::spawn(move || {
         for line in BufReader::new(out_r).lines() {
             let Ok(line) = line else { break };
-            if tx.send(serde_json::from_str::<Value>(&line).unwrap()).is_err() { break; }
+            if tx
+                .send(serde_json::from_str::<Value>(&line).unwrap())
+                .is_err()
+            {
+                break;
+            }
         }
     });
-    Client { input: Some(in_w), output, stash: Vec::new(), server: Some(server), _dir: dir }
+    Client {
+        input: Some(in_w),
+        output,
+        stash: Vec::new(),
+        server: Some(server),
+        _dir: dir,
+    }
 }
 
 impl Client {
-    fn root(&self) -> PathBuf { self._dir.path().canonicalize().unwrap() }
+    fn root(&self) -> PathBuf {
+        self._dir.path().canonicalize().unwrap()
+    }
 
     fn send(&mut self, value: Value) {
         writeln!(self.input.as_mut().unwrap(), "{value}").unwrap();
     }
 
     fn next(&mut self) -> Value {
-        self.output.recv_timeout(Duration::from_secs(4)).expect("server reply")
+        self.output
+            .recv_timeout(Duration::from_secs(4))
+            .expect("server reply")
     }
 
     fn reply(&mut self, id: Value) -> Value {
-        if let Some(i) = self.stash.iter().position(|m| m["id"] == id) { return self.stash.remove(i); }
+        if let Some(i) = self.stash.iter().position(|m| m["id"] == id) {
+            return self.stash.remove(i);
+        }
         loop {
             let message = self.next();
-            if message["id"] == id && message.get("method").is_none() { return message; }
+            if message["id"] == id && message.get("method").is_none() {
+                return message;
+            }
             self.stash.push(message);
         }
     }
@@ -117,7 +161,12 @@ impl Client {
 
     fn payload(&mut self, id: u64) -> Value {
         let reply = self.reply(json!(id));
-        serde_json::from_str(reply["result"]["content"][0]["text"].as_str().unwrap_or_else(|| panic!("no tool result: {reply}"))).unwrap()
+        serde_json::from_str(
+            reply["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap_or_else(|| panic!("no tool result: {reply}")),
+        )
+        .unwrap()
     }
 
     fn close(&mut self) -> anyhow::Result<()> {
@@ -131,13 +180,32 @@ fn initialize_negotiates_version_and_lists_six_tools() {
     let mut client = start(None, "a");
     let reply = client.init(json!({}));
     assert_eq!(reply["result"]["protocolVersion"], "2025-06-18");
-    let words = reply["result"]["instructions"].as_str().unwrap().split_whitespace().count();
+    let words = reply["result"]["instructions"]
+        .as_str()
+        .unwrap()
+        .split_whitespace()
+        .count();
     assert!(words < 80, "instructions have {words} words");
     client.send(json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"1999-01-01"}}));
     assert_eq!(client.reply(json!(1))["error"]["code"], -32600);
     client.send(json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}));
-    let names: Vec<String> = client.reply(json!(2))["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap().to_owned()).collect();
-    assert_eq!(names, ["search", "outline", "read", "references", "impact", "health"]);
+    let names: Vec<String> = client.reply(json!(2))["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["name"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "search",
+            "outline",
+            "read",
+            "references",
+            "impact",
+            "health"
+        ]
+    );
     client.send(json!({"jsonrpc":"2.0","id":3,"method":"ping"}));
     assert_eq!(client.reply(json!(3))["result"], json!({}));
     client.close().unwrap();
@@ -146,7 +214,10 @@ fn initialize_negotiates_version_and_lists_six_tools() {
     old.send(json!({"jsonrpc":"2.0","id":0,"method":"tools/list"}));
     assert_eq!(old.reply(json!(0))["error"]["code"], -32002);
     old.send(json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"1999-01-01","capabilities":{}}}));
-    assert_eq!(old.reply(json!(1))["result"]["protocolVersion"], super::PROTOCOLS[0]);
+    assert_eq!(
+        old.reply(json!(1))["result"]["protocolVersion"],
+        super::PROTOCOLS[0]
+    );
     old.close().unwrap();
 }
 
@@ -157,7 +228,8 @@ fn cancelled_notification_stops_the_handler_without_a_reply() {
     client.call(7, "test_block", json!({"tag":"cancel-7","ms":3_000}));
     thread::sleep(Duration::from_millis(50));
     let sent = Instant::now();
-    client.send(json!({"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":7}}));
+    client
+        .send(json!({"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":7}}));
     let (cancelled, at) = exit_of("cancel-7").expect("handler returned");
     assert!(cancelled && at.duration_since(sent) < Duration::from_millis(500));
     client.send(json!({"jsonrpc":"2.0","id":8,"method":"ping"}));
@@ -171,7 +243,11 @@ fn deadline_cancels_the_running_job() {
     let mut client = start(None, "a");
     client.init(json!({}));
     let sent = Instant::now();
-    client.call(1, "test_block", json!({"tag":"deadline-run","ms":3_000,"budget_ms":200}));
+    client.call(
+        1,
+        "test_block",
+        json!({"tag":"deadline-run","ms":3_000,"budget_ms":200}),
+    );
     let payload = client.payload(1);
     assert_eq!(payload["error"]["code"], "TIMEOUT");
     assert!(sent.elapsed() < Duration::from_millis(1_000));
@@ -185,18 +261,32 @@ fn deadline_counts_queue_wait_and_the_slot_stays_held() {
     let mut client = start(None, "a");
     client.init(json!({}));
     for id in 0..crate::config::defaults::DISPATCH_CONCURRENCY as u64 {
-        client.call(10 + id, "test_block", json!({"tag":format!("busy-{id}"),"ms":1_500}));
+        client.call(
+            10 + id,
+            "test_block",
+            json!({"tag":format!("busy-{id}"),"ms":1_500}),
+        );
     }
     let sent = Instant::now();
-    client.call(1, "test_block", json!({"tag":"queued","ms":10,"budget_ms":300}));
+    client.call(
+        1,
+        "test_block",
+        json!({"tag":"queued","ms":10,"budget_ms":300}),
+    );
     assert_eq!(client.payload(1)["error"]["code"], "TIMEOUT");
     let waited = sent.elapsed();
-    assert!(waited >= Duration::from_millis(250) && waited < Duration::from_millis(1_200), "{waited:?}");
+    assert!(
+        waited >= Duration::from_millis(250) && waited < Duration::from_millis(1_200),
+        "{waited:?}"
+    );
     for id in 0..crate::config::defaults::DISPATCH_CONCURRENCY as u64 {
         assert_eq!(client.payload(10 + id)["ok"], true);
     }
     thread::sleep(Duration::from_millis(50));
-    assert!(EXITS.lock().unwrap().iter().all(|(t, ..)| t != "queued"), "an expired queued job must not run");
+    assert!(
+        EXITS.lock().unwrap().iter().all(|(t, ..)| t != "queued"),
+        "an expired queued job must not run"
+    );
     client.close().unwrap();
 }
 
@@ -237,9 +327,15 @@ fn subfolder_start_uses_the_git_root() {
 fn simultaneous_first_calls_all_answer() {
     let mut client = start(None, "a");
     client.init(json!({}));
-    for id in 1..=3 { client.call(id, "search", json!({"query":"needle_alpha"})); }
+    for id in 1..=3 {
+        client.call(id, "search", json!({"query":"needle_alpha"}));
+    }
     client.call(4, "outline", json!({"view":"file","path":"src/lib.rs"}));
-    client.call(5, "references", json!({"kind":"importers","path":"src/lib.rs"}));
+    client.call(
+        5,
+        "references",
+        json!({"kind":"importers","path":"src/lib.rs"}),
+    );
     for id in 1..=4 {
         let payload = client.payload(id);
         assert_eq!(payload["ok"], true, "{payload}");
@@ -247,7 +343,10 @@ fn simultaneous_first_calls_all_answer() {
     }
     let graph = client.payload(5);
     assert_eq!(graph["ok"], true, "{graph}");
-    assert!(graph.get("index").is_none(), "graph tools answer from the finished index");
+    assert!(
+        graph.get("index").is_none(),
+        "graph tools answer from the finished index"
+    );
     client.close().unwrap();
 }
 
@@ -282,7 +381,13 @@ fn client_roots_choose_the_workspace() {
 
 #[test]
 fn file_uris_decode() {
-    assert_eq!(super::file_uri("file:///a%20b/c"), Some(PathBuf::from("/a b/c")));
-    assert_eq!(super::file_uri("file://localhost/x"), Some(PathBuf::from("/x")));
+    assert_eq!(
+        super::file_uri("file:///a%20b/c"),
+        Some(PathBuf::from("/a b/c"))
+    );
+    assert_eq!(
+        super::file_uri("file://localhost/x"),
+        Some(PathBuf::from("/x"))
+    );
     assert_eq!(super::file_uri("https://x/y"), None);
 }

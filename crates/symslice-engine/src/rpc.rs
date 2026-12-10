@@ -4,16 +4,23 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::io::{self, BufRead, Write};
-use std::path::{Path, PathBuf};
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::{Arc, Mutex, atomic::{AtomicBool, Ordering}, mpsc};
+use std::path::{Path, PathBuf};
+use std::sync::{
+    Arc, Mutex,
+    atomic::{AtomicBool, Ordering},
+    mpsc,
+};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
 use crate::config::{BUILD_VERSION, defaults::DISPATCH_CONCURRENCY};
-use crate::service::{CodeService, agent_v1::{registry, validate::tool_definitions}};
+use crate::service::{
+    CodeService,
+    agent_v1::{registry, validate::tool_definitions},
+};
 
 const PROTOCOLS: &[&str] = &["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 const ROOTS_ID: &str = "symslice-roots";
@@ -28,7 +35,10 @@ pub(crate) struct Cancellation {
 
 impl Cancellation {
     fn new(deadline: Option<Instant>) -> Self {
-        Self { stopped: AtomicBool::new(false), deadline }
+        Self {
+            stopped: AtomicBool::new(false),
+            deadline,
+        }
     }
 
     fn stop(&self) {
@@ -58,7 +68,10 @@ impl Drop for CancelScope {
 
 /// Cooperative checkpoint for loops and phase boundaries inside a tool.
 pub(crate) fn check_cancelled() -> anyhow::Result<()> {
-    anyhow::ensure!(!CURRENT.with(|slot| slot.borrow().as_ref().is_some_and(|flag| flag.stopped())), "request cancelled");
+    anyhow::ensure!(
+        !CURRENT.with(|slot| slot.borrow().as_ref().is_some_and(|flag| flag.stopped())),
+        "request cancelled"
+    );
     Ok(())
 }
 
@@ -82,7 +95,18 @@ impl Active {
         if !self.answered && self.cancel.deadline.is_some_and(|d| d <= now) {
             self.cancel.stop();
             self.answered = true;
-            Some(tool_result(&self.id, tool_error(&self.tool, "TIMEOUT", format!("handler '{}' exceeded {}ms timeout", self.tool, self.budget_ms), json!({"budget_ms": self.budget_ms, "hint":"narrow the query and retry"}))))
+            Some(tool_result(
+                &self.id,
+                tool_error(
+                    &self.tool,
+                    "TIMEOUT",
+                    format!(
+                        "handler '{}' exceeded {}ms timeout",
+                        self.tool, self.budget_ms
+                    ),
+                    json!({"budget_ms": self.budget_ms, "hint":"narrow the query and retry"}),
+                ),
+            ))
         } else {
             None
         }
@@ -121,7 +145,9 @@ pub fn serve(
                 Err(err) => Event::Io(err),
             };
             let terminal = !matches!(event, Event::Input(..));
-            if input_tx.send(event).is_err() || terminal { break; }
+            if input_tx.send(event).is_err() || terminal {
+                break;
+            }
         }
     });
     let io_tx = events_tx.clone();
@@ -146,28 +172,56 @@ pub fn serve(
         let svc = service.clone();
         workers.push(thread::spawn(move || {
             loop {
-                let Ok(job) = jobs.lock().unwrap_or_else(std::sync::PoisonError::into_inner).recv() else { break; };
+                let Ok(job) = jobs
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .recv()
+                else {
+                    break;
+                };
                 let response = run_job(&svc, &job);
-                if events.send(Event::Done(job.id, response)).is_err() { break; }
+                if events.send(Event::Done(job.id, response)).is_err() {
+                    break;
+                }
             }
         }));
     }
     drop(events_tx);
     let mut session = Session {
-        service: &service, output: output_tx, jobs: jobs_tx,
-        explicit_root, start, active: HashMap::new(), waiting: Vec::new(),
-        roots_by: None, wants_roots: false, initialized: false, warm: None,
+        service: &service,
+        output: output_tx,
+        jobs: jobs_tx,
+        explicit_root,
+        start,
+        active: HashMap::new(),
+        waiting: Vec::new(),
+        roots_by: None,
+        wants_roots: false,
+        initialized: false,
+        warm: None,
     };
     let io_result = session.run(&events_rx);
-    for request in session.active.values() { request.cancel.stop(); }
+    for request in session.active.values() {
+        request.cancel.stop();
+    }
     let warm = session.warm.take();
     drop(session);
     drop(events_rx);
-    for worker in workers { worker.join().map_err(|_| anyhow::anyhow!("MCP worker panicked"))?; }
+    for worker in workers {
+        worker
+            .join()
+            .map_err(|_| anyhow::anyhow!("MCP worker panicked"))?;
+    }
     // A cold index build can outlast the client; stop it but do not wait.
-    if let Some((cancel, _index)) = warm { cancel.stop(); }
-    if io_result.is_ok() { let _ = reader.join(); }
-    let out_result = writer.join().map_err(|_| anyhow::anyhow!("MCP writer panicked"))?;
+    if let Some((cancel, _index)) = warm {
+        cancel.stop();
+    }
+    if io_result.is_ok() {
+        let _ = reader.join();
+    }
+    let out_result = writer
+        .join()
+        .map_err(|_| anyhow::anyhow!("MCP writer panicked"))?;
     service.config().checkpoint_all_wal();
     tracing::info!("shutdown_complete");
     match io_result.and(out_result) {
@@ -195,18 +249,30 @@ impl Session<'_> {
         loop {
             let now = Instant::now();
             for call in self.active.values_mut() {
-                if let Some(response) = call.expire(now) { let _ = self.output.send(response); }
+                if let Some(response) = call.expire(now) {
+                    let _ = self.output.send(response);
+                }
             }
-            if self.roots_by.is_some_and(|when| when <= now) { self.select_root(None); }
-            let next = self.active.values().filter(|call| !call.answered)
-                .filter_map(|call| call.cancel.deadline).chain(self.roots_by).min();
+            if self.roots_by.is_some_and(|when| when <= now) {
+                self.select_root(None);
+            }
+            let next = self
+                .active
+                .values()
+                .filter(|call| !call.answered)
+                .filter_map(|call| call.cancel.deadline)
+                .chain(self.roots_by)
+                .min();
             let event = match next {
                 Some(t) => match events.recv_timeout(t.saturating_duration_since(Instant::now())) {
                     Ok(event) => event,
                     Err(mpsc::RecvTimeoutError::Timeout) => continue,
                     Err(mpsc::RecvTimeoutError::Disconnected) => return Ok(()),
                 },
-                None => match events.recv() { Ok(event) => event, Err(_) => return Ok(()) },
+                None => match events.recv() {
+                    Ok(event) => event,
+                    Err(_) => return Ok(()),
+                },
             };
             match event {
                 Event::Input(at, line) => self.message(at, &line),
@@ -230,15 +296,22 @@ impl Session<'_> {
             return;
         };
         let id = &value["id"];
-        if value["jsonrpc"] != "2.0" || (!id.is_null() && !id.is_string() && !id.is_i64() && !id.is_u64()) {
+        if value["jsonrpc"] != "2.0"
+            || (!id.is_null() && !id.is_string() && !id.is_i64() && !id.is_u64())
+        {
             self.send(rpc_error(&Value::Null, -32600, "Invalid Request"));
             return;
         }
         let Some(method) = value["method"].as_str() else {
             if self.roots_by.is_some() && id == ROOTS_ID {
-                let root = value.pointer("/result/roots").and_then(Value::as_array).and_then(|roots| pick_root(roots, &self.start));
+                let root = value
+                    .pointer("/result/roots")
+                    .and_then(Value::as_array)
+                    .and_then(|roots| pick_root(roots, &self.start));
                 self.select_root(root);
-            } else if value.get("method").is_some() || (value.get("result").is_none() && value.get("error").is_none()) {
+            } else if value.get("method").is_some()
+                || (value.get("result").is_none() && value.get("error").is_none())
+            {
                 self.send(rpc_error(id, -32600, "Invalid Request"));
             }
             return;
@@ -246,11 +319,15 @@ impl Session<'_> {
         let params = &value["params"];
         if id.is_null() {
             match method {
-                "notifications/initialized" if self.initialized && self.warm.is_none() && self.roots_by.is_none() => {
+                "notifications/initialized"
+                    if self.initialized && self.warm.is_none() && self.roots_by.is_none() =>
+                {
                     if self.wants_roots {
                         self.roots_by = Some(Instant::now() + ROOTS_WAIT);
                         self.send(json!({"jsonrpc":"2.0", "id":ROOTS_ID, "method":"roots/list"}));
-                    } else { self.select_root(None); }
+                    } else {
+                        self.select_root(None);
+                    }
                 }
                 "notifications/cancelled" => {
                     if let Some(call) = self.active.get_mut(&params["requestId"].to_string()) {
@@ -269,13 +346,19 @@ impl Session<'_> {
                     return;
                 };
                 self.initialized = true;
-                self.wants_roots = self.explicit_root.is_none() && params.pointer("/capabilities/roots").is_some_and(Value::is_object);
-                result(id, json!({
-                    "protocolVersion": if PROTOCOLS.contains(&version) { version } else { PROTOCOLS[0] },
-                    "capabilities":{"tools":{"listChanged":false}},
-                    "serverInfo":{"name":"symslice-engine", "version":BUILD_VERSION},
-                    "instructions":INSTRUCTIONS,
-                }))
+                self.wants_roots = self.explicit_root.is_none()
+                    && params
+                        .pointer("/capabilities/roots")
+                        .is_some_and(Value::is_object);
+                result(
+                    id,
+                    json!({
+                        "protocolVersion": if PROTOCOLS.contains(&version) { version } else { PROTOCOLS[0] },
+                        "capabilities":{"tools":{"listChanged":false}},
+                        "serverInfo":{"name":"symslice-engine", "version":BUILD_VERSION},
+                        "instructions":INSTRUCTIONS,
+                    }),
+                )
             }
             "initialize" => rpc_error(id, -32600, "Already initialized"),
             "ping" => result(id, json!({})),
@@ -283,7 +366,10 @@ impl Session<'_> {
                 let tools: Vec<Value> = tool_definitions().iter().map(|tool| json!({"name":tool["name"],"description":tool["description"],"inputSchema":tool["inputSchema"]})).collect();
                 result(id, json!({"tools":tools}))
             }
-            "tools/call" if self.initialized => { self.submit(at, id, params); return; }
+            "tools/call" if self.initialized => {
+                self.submit(at, id, params);
+                return;
+            }
             "tools/list" | "tools/call" => rpc_error(id, -32002, "Server not initialized"),
             _ => rpc_error(id, -32601, "Method not found"),
         };
@@ -293,7 +379,10 @@ impl Session<'_> {
     fn select_root(&mut self, client: Option<PathBuf>) {
         self.roots_by = None;
         // Clients often report the folder they started in; widen it to its git root.
-        let root = self.explicit_root.take().unwrap_or_else(|| nearest_workspace(client.as_deref().unwrap_or(&self.start)));
+        let root = self
+            .explicit_root
+            .take()
+            .unwrap_or_else(|| nearest_workspace(client.as_deref().unwrap_or(&self.start)));
         let cancel = Arc::new(Cancellation::new(None));
         let flag = cancel.clone();
         let svc = self.service.clone();
@@ -310,9 +399,17 @@ impl Session<'_> {
     }
 
     fn submit(&mut self, at: Instant, id: &Value, params: &Value) {
-        let args = if params["arguments"].is_null() { json!({}) } else { params["arguments"].clone() };
+        let args = if params["arguments"].is_null() {
+            json!({})
+        } else {
+            params["arguments"].clone()
+        };
         let Some(tool) = params["name"].as_str().filter(|_| args.is_object()) else {
-            self.send(rpc_error(id, -32602, "tools/call requires a name and object arguments"));
+            self.send(rpc_error(
+                id,
+                -32602,
+                "tools/call requires a name and object arguments",
+            ));
             return;
         };
         let key = id.to_string();
@@ -321,35 +418,76 @@ impl Session<'_> {
             return;
         }
         if self.active.len() >= MAX_CALLS {
-            self.send(tool_result(id, tool_error(tool, "BUSY", "tool queue is full; retry".into(), json!({}))));
+            self.send(tool_result(
+                id,
+                tool_error(tool, "BUSY", "tool queue is full; retry".into(), json!({})),
+            ));
             return;
         }
         let budget_ms = budget(tool, &args);
-        let cancel = Arc::new(Cancellation::new((budget_ms > 0).then(|| at + Duration::from_millis(budget_ms))));
-        self.active.insert(key, Active { id: id.clone(), tool: tool.into(), budget_ms, cancel: cancel.clone(), answered: false });
-        let job = Job { id: id.clone(), tool: tool.into(), args, cancel };
+        let cancel = Arc::new(Cancellation::new(
+            (budget_ms > 0).then(|| at + Duration::from_millis(budget_ms)),
+        ));
+        self.active.insert(
+            key,
+            Active {
+                id: id.clone(),
+                tool: tool.into(),
+                budget_ms,
+                cancel: cancel.clone(),
+                answered: false,
+            },
+        );
+        let job = Job {
+            id: id.clone(),
+            tool: tool.into(),
+            args,
+            cancel,
+        };
         if self.roots_by.is_some() {
             self.waiting.push(job);
         } else {
-            if self.warm.is_none() { self.select_root(None); }
+            if self.warm.is_none() {
+                self.select_root(None);
+            }
             let _ = self.jobs.try_send(job);
         }
     }
 
-    fn send(&self, value: Value) { let _ = self.output.send(value); }
+    fn send(&self, value: Value) {
+        let _ = self.output.send(value);
+    }
 }
 
 fn run_job(service: &CodeService, job: &Job) -> Option<Value> {
     let _scope = job.cancel.enter();
-    if job.cancel.stopped() { return None; }
-    let outcome = catch_unwind(AssertUnwindSafe(|| dispatch(service, &job.tool, job.args.clone())));
-    if job.cancel.stopped() { return None; }
+    if job.cancel.stopped() {
+        return None;
+    }
+    let outcome = catch_unwind(AssertUnwindSafe(|| {
+        dispatch(service, &job.tool, job.args.clone())
+    }));
+    if job.cancel.stopped() {
+        return None;
+    }
     Some(match outcome {
         Ok(Ok(payload)) => tool_result(&job.id, payload),
-        Ok(Err(err)) => rpc_error(&job.id, -32603, &format!("tool '{}' failed: {err:#}", job.tool)),
+        Ok(Err(err)) => rpc_error(
+            &job.id,
+            -32603,
+            &format!("tool '{}' failed: {err:#}", job.tool),
+        ),
         Err(_) => {
             tracing::error!(tool = %job.tool, "dispatch worker panicked");
-            tool_result(&job.id, tool_error(&job.tool, "HANDLER_PANIC", "dispatch worker panicked".into(), json!({})))
+            tool_result(
+                &job.id,
+                tool_error(
+                    &job.tool,
+                    "HANDLER_PANIC",
+                    "dispatch worker panicked".into(),
+                    json!({}),
+                ),
+            )
         }
     })
 }
@@ -379,7 +517,10 @@ fn rpc_error(id: &Value, code: i32, message: &str) -> Value {
 }
 
 fn tool_result(id: &Value, payload: Value) -> Value {
-    result(id, json!({"content":[{"type":"text","text":payload.to_string()}],"isError":payload.get("error").is_some()}))
+    result(
+        id,
+        json!({"content":[{"type":"text","text":payload.to_string()}],"isError":payload.get("error").is_some()}),
+    )
 }
 
 fn tool_error(tool: &str, code: &str, message: String, mut detail: Value) -> Value {
@@ -388,22 +529,44 @@ fn tool_error(tool: &str, code: &str, message: String, mut detail: Value) -> Val
 }
 
 pub(crate) fn nearest_workspace(start: &Path) -> PathBuf {
-    start.ancestors().find(|dir| dir.join(".git").exists()).unwrap_or(start).to_path_buf()
+    start
+        .ancestors()
+        .find(|dir| dir.join(".git").exists())
+        .unwrap_or(start)
+        .to_path_buf()
 }
 
 fn pick_root(roots: &[Value], start: &Path) -> Option<PathBuf> {
-    let roots: Vec<PathBuf> = roots.iter().filter_map(|r| file_uri(r["uri"].as_str()?)).collect();
-    roots.iter().filter(|r| start.starts_with(r)).max_by_key(|r| r.components().count()).or_else(|| roots.first()).cloned()
+    let roots: Vec<PathBuf> = roots
+        .iter()
+        .filter_map(|r| file_uri(r["uri"].as_str()?))
+        .collect();
+    roots
+        .iter()
+        .filter(|r| start.starts_with(r))
+        .max_by_key(|r| r.components().count())
+        .or_else(|| roots.first())
+        .cloned()
 }
 
 fn file_uri(uri: &str) -> Option<PathBuf> {
     let path = uri.strip_prefix("file://")?;
-    let path = path.strip_prefix("localhost/").map(|_| &path[9..]).unwrap_or(path);
-    if !path.starts_with('/') || path.contains(['?', '#']) { return None; }
+    let path = path
+        .strip_prefix("localhost/")
+        .map(|_| &path[9..])
+        .unwrap_or(path);
+    if !path.starts_with('/') || path.contains(['?', '#']) {
+        return None;
+    }
     let mut decoded = Vec::with_capacity(path.len());
     let mut bytes = path.bytes();
     while let Some(b) = bytes.next() {
-        decoded.push(if b == b'%' { (bytes.next()? as char).to_digit(16)? as u8 * 16 + (bytes.next()? as char).to_digit(16)? as u8 } else { b });
+        decoded.push(if b == b'%' {
+            (bytes.next()? as char).to_digit(16)? as u8 * 16
+                + (bytes.next()? as char).to_digit(16)? as u8
+        } else {
+            b
+        });
     }
     let decoded = String::from_utf8(decoded).ok()?;
     #[cfg(windows)]

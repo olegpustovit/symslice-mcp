@@ -60,7 +60,10 @@ static TOOLS: LazyLock<Result<Vec<Value>, serde_json::Error>> =
     LazyLock::new(|| serde_json::from_str(include_str!("../../tools.json")));
 
 pub fn init_schemas() -> anyhow::Result<()> {
-    TOOLS.as_ref().map(|_| ()).map_err(|e| anyhow::anyhow!("{e}"))
+    TOOLS
+        .as_ref()
+        .map(|_| ())
+        .map_err(|e| anyhow::anyhow!("{e}"))
 }
 
 /// The published tool definitions, parsed once at startup.
@@ -86,7 +89,9 @@ pub fn coerce_and_validate(tool: &str, mut arguments: Value) -> Result<Value, To
 }
 
 fn check_value(value: &mut Value, schema: &Value, pointer: &str) -> Result<(), (String, String)> {
-    let Some(kind) = schema["type"].as_str() else { return Ok(()) };
+    let Some(kind) = schema["type"].as_str() else {
+        return Ok(());
+    };
     if let Some(raw) = value.as_str() {
         let promoted = match kind {
             "boolean" => raw.parse::<bool>().ok().map(Value::from),
@@ -143,10 +148,26 @@ mod tests {
     #[test]
     fn checks_and_coerces_published_shapes() {
         for (tool, args, expected) in [
-            ("search", json!({"query":"foo", "limit":"42", "fuzzy":"true"}), json!({"query":"foo", "limit":42, "fuzzy":true})),
-            ("outline", json!({"view":"file", "paths":"[\"x.rs\"]"}), json!({"view":"file", "paths":["x.rs"]})),
-            ("health", json!({"analysis":"hotspots", "min_confidence":"0.5"}), json!({"analysis":"hotspots", "min_confidence":0.5})),
-            ("read", json!({"refs":["src/foo.rs:40-120", "src/bar.rs::X#function"]}), json!({"refs":["src/foo.rs:40-120", "src/bar.rs::X#function"]})),
+            (
+                "search",
+                json!({"query":"foo", "limit":"42", "fuzzy":"true"}),
+                json!({"query":"foo", "limit":42, "fuzzy":true}),
+            ),
+            (
+                "outline",
+                json!({"view":"file", "paths":"[\"x.rs\"]"}),
+                json!({"view":"file", "paths":["x.rs"]}),
+            ),
+            (
+                "health",
+                json!({"analysis":"hotspots", "min_confidence":"0.5"}),
+                json!({"analysis":"hotspots", "min_confidence":0.5}),
+            ),
+            (
+                "read",
+                json!({"refs":["src/foo.rs:40-120", "src/bar.rs::X#function"]}),
+                json!({"refs":["src/foo.rs:40-120", "src/bar.rs::X#function"]}),
+            ),
         ] {
             assert_eq!(coerce_and_validate(tool, args).unwrap(), expected);
         }
@@ -158,12 +179,19 @@ mod tests {
             ("outline", json!({"path":"x.rs"}), ""),
             ("read", json!({"refs":[{}]}), "/refs/0"),
             ("references", json!({"kind":"unknown"}), "/kind"),
-            ("impact", json!({"analysis":"rename_safety","ref":9}), "/ref"),
+            (
+                "impact",
+                json!({"analysis":"rename_safety","ref":9}),
+                "/ref",
+            ),
         ] {
             let err = coerce_and_validate(tool, args).unwrap_err();
             assert_eq!(err.category, ToolErrorCategory::InvalidArgument);
             assert_eq!(err.detail["pointer"], pointer);
         }
-        assert_eq!(coerce_and_validate("internal", json!({"x":1})).unwrap(), json!({"x":1}));
+        assert_eq!(
+            coerce_and_validate("internal", json!({"x":1})).unwrap(),
+            json!({"x":1})
+        );
     }
 }
