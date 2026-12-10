@@ -570,7 +570,7 @@ fn walk_candidates(
             .file_name()
             .and_then(|name| name.to_str())
             .unwrap_or_default();
-        if skip_source(path, name, size) {
+        if skip_source(root, &relative, path, name, size) {
             skipped.insert(relative);
         } else {
             files.push(Candidate { relative, size });
@@ -595,7 +595,8 @@ fn walk_candidates(
     Ok(Inventory { files, warnings })
 }
 
-fn skip_source(path: &Path, name: &str, size: u64) -> bool {
+fn skip_source(root: &Path, relative: &str, path: &Path, name: &str, size: u64) -> bool {
+    let extension = path.extension().and_then(|ext| ext.to_str());
     size > MAX_SOURCE_BYTES
         || name.contains(".min.")
         || matches!(
@@ -609,16 +610,21 @@ fn skip_source(path: &Path, name: &str, size: u64) -> bool {
                 | "uv.lock"
                 | "Pipfile.lock"
         )
+        || size > 128 * 1024 && matches!(extension, Some("json" | "yaml" | "yml"))
         || size > 256 * 1024
-            && (matches!(
-                path.extension().and_then(|ext| ext.to_str()),
-                Some("json" | "yaml" | "yml")
-            ) || path.components().any(|component| {
+            && path.components().any(|component| {
                 matches!(
                     component.as_os_str().to_str(),
                     Some("fixtures" | "testdata")
                 )
-            }))
+            })
+        || size > 512 * 1024
+            && extension == Some("go")
+            && read_source(root, relative).is_ok_and(|(source, _)| {
+                source.lines().take(6).any(|line| {
+                    line.starts_with("// Code generated ") && line.ends_with(" DO NOT EDIT.")
+                })
+            })
 }
 
 struct ImportContext {
