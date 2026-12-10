@@ -40,10 +40,10 @@ def git(repo, *args):
     return subprocess.check_output(["git", "-C", repo, *args], text=True).strip()
 
 
-def ingest(command, repo, env, timing_file):
+def ingest(command, repo, env, timing_file, cold_timeout=180):
     start = perf_counter()
     result = subprocess.run(
-        ["/usr/bin/time", "-f", "%M", "-o", timing_file, "timeout", "--kill-after=5s", "180s",
+        ["/usr/bin/time", "-f", "%M", "-o", timing_file, "timeout", "--kill-after=5s", f"{cold_timeout}s",
          *command, "ingest", repo, "--domains", "code"], env=env,
         capture_output=True, text=True,
     )
@@ -51,7 +51,7 @@ def ingest(command, repo, env, timing_file):
     peak = int(timing_file.read_text().splitlines()[-1]) * 1024
     if result.returncode == 124:
         return {"status": "killed", "cold_seconds": elapsed, "peak_rss_bytes": peak,
-                "reason": "180 s timeout"}
+                "reason": f"{cold_timeout} s timeout"}
     if result.returncode:
         if command[0] == "prlimit" and (
             result.returncode in (134, 137) or
@@ -114,7 +114,7 @@ def index_components(database):
     return groups
 
 
-def measure(binary, source, name):
+def measure(binary, source, name, cold_timeout):
     path, symbol, kind, query = CASES[name]
     sha = git(source, "rev-parse", "HEAD")
     command = [str(binary)]
@@ -129,7 +129,7 @@ def measure(binary, source, name):
         env = {key: value for key, value in os.environ.items() if not key.startswith("SYMSLICE_")}
         env.update(SYMSLICE_INDEX_DIR=str(index), SYMSLICE_SESSION_MEMORY="off", RUST_LOG="warn")
         row = {"fixture_sha": sha, "tracked_files": git(repo, "ls-files", "-z").count("\0")}
-        row.update(ingest(command, repo, env, scratch / "time.txt"))
+        row.update(ingest(command, repo, env, scratch / "time.txt", cold_timeout))
         if row["status"] == "killed":
             return row
         row["index_bytes"] = sum(file.stat().st_size for file in index.rglob("*") if file.is_file())
@@ -215,9 +215,13 @@ def main():
     parser.add_argument("--repos", type=Path, default=REPOS)
     parser.add_argument("--binary", type=Path, help="reuse an existing release binary")
     parser.add_argument("--commit", help="Git revision of an existing release binary")
+    parser.add_argument("--cold-timeout", type=int, default=180, metavar="SECONDS",
+                        help="wall-time budget per cold ingest (default 180)")
     args = parser.parse_args()
     if args.commit and not args.binary:
         parser.error("--commit requires --binary")
+    if args.cold_timeout <= 0:
+        parser.error("--cold-timeout must be positive")
     sha = git(ROOT, "rev-parse", args.commit or "HEAD")
     if args.binary:
         binary = args.binary.resolve()
@@ -235,10 +239,11 @@ def main():
         parser.error("release binary does not report the requested build stamp")
     result = {"commit": sha, "binary_sha256": hashlib.sha256(binary_bytes).hexdigest(),
               "recorded_at_utc": datetime.now(timezone.utc).isoformat(),
-              "machine": platform.platform(), "tool_samples": SAMPLES, "repos": {}}
+              "machine": platform.platform(), "tool_samples": SAMPLES,
+              "cold_timeout_seconds": args.cold_timeout, "repos": {}}
     base = json.loads(args.compare.read_text()) if args.compare else None
     for name in CASES:
-        row = measure(binary, args.repos.resolve() / name, name)
+        row = measure(binary, args.repos.resolve() / name, name, args.cold_timeout)
         result["repos"][name] = row
         print(name, row, flush=True)
     output = BENCH / "results" / f"{sha}.json"

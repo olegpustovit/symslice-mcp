@@ -7,6 +7,8 @@ regressions, add `--compare bench/results/42eb40cf756961cea51930839a762c3f6f0ac5
 
 Cold timings cover a separate CLI code ingest with an empty index. Peak RSS
 comes from GNU time. The Kubernetes process has a 4 GiB address-space cap.
+Each cold ingest has a 180-second timeout. Set `--cold-timeout` to collect a
+measurement beyond that budget. The JSON records the chosen timeout.
 The one-file timing runs from writing an edit until its fingerprint appears in
 SQLite, including the watcher debounce and up to 10 ms of observation lag.
 Tool timing covers 20 sequential stdio MCP round trips after index publication
