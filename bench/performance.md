@@ -8,8 +8,13 @@ B-tree equality for names and qualified names cut that to 0.062 ms in a
 2.655 ms handler. Median per-request SQL share fell from 95.3% to 2.7%.
 Measured SQL shares for outline and read were 8.8% and 0.7%. Median stdio
 round trips were 5.46, 2.38 and 1.75 ms, respectively. These profiles predate
-the typed-reference integration. SQLite remains the largest measured cold
-indexing cost. It has little impact on these three warm paths.
+the typed-reference integration.
+
+A separate profile of the release ladder build, with 667,660 Kubernetes
+symbols, measured named SQL spans at 12.2% of keyword handler time, 16.2% of
+outline and 21.2% of read. The respective profiled warm stdio medians were
+4.04, 3.18 and 2.32 ms. SQLite accounts for a minority of these warm handlers
+and a majority of measured cold indexing time.
 
 On the Django stage baseline, connection opening was 24.3% of keyword search,
 37.6% of outline and 35.3% of read. The respective SQL shares were 27.8%,
@@ -30,6 +35,12 @@ inside the parse span. Under the same cap, an intermediate build before typed
 references took 167.0 s in the handler, with 91.9 s in the two write stages,
 9.7 s in embedding and 11.1 s in dispatch refresh. The shared machine's load
 varied between samples.
+
+The instrumented release ladder build took 152.0 s inside the handler under
+the same cap, with 40.8 s of symbol and reference writes and 54.5 s of vector
+writes. Those stages accounted for 62.7% of handler time together. Embedding
+took 6.9 s, dispatch refresh 7.6 s and walking 0.25 s. It used 276.9 MiB peak
+RSS and committed 27,276 files and 667,660 symbols.
 
 ## Django storage
 
