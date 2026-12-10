@@ -30,5 +30,9 @@
   name: (type_identifier) @name)) @definition.type
 
 ; ── Constants ─────────────────────────────────────────────
-(const_declaration (const_spec
-  name: (identifier) @name)) @definition.constant
+; Each spec in a group owns its span. Preserve the const keyword for a single declaration.
+(const_declaration "(" (const_spec
+  name: (identifier) @name) @definition.constant)
+
+(const_declaration . (const_spec
+  name: (identifier) @name) .) @definition.constant

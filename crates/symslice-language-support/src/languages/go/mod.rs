@@ -381,3 +381,30 @@ fn file_has_go_method_receiver(source: &str, method: &str) -> bool {
         .lines()
         .any(|line| line.contains(pat.as_str()) || line.contains(pat_star.as_str()))
 }
+
+#[cfg(test)]
+mod grouped_constant_tests {
+    use super::*;
+
+    #[test]
+    fn grouped_constants_each_own_their_name_and_span() {
+        let source = "package example\nconst (\n FIRST = 1\n SECOND = 2\n)\nconst SINGLE = 3\n";
+        let symbols = Go.extract_symbols("values.go", source).unwrap();
+        let first = symbols
+            .iter()
+            .find(|symbol| symbol.name == "FIRST")
+            .unwrap();
+        let second = symbols
+            .iter()
+            .find(|symbol| symbol.name == "SECOND")
+            .unwrap();
+        let single = symbols
+            .iter()
+            .find(|symbol| symbol.name == "SINGLE")
+            .unwrap();
+        assert_eq!(first.source_text, "FIRST = 1");
+        assert_eq!(second.qualified_name, "SECOND");
+        assert_eq!(second.source_text, "SECOND = 2");
+        assert_eq!(single.source_text, "const SINGLE = 3");
+    }
+}

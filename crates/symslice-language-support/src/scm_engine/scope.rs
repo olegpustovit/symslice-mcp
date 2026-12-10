@@ -110,9 +110,8 @@ pub(super) fn infer_scopes_and_finalize_symbols(
             .map(clean_docstring)
             .filter(|doc| !doc.is_empty())
             .unwrap_or_else(|| raw.def_signature.clone());
-        let source_hash = blake3::hash(raw.def_source_text.as_bytes())
-            .to_hex()
-            .to_string();
+        let source_text = source.get(raw.def_start..raw.def_end).unwrap_or_default();
+        let source_hash = blake3::hash(source_text.as_bytes()).to_hex().to_string();
 
         symbols.push(StoredSymbol {
             id: format!("{}::{}#{}", file_path, qualified_name, raw.kind.as_str()),
@@ -129,7 +128,7 @@ pub(super) fn infer_scopes_and_finalize_symbols(
             start_byte: raw.def_start,
             end_byte: raw.def_end,
             source_hash,
-            source_text: raw.def_source_text.clone(),
+            source_text: source_text.to_owned(),
             file_size_bytes: source.len() as u64,
         });
     }

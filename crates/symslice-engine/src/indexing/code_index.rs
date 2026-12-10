@@ -57,6 +57,7 @@ pub struct CodeIndexOutcome {
 // There is one queued batch, one batch being written and one being parsed.
 // Each file may contribute at most 4 MiB each of symbol and graph data.
 const BATCH_FILES: usize = 8;
+const BATCH_SOURCE_BYTES: u64 = 2 * MAX_SOURCE_BYTES;
 const MAX_INDEX_PAYLOAD: usize = 4 * 1024 * 1024;
 
 pub fn index_workspace(
@@ -312,7 +313,20 @@ fn reconcile_with(
             let worker = std::thread::Builder::new()
                 .name("symslice-extract".into())
                 .spawn_scoped(scope, || {
-                    for batch in candidates.chunks(BATCH_FILES) {
+                    let mut remaining = candidates.as_slice();
+                    while !remaining.is_empty() {
+                        let mut bytes: u64 = 0;
+                        let count = remaining
+                            .iter()
+                            .take(BATCH_FILES)
+                            .take_while(|file| {
+                                bytes = bytes.saturating_add(file.size);
+                                bytes <= BATCH_SOURCE_BYTES
+                            })
+                            .count()
+                            .max(1);
+                        let (batch, rest) = remaining.split_at(count);
+                        remaining = rest;
                         let parsed: Vec<_> = batch
                             .par_iter()
                             .map(|file| {

@@ -21,7 +21,6 @@ pub(super) struct OwnedCapture {
     pub(super) def_start_row: usize,
     pub(super) def_end_row: usize,
     pub(super) def_signature: String,
-    pub(super) def_source_text: String,
     pub(super) doc: Option<String>,
     pub(super) scope_label: Option<String>,
     pub(super) qualified_name_override: Option<String>,
@@ -72,6 +71,7 @@ pub(super) fn collect_raw_captures(
     // QueryMatches is a StreamingIterator — text predicates (#match?, #eq?) are
     // checked automatically. We extract owned data from each match before advancing.
     let mut raws = Vec::new();
+    let mut capture_bytes = 0usize;
     let mut standalone_docs = Vec::new();
     let mut matches = cursor.matches(&compiled.tags_query, tree.root_node(), source.as_bytes());
     while let Some(m) = matches.next() {
@@ -178,16 +178,19 @@ pub(super) fn collect_raw_captures(
         }
         props.scope_only |= capture_props.scope_only;
 
-        let def_source_text = source
-            .get(def_start..def_end)
-            .unwrap_or_default()
-            .to_string();
-        let def_signature = def_source_text
-            .lines()
-            .next()
-            .unwrap_or_default()
-            .trim()
-            .to_string();
+        let body = source.get(def_start..def_end).unwrap_or_default();
+        let signature = body.lines().next().unwrap_or_default().trim();
+        capture_bytes = capture_bytes.saturating_add(
+            std::mem::size_of::<OwnedCapture>()
+                + body.len()
+                + 2 * signature.len()
+                + name.capacity()
+                + doc_text.as_ref().map_or(0, String::capacity),
+        );
+        anyhow::ensure!(
+            capture_bytes <= 4 * 1024 * 1024,
+            "SCM capture payload exceeds 4 MiB"
+        );
         raws.push(OwnedCapture {
             kind,
             kind_str,
@@ -197,8 +200,7 @@ pub(super) fn collect_raw_captures(
             def_end,
             def_start_row,
             def_end_row,
-            def_signature,
-            def_source_text,
+            def_signature: signature.to_owned(),
             doc: doc_text,
             scope_label: scope_text,
             qualified_name_override: qname_text,
@@ -211,4 +213,34 @@ pub(super) fn collect_raw_captures(
         raws,
         standalone_docs,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn overlapping_query_spans_hit_the_budget_before_copying_bodies() {
+        let extractor = ScmExtractor::new(
+            &super::super::ScmMetadata {
+                name: "go".into(),
+                extensions: vec!["go".into()],
+                grammar: "go".into(),
+                override_extractor: None,
+            },
+            "(const_declaration (const_spec name: (identifier) @name)) @definition.constant",
+        )
+        .unwrap();
+        let mut source = "package example\nconst (\n".to_owned();
+        let value = "x".repeat(500);
+        for index in 0..110 {
+            source.push_str(&format!("C{index} = \"{value}\"\n"));
+        }
+        source.push_str(")\n");
+        let tree = parse_host_tree(&extractor, &source).unwrap();
+        let failure = collect_raw_captures(&extractor, &source, &tree)
+            .err()
+            .unwrap();
+        assert!(failure.to_string().contains("payload exceeds"), "{failure}");
+    }
 }
