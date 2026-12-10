@@ -19,13 +19,21 @@ fn enforce_parity() -> bool {
     std::env::var("SYMSLICE_PARITY").is_ok_and(|value| value == "1")
 }
 
-fn check(route: Route, operations: &[Mutation], strict: bool) -> Result<(), (usize, String)> {
+type CleanSnapshots = [Option<[Vec<String>; 6]>];
+
+fn check(
+    route: Route,
+    operations: &[Mutation],
+    strict: bool,
+    mut clean: Option<&mut CleanSnapshots>,
+) -> Result<(), (usize, String)> {
     let tree = Tree::new();
     let actual = Index::new(&tree.root);
     let store = IndexStore::open(actual.db.clone()).unwrap();
     let indexer = Arc::new(Indexer::new());
     let _watcher = matches!(route, Route::Watcher).then(|| actual.start_watcher(&tree));
     let ingest_service = matches!(route, Route::Ingest).then(|| actual.service());
+    let mut state = 0;
     for (step, &operation) in operations.iter().enumerate() {
         let changed = tree.apply(operation);
         let updated = match route {
@@ -43,7 +51,16 @@ fn check(route: Route, operations: &[Mutation], strict: bool) -> Result<(), (usi
             Route::Watcher => actual.barrier(&tree, step + 1, false),
         };
         updated.map_err(|error| (step, error))?;
-        let expected = fresh_snapshot(&tree.root, &indexer);
+        // These fixture mutations touch disjoint paths. The index snapshot
+        // excludes Git metadata and mtimes, so a subset has one clean result.
+        state |= 1 << operation as usize;
+        let fresh;
+        let expected = if let Some(clean) = clean.as_deref_mut() {
+            &*clean[state].get_or_insert_with(|| fresh_snapshot(&tree.root, &indexer))
+        } else {
+            fresh = fresh_snapshot(&tree.root, &indexer);
+            &fresh
+        };
         let observed = snapshot(&actual.db);
         assert!(!expected[2].is_empty(), "oracle has no symbols");
         assert!(
@@ -71,7 +88,7 @@ fn check(route: Route, operations: &[Mutation], strict: bool) -> Result<(), (usi
                 ),
             ));
         }
-        if strict && observed != expected {
+        if strict && &observed != expected {
             let differences = [
                 "files",
                 "symbols",
@@ -81,7 +98,7 @@ fn check(route: Route, operations: &[Mutation], strict: bool) -> Result<(), (usi
                 "import targets",
             ]
             .into_iter()
-            .zip(observed.iter().zip(&expected))
+            .zip(observed.iter().zip(expected))
             .filter(|(_, (left, right))| left != right)
             .map(|(name, (left, right))| {
                 format!(
@@ -104,14 +121,31 @@ fn check(route: Route, operations: &[Mutation], strict: bool) -> Result<(), (usi
 }
 
 fn run(route: Route, seed: u64, operations: &[Mutation], strict: bool) {
-    if let Err((step, mut why)) = check(route, operations, strict) {
+    run_with_clean_snapshots(route, seed, operations, strict, None);
+}
+
+fn run_with_clean_snapshots(
+    route: Route,
+    seed: u64,
+    operations: &[Mutation],
+    strict: bool,
+    clean: Option<&mut CleanSnapshots>,
+) {
+    let cached = clean.is_some();
+    if let Err((step, mut why)) = check(route, operations, strict, clean) {
         let mut shortest = operations[..=step].to_vec();
+        if cached {
+            assert!(
+                check(route, &shortest, strict, None).is_err(),
+                "{route:?}, seed {seed}: clean snapshot varied with mutation order ({why})"
+            );
+        }
         // Every operation has distinct fixture paths. Replay deletions to minimize the prefix.
         let mut index = 0;
         while shortest.len() > 1 && index < shortest.len() {
             let mut candidate = shortest.clone();
             candidate.remove(index);
-            if let Err((step, reason)) = check(route, &candidate, strict) {
+            if let Err((step, reason)) = check(route, &candidate, strict, None) {
                 shortest = candidate[..=step].to_vec();
                 why = reason;
                 index = 0;
@@ -143,10 +177,11 @@ fn seeded_cases(route: Route) {
             .expect("SYMSLICE_PARITY_CASES must be a positive integer")
     });
     assert!(cases > 0);
+    let mut clean = (cases > 1).then(|| vec![None; 1 << MUTATIONS.len()]);
     for seed in 1..=cases {
         let order = seeded_mutations(seed);
         if strict {
-            run(route, seed, &order, strict);
+            run_with_clean_snapshots(route, seed, &order, strict, clean.as_deref_mut());
             if seed % 1000 == 0 {
                 eprintln!("{route:?}: finished {seed}/{cases} parity seeds");
             }

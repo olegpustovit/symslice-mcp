@@ -46,9 +46,11 @@ ranges, and dependency edges. The live path uses a watcher commit barrier
 observable in the database.
 
 The extended seeded delta/ingest campaign uses Cargo directly so it can exceed
-the wrapper’s per-case deadline. The extended mode also runs one complete
-seeded watcher sequence. The short strict run covers a two-step sequence and
-all mutations individually.
+the wrapper’s per-case deadline. Each route compares every step with a clean
+rebuild. The seeded mutations touch disjoint paths, so the extended mode
+reuses the clean rebuild for repeated fixture states. It also runs one
+complete seeded watcher sequence. The short strict run covers a two-step
+sequence and all mutations individually.
 
 ```sh
 scripts/parity-long
