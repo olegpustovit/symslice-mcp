@@ -176,7 +176,7 @@ from the index, so a Rust enum is `#type` (for example
 |---|---|---|---|
 | `search` | `query` | `mode` = `keyword` (default) \| `regex` \| `nl`; `scope` (glob); `limit` (25); `per_file_limit` (regex); `max_tokens`; `fuzzy` | Ranked symbols, doc sections, or text hits |
 | `outline` | — (`view` = `file` \| `repo`, inferred from `path`) | `path` or `paths[]` (file view); `max_tokens` (repo view); `fresh` | Symbol list for a file, or a workspace summary (entrypoints, languages, modules by centrality) |
-| `read` | `refs[]` | `context_lines` (0); `max_tokens`; `with_neighbors`; `fresh` | Content for `path:N-M`, `path:N`, `path::Name#kind`, `id:<stable_id>`, `section:path::heading` |
+| `read` | `refs[]` | `context_lines` (0); `max_tokens`; `with_neighbors`; `fresh` | Content for `path:N-M`, `path:N`, `path::Name#kind`, `path::Name` (kind optional; overloads resolve to the implementation), `id:<stable_id>`, `section:path::heading` |
 | `references` | `ref` or `path` (`kind` = `symbol` (default with `ref`) \| `imports` \| `importers`) | `ref` (symbol); `path` (imports/importers); `limit` (50); `scope`; `include_weak` | Reference sites with enclosing symbol, or import edges for a file |
 | `impact` | `ref` (`analysis` = `blast_radius` (default) \| `rename_safety`) | `new_name` (rename); `limit` (50) | Files that use a symbol; rename coverage and name collisions |
 | `health` | `analysis` = `quality_signal` \| `hotspots` \| `dead_code` \| `repo_health` \| `test_gaps` | `scope`; `top_n`; `min_confidence`; `include_tests`; `max_tokens` | Agent-readiness dimensions, churn × complexity hotspots, dead-code and heuristic test-gap candidates |
