@@ -22,6 +22,11 @@ pub(in crate::service) fn dispatch_live(
     args: Value,
 ) -> anyhow::Result<Option<Value>> {
     let args = coerce_and_validate(tool, args)?;
+    if tool == "health" && args["analysis"] == "repo_health" {
+        let mut response = svc.repo_health_pending(&crate::repo_id::normalize_repo_id(root))?;
+        response["index"] = json!("building");
+        return Ok(Some(response));
+    }
     if tool == "search" {
         let search_args: SearchArgs = serde_json::from_value(args.clone())?;
         let data = search(svc, root, &search_args)?;
@@ -239,6 +244,12 @@ mod tests {
         std::fs::write(dir.path().join("secret.rs"), "x").unwrap();
         let svc = CodeService::new(AppConfig::new(dir.path().join("index"))).unwrap();
         svc.set_workspace(root);
+
+        let health = svc
+            .dispatch("health", json!({"analysis":"repo_health"}))
+            .unwrap();
+        assert_eq!(health["index"], "building");
+        assert_eq!(health["data"]["status"], "computing");
 
         let found = svc
             .dispatch("search", json!({"query": "needle_live", "compact": false}))

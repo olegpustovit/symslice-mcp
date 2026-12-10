@@ -1,13 +1,13 @@
-//! One compact vector scan per published code generation. Original vectors
-//! remain in SQLite and supply the final distances and stable IDs.
+//! One compact vector scan per published code generation. Large queries
+//! rank quantized vectors in memory and read only the winning symbol IDs.
 
 use std::cmp::Ordering;
 use std::collections::BinaryHeap;
 use std::sync::{Arc, Mutex, OnceLock};
 
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension};
 
-use super::{EMBEDDING_DIM, IndexStore, vector_index};
+use super::{EMBEDDING_DIM, IndexStore};
 use crate::db;
 
 // Keep the exact sqlite-vec lane on small indexes. Bound resident memory on
@@ -95,15 +95,16 @@ impl IndexStore {
             None => return Ok(None),
         };
         let query_array = <&[f32; EMBEDDING_DIM]>::try_from(query)?;
+        let q = Quantized::new(0, query_array);
         let candidates =
-            tracing::debug_span!("query_dense_scan").in_scope(|| matrix.candidates(query_array, k));
+            tracing::debug_span!("query_dense_scan").in_scope(|| matrix.candidates(&q, k));
         let conn = self.open_read_only()?;
         let snapshot = conn.unchecked_transaction()?;
         if generation(&snapshot)? != matrix.generation {
             return Ok(None);
         }
-        tracing::debug_span!("query_dense_refine")
-            .in_scope(|| refine(&snapshot, query, k, candidates))
+        tracing::debug_span!("query_dense_ids")
+            .in_scope(|| matching_ids(&snapshot, q.norm_sq, candidates))
             .map(Some)
     }
 }
@@ -169,14 +170,19 @@ impl Matrix {
                 ids.len() == validity.len() * 64 && vectors.len() == ids.len() * EMBEDDING_DIM / 2,
                 "sqlite-vec chunk does not match the embedding dimension"
             );
-            for (i, vector) in vectors.chunks_exact(EMBEDDING_DIM * 4).enumerate() {
+            for (i, vector) in vectors
+                .as_chunks::<{ EMBEDDING_DIM * 4 }>()
+                .0
+                .iter()
+                .enumerate()
+            {
                 if validity[i / 8] & (1 << (i % 8)) == 0 {
                     continue;
                 }
                 let id = i64::from_le_bytes(ids[i * 8..i * 8 + 8].try_into().unwrap());
                 let mut decoded = [0.0; EMBEDDING_DIM];
-                for (value, bytes) in decoded.iter_mut().zip(vector.chunks_exact(4)) {
-                    *value = f32::from_le_bytes(bytes.try_into().unwrap());
+                for (value, bytes) in decoded.iter_mut().zip(vector.as_chunks::<4>().0) {
+                    *value = f32::from_le_bytes(*bytes);
                 }
                 rows.push(Quantized::new(id, &decoded));
             }
@@ -188,9 +194,11 @@ impl Matrix {
         Ok(Self { generation, rows })
     }
 
-    fn candidates(&self, vector: &[f32; EMBEDDING_DIM], k: usize) -> BinaryHeap<Candidate> {
-        let q = Quantized::new(0, vector);
-        let retain = k.saturating_mul(8).max(64).min(self.rows.len());
+    fn candidates(&self, q: &Quantized, k: usize) -> BinaryHeap<Candidate> {
+        let retain = k.min(self.rows.len());
+        if retain == 0 {
+            return BinaryHeap::new();
+        }
         let mut nearest = BinaryHeap::with_capacity(retain);
         let dot = dot_product();
         for row in &self.rows {
@@ -213,34 +221,23 @@ impl Matrix {
     }
 }
 
-fn refine(
+fn matching_ids(
     conn: &Connection,
-    query: &[f32],
-    k: usize,
+    query_norm_sq: f32,
     candidates: BinaryHeap<Candidate>,
 ) -> anyhow::Result<Hits> {
-    let blob = vector_index::vec_blob(query)?;
-    let mut statement = conn.prepare_cached(
-        "SELECT s.id, vec_distance_l2(v.embedding, ?1) FROM vec_symbol_embeddings v
-         JOIN symbols s ON s.row_id = v.symbol_rowid WHERE v.symbol_rowid = ?2",
-    )?;
+    let mut statement = conn.prepare_cached("SELECT id FROM symbols WHERE row_id=?1")?;
     let mut results = Vec::with_capacity(candidates.len());
-    for candidate in candidates {
-        if let Some((id, distance)) = statement
-            .query_row(params![blob, candidate.id], |row| {
-                Ok((row.get::<_, String>(0)?, row.get::<_, f64>(1)?))
-            })
+    for candidate in candidates.into_sorted_vec() {
+        if let Some(id) = statement
+            .query_row([candidate.id], |row| row.get(0))
             .optional()?
         {
-            results.push((candidate.id, id, distance));
+            let distance = (candidate.distance + query_norm_sq).max(0.0).sqrt();
+            results.push((id, f64::from(distance)));
         }
     }
-    results.sort_unstable_by(|a, b| a.2.total_cmp(&b.2).then_with(|| a.0.cmp(&b.0)));
-    results.truncate(k);
-    Ok(results
-        .into_iter()
-        .map(|(_, id, distance)| (id, distance))
-        .collect())
+    Ok(results)
 }
 
 #[derive(Clone, Copy)]
@@ -308,6 +305,8 @@ unsafe fn dot_avx2(a: &[i8; EMBEDDING_DIM], b: &[i8; EMBEDDING_DIM]) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::storage::vector_index;
+    use rusqlite::params;
 
     #[test]
     fn accelerated_dot_agrees_with_scalar_for_signed_extremes() {
@@ -317,7 +316,7 @@ mod tests {
     }
 
     #[test]
-    fn loaded_chunks_skip_deleted_rows_and_refine_original_distances() -> anyhow::Result<()> {
+    fn loaded_chunks_skip_deleted_rows_and_rank_close_vectors() -> anyhow::Result<()> {
         let dir = tempfile::tempdir()?;
         let db_path = dir.path().join("index.sqlite3");
         let conn = db::open_rw(&db_path)?;
@@ -335,11 +334,14 @@ mod tests {
         conn.execute("DELETE FROM vec_symbol_embeddings WHERE symbol_rowid=3", [])?;
         let matrix = Matrix::load(&conn)?;
         assert_eq!(matrix.rows.len(), 2);
-        let results = refine(&conn, &query, 2, matrix.candidates(&query, 2))?;
-        assert_eq!(
-            results,
-            vector_index::query_knn(&conn, vector_index::Domain::Symbol, &query, 2)?
-        );
+        let quantized = Quantized::new(0, &query);
+        let results = matching_ids(&conn, quantized.norm_sq, matrix.candidates(&quantized, 2))?;
+        let exact = vector_index::query_knn(&conn, vector_index::Domain::Symbol, &query, 2)?;
+        assert_eq!(results.len(), exact.len());
+        for (estimate, original) in results.iter().zip(&exact) {
+            assert_eq!(estimate.0, original.0);
+            assert!((estimate.1 - original.1).abs() < 0.001);
+        }
         Ok(())
     }
 }

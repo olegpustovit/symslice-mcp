@@ -145,10 +145,10 @@ fn run_watcher(
                 return;
             }
         }
-        callback_revision.fetch_add(1, Ordering::Release);
         if send.try_send(event).is_err() {
             callback_overflow.store(true, Ordering::Release);
         }
+        callback_revision.fetch_add(1, Ordering::Release);
     })?;
     if stop.load(Ordering::Acquire) {
         return Ok(());
@@ -160,6 +160,7 @@ fn run_watcher(
     let mut deadline = None;
     let mut claim = false;
     while !stop.load(Ordering::Acquire) {
+        let scan_revision = revision.load(Ordering::Acquire);
         let mut error = None;
         match receive.recv_timeout(POLL) {
             Ok(Ok(event)) if event.need_rescan() => {
@@ -194,7 +195,6 @@ fn run_watcher(
         }
         let changed: Vec<_> = pending.drain().collect();
         let selective = !changed.is_empty();
-        let scan_revision = revision.load(Ordering::Acquire);
         let yielded = || !selective && revision.load(Ordering::Acquire) != scan_revision;
         if root.canonicalize().as_deref().ok() != Some(root) {
             anyhow::bail!("watched workspace root moved or changed identity");

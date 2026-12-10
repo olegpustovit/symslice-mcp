@@ -15,44 +15,32 @@ use symslice_analysis::{agent_readiness::AgentReadinessInputs, quality, quality_
 use super::cached_default_dead_code_count;
 
 /// One published generation's health body, computed once.
+#[derive(Default)]
 struct HealthSlot {
     generation: (u32, String),
-    body: Arc<OnceLock<Result<Value, String>>>,
-    started: Arc<AtomicBool>,
-}
-
-type Body = Arc<OnceLock<Result<Value, String>>>;
-
-fn health_slots() -> &'static Mutex<FxHashMap<PathBuf, HealthSlot>> {
-    static SLOTS: OnceLock<Mutex<FxHashMap<PathBuf, HealthSlot>>> = OnceLock::new();
-    SLOTS.get_or_init(Default::default)
+    body: OnceLock<Result<Value, String>>,
+    started: AtomicBool,
 }
 
 /// The slot for the store's current generation, replacing an older one.
-fn health_slot(
-    path: PathBuf,
-    store: &IndexStore,
-) -> anyhow::Result<Option<(Body, Arc<AtomicBool>)>> {
+fn health_slot(store: &IndexStore) -> anyhow::Result<Option<Arc<HealthSlot>>> {
+    static SLOTS: OnceLock<Mutex<FxHashMap<PathBuf, Arc<HealthSlot>>>> = OnceLock::new();
     let generation = store.index_generation()?;
-    let mut slots = health_slots()
+    let mut slots = SLOTS
+        .get_or_init(Default::default)
         .lock()
         .map_err(|_| anyhow::anyhow!("health cache poisoned"))?;
-    let slot = slots.entry(path).or_insert_with(|| HealthSlot {
-        generation: generation.clone(),
-        body: Default::default(),
-        started: Default::default(),
-    });
+    let slot = slots.entry(store.db_path().to_path_buf()).or_default();
     if slot.generation != generation {
         if slot.started.load(Ordering::Acquire) && slot.body.get().is_none() {
             return Ok(None);
         }
-        *slot = HealthSlot {
+        *slot = Arc::new(HealthSlot {
             generation,
-            body: Default::default(),
-            started: Default::default(),
-        };
+            ..Default::default()
+        });
     }
-    Ok(Some((slot.body.clone(), slot.started.clone())))
+    Ok(Some(slot.clone()))
 }
 
 impl CodeService {
@@ -62,21 +50,24 @@ impl CodeService {
         timer: &MetaBuilder,
     ) -> anyhow::Result<Value> {
         let store = require_store!(repo: self, &args.source_id, args.repo_path.as_deref(), timer);
-        let Some((body, started)) = health_slot(store.db_path().to_path_buf(), &store)? else {
+        let Some(slot) = health_slot(&store)? else {
             return self.repo_health_pending(&args.source_id);
         };
+        let body = &slot.body;
         let ready = if let Some(service) = self.shared_handle() {
-            if body.get().is_none() && !started.swap(true, Ordering::AcqRel) {
+            if body.get().is_none() && !slot.started.swap(true, Ordering::AcqRel) {
                 let reader = store.background_reader();
-                let destination = body.clone();
+                let destination = slot.clone();
                 let worker = std::thread::Builder::new()
                     .name("symslice-health".into())
                     .spawn(move || {
-                        destination.get_or_init(|| {
+                        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                             service
                                 .repo_health_body(&reader)
                                 .map_err(|e| format!("{e:#}"))
-                        });
+                        }))
+                        .unwrap_or_else(|_| Err("repo health computation panicked".to_owned()));
+                        let _ = destination.body.set(result);
                     });
                 match worker {
                     Ok(_) => return self.repo_health_pending(&args.source_id),
@@ -148,7 +139,7 @@ impl CodeService {
         )
     }
 
-    fn repo_health_pending(&self, source_id: &str) -> anyhow::Result<Value> {
+    pub(in crate::service) fn repo_health_pending(&self, source_id: &str) -> anyhow::Result<Value> {
         self.success_response(
             &MetaBuilder::new(0).with_confidence(Confidence::Partial),
             json!({"analysis":"repo_health", "repo":source_id, "status":"computing"}),

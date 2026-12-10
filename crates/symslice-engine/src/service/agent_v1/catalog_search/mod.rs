@@ -363,16 +363,7 @@ impl CodeService {
         };
 
         let doc_store = if need_doc {
-            let route = if args.domain.is_none()
-                && code_store
-                    .as_ref()
-                    .is_some_and(|store| store.has_large_symbol_index().unwrap_or(false))
-            {
-                None
-            } else {
-                args.repo_path.as_deref()
-            };
-            match self.ensure_doc_store(&args.source_id, route) {
+            match self.ensure_doc_store(&args.source_id, args.repo_path.as_deref()) {
                 Ok(s) => Some(s),
                 // ROADMAP P2.2: replace the bare DOC_INDEX_MISSING noise
                 // with a concrete PROMOTE_TO_HYBRID hint carrying the next
