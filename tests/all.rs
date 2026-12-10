@@ -67,6 +67,9 @@ mod incremental;
 mod index_file;
 #[path = "packages_walker.rs"]
 mod packages_walker;
+#[cfg(unix)]
+#[path = "parity.rs"]
+mod parity;
 #[path = "parse_warnings.rs"]
 mod parse_warnings;
 #[path = "path_map.rs"]
