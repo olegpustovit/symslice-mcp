@@ -689,18 +689,10 @@ impl IndexWrite {
         Ok(())
     }
 
-    pub fn set_package_names(&self, names: &[String]) -> anyhow::Result<()> {
+    pub fn set_meta(&self, key: &str, value: &str) -> anyhow::Result<()> {
         self.conn.execute(
-            "INSERT OR REPLACE INTO meta (key, value) VALUES ('package_names', ?1)",
-            [serde_json::to_string(names)?],
-        )?;
-        Ok(())
-    }
-
-    pub fn record_incomplete_files(&self, failures: &str) -> anyhow::Result<()> {
-        self.conn.execute(
-            "INSERT OR REPLACE INTO meta (key, value) VALUES ('index_failures', ?1)",
-            [failures],
+            "INSERT OR REPLACE INTO meta (key, value) VALUES (?1, ?2)",
+            [key, value],
         )?;
         Ok(())
     }
@@ -790,7 +782,7 @@ mod writer_tests {
         });
         assert_eq!(store.current_index_version().unwrap(), 2);
         let failed = store.write_index("project", scope.path(), "test", 0, "", &mut |writer| {
-            writer.record_incomplete_files("should roll back")?;
+            writer.set_meta("index_failures", "should roll back")?;
             anyhow::bail!("injected error before commit");
         });
         assert!(failed.is_err());

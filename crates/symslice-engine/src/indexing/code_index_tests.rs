@@ -296,3 +296,47 @@ fn two_cold_builders_publish_only_one_ready_generation() {
             .is_some()
     );
 }
+
+#[test]
+fn changing_alias_configuration_rebinds_unchanged_importers() {
+    let (_folder, root, config, indexer) = fixture();
+    fs::write(
+        root.join("client.ts"),
+        "import { provider } from '@app/provider';\n",
+    )
+    .unwrap();
+    fs::create_dir(root.join("first")).unwrap();
+    fs::create_dir(root.join("second")).unwrap();
+    for directory in ["first", "second"] {
+        fs::write(
+            root.join(directory).join("provider.ts"),
+            "export function provider() {}\n",
+        )
+        .unwrap();
+    }
+    let manifest = root.join("tsconfig.json");
+    fs::write(
+        &manifest,
+        r#"{"compilerOptions":{"paths":{"@app/*":["first/*"]}}}"#,
+    )
+    .unwrap();
+    let repo = index_workspace(&config, &root, &indexer)
+        .unwrap()
+        .summary
+        .repo;
+    let store = IndexStore::open(config.repo_db_path(&repo)).unwrap();
+    assert_eq!(
+        store.dependency_graph().unwrap()["client.ts"],
+        ["first/provider.ts"]
+    );
+    fs::write(
+        &manifest,
+        r#"{"compilerOptions":{"paths":{"@app/*":["second/*"]}}}"#,
+    )
+    .unwrap();
+    index_workspace(&config, &root, &indexer).unwrap();
+    assert_eq!(
+        store.dependency_graph().unwrap()["client.ts"],
+        ["second/provider.ts"]
+    );
+}

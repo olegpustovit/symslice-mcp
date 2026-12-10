@@ -244,16 +244,6 @@ fn reconcile_with(
         .filter(|path| !known.contains(*path))
         .cloned()
         .collect();
-    let resolve_all = changed.is_none()
-        || changed
-            .unwrap_or_default()
-            .iter()
-            .any(|path| requires_full_reconcile(path))
-        || store
-            .get_meta("index_failures")?
-            .is_some_and(|failures| !failures.is_empty())
-        || !removed.is_empty()
-        || known.iter().any(|path| !existing.contains_key(path));
     let diagnostics = IngestDiagnostics::from_env();
     let graph = ImportContext {
         diagnostics,
@@ -265,12 +255,29 @@ fn reconcile_with(
             .unwrap_or_default(),
         workspace_crates: symslice_language_support::packages::workspace_crates_from_root(&root),
     };
+    let aliases: BTreeMap<_, _> = graph.aliases.iter().collect();
+    let crates: BTreeMap<_, _> = graph.workspace_crates.iter().collect();
+    let resolution_hash = blake3::hash(&serde_json::to_vec(&(aliases, crates))?)
+        .to_hex()
+        .to_string();
+    let resolve_all = invalidate
+        || !removed.is_empty()
+        || graph.known.iter().any(|path| !existing.contains_key(path))
+        || store.get_meta("import_resolution_hash")?.as_deref() != Some(&resolution_hash);
+    let scan_all = changed.is_none()
+        || resolve_all
+        || changed
+            .unwrap_or_default()
+            .iter()
+            .any(|path| requires_full_reconcile(path))
+        || store
+            .get_meta("index_failures")?
+            .is_some_and(|failures| !failures.is_empty());
     let candidates: Vec<_> = inventory
         .files
         .into_iter()
         .filter(|file| {
-            resolve_all
-                || invalidate
+            scan_all
                 || missing.contains(&file.relative)
                 || changed
                     .unwrap_or_default()
@@ -378,13 +385,16 @@ fn reconcile_with(
         if files_reindexed > 0 || !removed.is_empty() || invalidate {
             writer.invalidate_dispatch_roots()?;
         }
-        if resolve_all {
+        if scan_all || files_reindexed > 0 {
             let names =
                 symslice_language_support::packages::extract_package_names(&root.to_string_lossy());
-            writer.set_package_names(&names)?;
+            writer.set_meta("package_names", &serde_json::to_string(&names)?)?;
+        }
+        if failures.is_empty() {
+            writer.set_meta("import_resolution_hash", &resolution_hash)?;
         }
         checkpoint()?;
-        writer.record_incomplete_files(&failures.join("\n"))?;
+        writer.set_meta("index_failures", &failures.join("\n"))?;
         Ok(failures.is_empty())
     })?;
     diagnostics.record("store_end", None, counts);
@@ -480,7 +490,15 @@ fn requires_full_reconcile(path: &Path) -> bool {
     matches!(
         path.file_name().and_then(|name| name.to_str()),
         Some(
-            ".gitignore" | ".ignore" | "exclude" | "tsconfig.json" | "jsconfig.json" | "Cargo.toml"
+            ".gitignore"
+                | ".ignore"
+                | "exclude"
+                | "tsconfig.json"
+                | "jsconfig.json"
+                | "Cargo.toml"
+                | "go.mod"
+                | "package.json"
+                | "pyproject.toml"
         )
     )
 }
