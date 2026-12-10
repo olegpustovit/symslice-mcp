@@ -23,6 +23,15 @@ pub fn replace_edges_for_file(
             conn.prepare_cached("DELETE FROM reachability_edges WHERE source_file = ?1")?;
         del.execute([source_file])?;
     }
+    insert_edges_for_file(conn, source_file, edges)
+}
+
+/// Insert facts for a file with no existing structural edges.
+pub(super) fn insert_edges_for_file(
+    conn: &Connection,
+    source_file: &str,
+    edges: &[StructuralEdge],
+) -> StorageResult<()> {
     if edges.is_empty() {
         return Ok(());
     }

@@ -925,8 +925,7 @@ impl ColdSchema {
         )?;
         let definitions = conn
             .prepare(
-                "SELECT name,sql FROM sqlite_schema WHERE type='index' AND name GLOB 'idx_*'
-             AND name != 'idx_reachability_edges_source' ORDER BY name",
+                "SELECT name,sql FROM sqlite_schema WHERE type='index' AND name GLOB 'idx_*' ORDER BY name",
             )?
             .query_map([], |row| {
                 Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
@@ -948,6 +947,7 @@ impl ColdSchema {
     }
 
     fn restore(self, conn: &Connection) -> anyhow::Result<()> {
+        conn.pragma_update(None, "threads", 2)?;
         tracing::debug_span!("index_build_secondary").in_scope(|| -> anyhow::Result<()> {
             for ddl in self.indexes {
                 conn.execute_batch(&ddl)?;
@@ -1023,11 +1023,19 @@ impl IndexWrite {
             IndexStore::replace_file_with_mode(&self.conn, file, self.cold)?;
         }
         super::symbol_refs::replace_for_file(&self.conn, &file.file_path, references)?;
-        super::reachability_edges::replace_edges_for_file(
-            &self.conn,
-            &file.file_path,
-            reachability,
-        )?;
+        if self.cold {
+            super::reachability_edges::insert_edges_for_file(
+                &self.conn,
+                &file.file_path,
+                reachability,
+            )?;
+        } else {
+            super::reachability_edges::replace_edges_for_file(
+                &self.conn,
+                &file.file_path,
+                reachability,
+            )?;
+        }
         Ok(preserved)
     }
 
