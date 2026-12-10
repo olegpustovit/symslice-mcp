@@ -458,7 +458,9 @@ impl<'a> Walk<'a> {
             .named_children(&mut names.walk())
             .filter(|name| name.kind() == node.kind())
             .position(|name| name.id() == node.id())?;
-        let mut value = declaration.child_by_field_name(field)?.named_child(u32::try_from(position).ok()?)?;
+        let mut value = declaration
+            .child_by_field_name(field)?
+            .named_child(u32::try_from(position).ok()?)?;
         if value.kind() == "unary_expression" {
             value = value.child_by_field_name("operand")?;
         }
@@ -623,7 +625,10 @@ fn type_name(text: &str) -> Option<&str> {
 pub fn result_type(signature: &str) -> Option<&str> {
     // One-line functions carry their body: `func f() *T { return nil }`.
     let head = signature.split('{').next().unwrap_or(signature);
-    let tail = head[head.rfind(')')? + 1..].trim().trim_end_matches(':').trim();
+    let tail = head[head.rfind(')')? + 1..]
+        .trim()
+        .trim_end_matches(':')
+        .trim();
     let tail = tail
         .strip_prefix("->")
         .or_else(|| tail.strip_prefix(':'))

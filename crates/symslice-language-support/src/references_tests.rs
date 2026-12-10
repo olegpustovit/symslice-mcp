@@ -198,7 +198,10 @@ fn go_receivers_take_their_declared_types() {
 
 #[test]
 fn result_types_come_from_signatures() {
-    assert_eq!(result_type("func NewFlagSet(name string) *FlagSet {"), Some("FlagSet"));
+    assert_eq!(
+        result_type("func NewFlagSet(name string) *FlagSet {"),
+        Some("FlagSet")
+    );
     assert_eq!(result_type("def build(x) -> Tree:"), Some("Tree"));
     assert_eq!(result_type("func pair() (*T, error) {"), None);
     assert_eq!(result_type("func list() []T {"), None);
