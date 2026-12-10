@@ -217,9 +217,11 @@ fn imports(data: &mut Value) {
     let mut out = Map::new();
     for key in ["imports", "importers", "candidate_imports", "candidate_usage_importers"] {
         let Some(list) = obj.get(key) else { continue };
-        if key.starts_with("candidate") && list.as_array().is_some_and(Vec::is_empty) { continue; }
-        out.insert(key.into(), group_paths(list));
         let shown = list.as_array().map_or(0, Vec::len) as u64;
+        // Empty candidate lists are omitted; their totals still show what a limit cut.
+        if !(key.starts_with("candidate") && shown == 0) {
+            out.insert(key.into(), group_paths(list));
+        }
         if let Some(total) = obj.get(&format!("total_{key}")).and_then(Value::as_u64).filter(|t| *t > shown) {
             out.insert(format!("total_{key}"), json!(total));
         }

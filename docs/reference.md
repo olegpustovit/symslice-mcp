@@ -165,8 +165,25 @@ download to reproduce the paper and v0.2.0 for the current installable tool.
 
 The authoritative schema is
 [`crates/symslice-engine/src/tools.json`](../crates/symslice-engine/src/tools.json).
-Every tool returns `{ok, data, _meta: {confidence, timing_ms, tokens_saved?}, warnings}`.
-On failure the shape is `{ok: false, error: {category, code, message, detail}}`.
+Every tool returns `{ok, data, _meta?, warnings?}`. `_meta.confidence` appears when it is not
+`safe`; `warnings` is a list of codes and is omitted when empty. Timings and savings
+estimates appear only with `_meta_verbose: true`. On failure the shape is
+`{ok: false, error: {category, code, message, detail}}`.
+
+Answers are compact and keep a fixed key order:
+
+- `outline view=file`: `{path, language, symbols: [[line, end_line, ref, signature], …]}`, where
+  `path::ref` is the symbol id (for example `main#function` in `src/main.rs` reads as
+  `src/main.rs::main#function`). Several paths give `{files: [...]}`.
+- `read`: `{items: [{id | path, lines: [start, end], text}], errors?}`.
+- `references kind=symbol`: `{identifier, files: {path: [[line, column, def|use, enclosing ref], …]}}`;
+  `kind=imports|importers` and `impact` file lists are grouped by directory: `{"src": ["a.rs", "b.rs"]}`.
+
+**Session memory.** Over stdio the server remembers, per connection, the content hash of every
+outline and read item it sent. Repeating a request for unchanged content returns
+`{id | path, lines?, unchanged_since: N}` plus a `note`, where `N` is the `call` number of the
+answer that carried the text; changed items come back in full. `fresh: true` forces full text.
+`SYMSLICE_SESSION_MEMORY=off` disables it (for comparisons); direct engine callers never get stubs.
 
 Symbol refs are strings in the form `path::QualifiedName#kind`. Kinds come
 from the index, so a Rust enum is `#type` (for example
@@ -177,8 +194,8 @@ from the index, so a Rust enum is `#type` (for example
 | Tool | Required | Optional | What it returns |
 |---|---|---|---|
 | `search` | `query` | `mode` = `keyword` (default) \| `regex` \| `nl`; `scope` (glob); `limit` (25); `per_file_limit` (regex); `max_tokens`; `fuzzy` | Ranked symbols, doc sections, or text hits |
-| `outline` | `view` = `file` \| `repo` | `path` or `paths[]` (file view); `max_tokens` (repo view) | Symbol list for a file, or a workspace summary (entrypoints, languages, modules by centrality) |
-| `read` | `refs[]` | `context_lines` (0); `max_tokens`; `with_neighbors` | Content for `path:N-M`, `path:N`, `path::Name#kind`, `id:<stable_id>`, `section:path::heading` |
+| `outline` | `view` = `file` \| `repo` | `path` or `paths[]` (file view); `max_tokens` (repo view); `fresh` | Symbol list for a file, or a workspace summary (entrypoints, languages, modules by centrality) |
+| `read` | `refs[]` | `context_lines` (0); `max_tokens`; `with_neighbors`; `fresh` | Content for `path:N-M`, `path:N`, `path::Name#kind`, `id:<stable_id>`, `section:path::heading` |
 | `references` | `kind` = `symbol` \| `imports` \| `importers` | `ref` (symbol); `path` (imports/importers); `limit` (50); `scope`; `include_weak` | Reference sites with enclosing symbol, or import edges for a file |
 | `impact` | `analysis` = `blast_radius` \| `rename_safety`; `ref` | `new_name` (rename); `limit` (50) | Files that use a symbol; rename coverage and name collisions |
 | `health` | `analysis` = `quality_signal` \| `hotspots` \| `dead_code` \| `repo_health` \| `test_gaps` | `scope`; `top_n`; `min_confidence`; `include_tests`; `max_tokens` | Agent-readiness dimensions, churn × complexity hotspots, dead-code and heuristic test-gap candidates |
@@ -198,7 +215,7 @@ Regex search returns matching lines. `per_file_limit` caps each file and `limit`
 | `safe` | Derived from index lookups or structurally resolved references | `read` of a symbol id; `references kind=imports` |
 | `partial` | Incomplete or suggestive; candidates can be false positives and bindings may be unresolved. The response says why | name-based symbol references and blast radius; whole-file `read`; `search` with `NO_EXACT_MATCH` / `AMBIGUOUS_IDENTIFIER` / `OVERBROAD_QUERY`; `rename_safety` without binding resolution |
 | `heuristic` | Best-effort string/regex/dispatch analysis | `health analysis=dead_code` |
-| `unreliable` | No structural evidence. Primary results are empty and text mentions are only in a separate weak list | `impact blast_radius` when only text mentions exist (`weak_files_text_mentions`) |
+| `unreliable` | No structural evidence. Primary results are empty and text mentions are only in a separate weak list | `impact blast_radius` when only text mentions exist (`weak_files`) |
 
 Hard rules enforced in code and tests:
 

@@ -146,7 +146,7 @@ Ask your agent something like "Use symslice to outline `src/main.rs`, then read 
 | `read` | The source of just the requested symbols |
 | `references` | Places that refer to a symbol |
 | `impact` | Files that may depend on a symbol, with how each was found |
-| `health` | The state of the server and its index |
+| `health` | Code-quality analyses of the indexed files: hotspots, dead code, untested complex functions, readiness scores |
 
 Each answer carries a confidence label (`safe`, `partial`, `heuristic` or `unreliable`). Dependency lists come from names and imports, so treat a missing entry as unknown, not as proof that nothing depends on the symbol. See the [limitations](docs/reference.md#limitations).
 

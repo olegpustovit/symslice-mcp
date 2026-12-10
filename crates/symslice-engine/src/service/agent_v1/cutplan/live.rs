@@ -247,13 +247,8 @@ mod tests {
             "{found}"
         );
 
-        let outline = svc
-            .dispatch("outline", json!({"view": "file", "path": "src/lib.rs"}))
-            .unwrap();
-        assert_eq!(
-            outline["data"]["items"][0]["symbols"][0]["name"], "needle_live",
-            "{outline}"
-        );
+        let outline = svc.dispatch("outline", json!({"view": "file", "path": "src/lib.rs"})).unwrap();
+        assert_eq!(outline["data"]["symbols"][0][2], "needle_live#function", "{outline}");
 
         let read = svc.dispatch("read", json!({"refs": ["src/lib.rs::needle_live#function", "src/lib.rs:2", "../secret.rs"]})).unwrap();
         let items = &read["data"]["items"];
@@ -265,6 +260,6 @@ mod tests {
             "{read}"
         );
         assert_eq!(items[1]["text"], "    7");
-        assert_eq!(items[2]["error"]["code"], "PATH_OUTSIDE_WORKSPACE");
+        assert_eq!(items[2]["code"], "PATH_OUTSIDE_WORKSPACE", "{read}");
     }
 }
