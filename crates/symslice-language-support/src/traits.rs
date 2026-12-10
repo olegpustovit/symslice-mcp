@@ -381,10 +381,7 @@ pub trait Language: Send + Sync {
             return true;
         }
         let anchored = format!("/{lower}");
-        if self.test_file_dirs().iter().any(|d| anchored.contains(d)) {
-            return true;
-        }
-        false
+        self.test_file_dirs().iter().any(|d| anchored.contains(d))
     }
 
     /// Lowercased directory markers for fixture / snapshot trees

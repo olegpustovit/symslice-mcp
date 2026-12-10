@@ -1,0 +1,39 @@
+#!/usr/bin/env -S uv run --script
+# /// script
+# requires-python = ">=3.10"
+# dependencies = []
+# ///
+"""Usage: scripts/cargo-t [nextest options]. Compilation precedes the timed run."""
+
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import xml.etree.ElementTree as ET
+
+
+os.chdir(Path(__file__).resolve().parents[1])
+os.environ.setdefault("CARGO_BUILD_JOBS", "5")
+os.environ.setdefault("RAYON_NUM_THREADS", "2")
+config = Path("scripts/cargo-t.toml").resolve()
+command = ["cargo", "nextest", "run", "--config-file", str(config),
+           "--locked", "--workspace", "--test-threads", "4", *sys.argv[1:]]
+with tempfile.TemporaryDirectory(prefix="symslice-cargo-t-") as temp:
+    report = Path(temp) / "junit.xml"
+    # Nextest resolves JUnit paths against its store directory.
+    runtime_config = Path(temp) / "nextest.toml"
+    runtime_config.write_text(config.read_text().replace('"junit.xml"', f'"{report}"'))
+    command[command.index(str(config))] = str(runtime_config)
+    status = subprocess.run(command).returncode
+    if report.exists():
+        rows = [
+            (float(case.get("time", "0")), suite.get("name"), case.get("name"))
+            for suite in ET.parse(report).getroot().findall("testsuite")
+            for case in suite.findall("testcase") if case.find("skipped") is None
+        ]
+        print("10 slowest tests (plus all over 5 s)")
+        for rank, (seconds, suite, test) in enumerate(sorted(rows, reverse=True)):
+            if rank < 10 or seconds > 5:
+                print(f"{seconds:8.3f} s  {suite} {test}")
+    sys.exit(status)

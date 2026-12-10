@@ -1,0 +1,23 @@
+[profile.default]
+fail-fast = false
+global-timeout = "60s"
+slow-timeout = { period = "5s", terminate-after = 1, grace-period = "0s" }
+junit.path = "junit.xml"
+
+# Allowlist: add an exact binary + test filter and document why a case exceeds 5 s.
+# Give that case a finite slow-timeout. The whole run still has a 60 s cap.
+
+# This lifecycle test starts and drops 50 real platform watchers in one case.
+[[profile.default.overrides]]
+filter = "package(=symslice-engine) & test(=service::file_watcher::tests::repeated_watcher_create_drop_releases_worker_resources)"
+slow-timeout = { period = "20s", terminate-after = 1, grace-period = "0s" }
+
+# These existing integration cases perform several serial index builds each.
+[[profile.default.overrides]]
+filter = "binary(=integration) & test(=file_summaries::file_summaries_suite)"
+slow-timeout = { period = "10s", terminate-after = 1, grace-period = "0s" }
+
+# Nine incremental scenarios each create an independent indexed fixture.
+[[profile.default.overrides]]
+filter = "binary(=integration) & test(=incremental::incremental_suite)"
+slow-timeout = { period = "10s", terminate-after = 1, grace-period = "0s" }
