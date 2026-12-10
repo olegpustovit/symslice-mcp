@@ -12,7 +12,7 @@ use crate::error::StorageResult;
 use super::schema::{EMBEDDING_DIM, INDEX_STORE_INIT_SQL};
 
 /// Bump when adding a migration; keep in sync with [`apply_code_index_migrations`].
-pub const CODE_INDEX_TARGET_USER_VERSION: i32 = 16;
+pub const CODE_INDEX_TARGET_USER_VERSION: i32 = 17;
 
 type MigrationStep = fn(&Connection) -> StorageResult<()>;
 
@@ -324,6 +324,14 @@ fn migrate_v16_dispatch_file_ids(conn: &Connection) -> StorageResult<()> {
     Ok(())
 }
 
+fn migrate_v17_dispatch_root_names(conn: &Connection) -> StorageResult<()> {
+    conn.execute_batch(
+        "CREATE INDEX IF NOT EXISTS idx_dispatch_roots_name ON dispatch_roots(symbol_name);
+         DROP INDEX IF EXISTS idx_dispatch_roots_file;",
+    )?;
+    Ok(())
+}
+
 const CODE_INDEX_MIGRATIONS: &[(i32, MigrationStep)] = &[
     (1, migrate_v1_initial),
     (2, migrate_v2_import_fact_quality),
@@ -341,6 +349,7 @@ const CODE_INDEX_MIGRATIONS: &[(i32, MigrationStep)] = &[
     (14, migrate_v14_dispatch_inputs),
     (15, migrate_v15_exact_names),
     (16, migrate_v16_dispatch_file_ids),
+    (17, migrate_v17_dispatch_root_names),
 ];
 
 /// Verdict from probing an existing index file. Callers (the engine's index

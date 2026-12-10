@@ -833,9 +833,9 @@ impl IndexWrite {
         self.conn.execute_batch(
             "DELETE FROM dispatch_roots WHERE symbol_name IN (SELECT name FROM changed_dispatch_names);
              WITH totals AS (
-                 SELECT i.name, SUM(i.mentions) AS mentions
+                 SELECT c.name, SUM(i.mentions) AS mentions
                  FROM changed_dispatch_names c JOIN dispatch_inputs i ON i.name = c.name
-                 GROUP BY i.name
+                 GROUP BY c.name
              )
              INSERT INTO dispatch_roots(file_path,symbol_name,strength)
              SELECT f.file_path,i.name,CASE WHEN t.mentions - i.mentions >= 2 THEN 'strong' ELSE 'weak' END
