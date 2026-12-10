@@ -91,7 +91,7 @@ mod tests {
     /// Dispatch budget guard: storage-time indexing calls
     /// `cyclomatic_complexity_for_path` once per extracted symbol, so the
     /// per-call cost has to stay well below AGENTS.md's <200 ms cold
-    /// dispatch budget. Hot path: phf lookup + vtable call.
+    /// dispatch budget. Hot path: registry lookup + vtable call.
     #[test]
     fn dispatch_stays_under_budget() {
         let src = "fn f(x: i32) -> i32 {\n    if x > 0 { 1 } else if x < 0 { -1 } else { 0 }\n}\n";

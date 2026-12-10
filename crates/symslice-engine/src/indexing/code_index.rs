@@ -300,7 +300,7 @@ fn reconcile_with(
     };
     diagnostics.record("extraction_start", None, counts);
 
-    let indexed_at = chrono::Utc::now().to_rfc3339();
+    let indexed_at = symslice_core::timestamp::now_rfc3339();
     let mut files_reindexed = 0;
     let mut failures = Vec::new();
     let mut embedding_failure = None;

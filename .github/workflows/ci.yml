@@ -23,6 +23,8 @@ jobs:
         run: cargo fmt --all -- --check
       - name: clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Dependency and code shape gates
+        run: scripts/build-gate/run all
       - name: Prepare macOS crash diagnostics
         if: runner.os == 'macOS'
         shell: bash

@@ -1,4 +1,5 @@
 mod core;
+pub mod timestamp;
 
 pub use core::confidence::Confidence;
 pub use core::pipeline::StoredSymbol;

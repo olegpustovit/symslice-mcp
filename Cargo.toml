@@ -35,7 +35,6 @@ symslice-language-support = { path = "crates/symslice-language-support" }
 symslice-retrieval = { path = "crates/symslice-retrieval" }
 symslice-storage = { path = "crates/symslice-storage" }
 rustc-hash = "2"
-chrono = { version = "0.4", features = ["serde"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"

@@ -19,7 +19,6 @@ use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-use chrono::{DateTime, Utc};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -547,10 +546,8 @@ fn load_agent_readiness_probe(path: &str) -> Option<agent_readiness_cache::Entry
     let bytes = std::fs::read(cache_path).ok()?;
     let state: agent_readiness_cache::State = serde_json::from_slice(&bytes).ok()?;
     let entry = state.entries.get(path)?;
-    let computed_at = DateTime::parse_from_rfc3339(&entry.computed_at).ok()?;
-    let age = SystemTime::now()
-        .duration_since(computed_at.with_timezone(&Utc).into())
-        .ok()?;
+    let computed_at = symslice_core::timestamp::parse_rfc3339(&entry.computed_at)?;
+    let age = SystemTime::now().duration_since(computed_at).ok()?;
     if age > agent_readiness_cache::TTL {
         return None;
     }

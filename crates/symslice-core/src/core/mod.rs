@@ -1,5 +1,5 @@
 //! Shared primitives for symbol extraction and index pipeline data.
-//! Depends only on std + serde/strum; no storage or MCP boundaries.
+//! Depends only on std + serde; no storage or MCP boundaries.
 
 pub mod confidence;
 pub mod language_id;

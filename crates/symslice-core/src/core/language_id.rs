@@ -13,8 +13,8 @@
 //! ~50 entries — and the fast path for known constants bypasses
 //! allocation entirely.
 
-use rustc_hash::FxHashMap;
-use std::sync::{Mutex, OnceLock};
+use rustc_hash::{FxHashMap, FxHashSet};
+use std::sync::{LazyLock, Mutex, OnceLock};
 
 #[derive(Copy, Clone, Eq, PartialEq, Ord, PartialOrd, Hash, Debug)]
 pub struct LanguageId(&'static str);
@@ -69,59 +69,61 @@ impl<'de> serde::Deserialize<'de> for LanguageId {
     }
 }
 
-// Perfect-hash lookup table for canonical language names. Compile-time
-// generated; O(1) lookup with zero cyclomatic complexity in the caller.
-static CANONICAL_IDS: phf::Map<&'static str, &'static str> = phf::phf_map! {
-    "unknown" => UNKNOWN_LANGUAGE.0,
-    "rust" => RUST.0,
-    "typescript" => TYPESCRIPT.0,
-    "tsx" => TSX.0,
-    "javascript" => JAVASCRIPT.0,
-    "jsx" => JSX.0,
-    "python" => PYTHON.0,
-    "go" => GO.0,
-    "java" => JAVA.0,
-    "ruby" => RUBY.0,
-    "php" => PHP.0,
-    "csharp" => CSHARP.0,
-    "cpp" => CPP.0,
-    "c" => C.0,
-    "swift" => SWIFT.0,
-    "kotlin" => KOTLIN.0,
-    "dart" => DART.0,
-    "bash" => BASH.0,
-    "sql" => SQL.0,
-    "yaml" => YAML.0,
-    "json" => JSON.0,
-    "xml" => XML.0,
-    "css" => CSS.0,
-    "scss" => SCSS.0,
-    "less" => LESS.0,
-    "sass" => SASS.0,
-    "lua" => LUA.0,
-    "luau" => LUAU.0,
-    "nix" => NIX.0,
-    "perl" => PERL.0,
-    "asm" => ASM.0,
-    "blade" => BLADE.0,
-    "razor" => RAZOR.0,
-    "ejs" => EJS.0,
-    "verse" => VERSE.0,
-    "elixir" => ELIXIR.0,
-    "vue" => VUE.0,
-    "al" => AL.0,
-    "styl" => STYL.0,
-    "erlang" => ERLANG.0,
-    "fortran" => FORTRAN.0,
-    "gleam" => GLEAM.0,
-    "ocaml" => OCAML.0,
-    "ocaml-interface" => OCAML_INTERFACE.0,
-    "markdown" => MARKDOWN.0,
-    "toml" => TOML.0,
-    "tree-sitter-query" => TREE_SITTER_QUERY.0,
-    "openapi" => OPENAPI.0,
-    "ansible" => ANSIBLE.0,
-};
+static CANONICAL_IDS: LazyLock<FxHashSet<&'static str>> = LazyLock::new(|| {
+    [
+        UNKNOWN_LANGUAGE.0,
+        RUST.0,
+        TYPESCRIPT.0,
+        TSX.0,
+        JAVASCRIPT.0,
+        JSX.0,
+        PYTHON.0,
+        GO.0,
+        JAVA.0,
+        RUBY.0,
+        PHP.0,
+        CSHARP.0,
+        CPP.0,
+        C.0,
+        SWIFT.0,
+        KOTLIN.0,
+        DART.0,
+        BASH.0,
+        SQL.0,
+        YAML.0,
+        JSON.0,
+        XML.0,
+        CSS.0,
+        SCSS.0,
+        LESS.0,
+        SASS.0,
+        LUA.0,
+        LUAU.0,
+        NIX.0,
+        PERL.0,
+        ASM.0,
+        BLADE.0,
+        RAZOR.0,
+        EJS.0,
+        VERSE.0,
+        ELIXIR.0,
+        VUE.0,
+        AL.0,
+        STYL.0,
+        ERLANG.0,
+        FORTRAN.0,
+        GLEAM.0,
+        OCAML.0,
+        OCAML_INTERFACE.0,
+        MARKDOWN.0,
+        TOML.0,
+        TREE_SITTER_QUERY.0,
+        OPENAPI.0,
+        ANSIBLE.0,
+    ]
+    .into_iter()
+    .collect()
+});
 
 fn canonical_lookup(s: &str) -> Option<&'static str> {
     CANONICAL_IDS.get(s).copied()

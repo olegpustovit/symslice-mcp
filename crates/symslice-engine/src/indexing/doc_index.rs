@@ -140,7 +140,7 @@ where
         .cloned()
         .collect::<Vec<_>>();
 
-    let indexed_at = chrono::Utc::now().to_rfc3339();
+    let indexed_at = symslice_core::timestamp::now_rfc3339();
     let file_count = seen_files.len();
     let section_vectors = build_section_vectors(&repo, &updated_files)?;
     crate::rpc::check_cancelled()?;

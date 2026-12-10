@@ -5,9 +5,9 @@
 //! a grammar override `reachability_edges` directly and ignore this
 //! module.
 
-use std::sync::OnceLock;
+use std::sync::{LazyLock, RwLock};
 
-use dashmap::DashMap;
+use rustc_hash::FxHashMap;
 
 use symslice_core::EdgeKind;
 use symslice_core::StructuralEdge;
@@ -101,18 +101,22 @@ type CompiledSet = Vec<(EdgeKind, regex::Regex)>;
 fn compile_patterns(patterns: &[(EdgeKind, &'static str)]) -> CompiledSet {
     // Cache compiled regex sets keyed by the slice's static address. Same
     // language returns the same `&'static [...]`, so this never recompiles.
-    static CACHE: OnceLock<DashMap<usize, CompiledSet>> = OnceLock::new();
-    let cache = CACHE.get_or_init(DashMap::new);
-    let key = patterns.as_ptr() as usize;
-    if let Some(existing) = cache.get(&key) {
-        return existing.iter().map(|(k, r)| (*k, r.clone())).collect();
+    static CACHE: LazyLock<RwLock<FxHashMap<(usize, usize), CompiledSet>>> =
+        LazyLock::new(RwLock::default);
+    let key = (patterns.as_ptr() as usize, patterns.len());
+    if let Some(existing) = CACHE.read().expect("pattern cache").get(&key).cloned() {
+        return existing;
     }
     let built: CompiledSet = patterns
         .iter()
         .filter_map(|(k, p)| regex::Regex::new(p).ok().map(|r| (*k, r)))
         .collect();
-    cache.entry(key).or_insert_with(|| built.clone());
-    built
+    CACHE
+        .write()
+        .expect("pattern cache")
+        .entry(key)
+        .or_insert(built)
+        .clone()
 }
 
 #[cfg(test)]

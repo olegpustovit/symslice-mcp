@@ -6,7 +6,6 @@ use std::{fs, io, path::PathBuf};
 
 use rustc_hash::FxHashMap;
 use serde::{Deserialize, Serialize};
-use uuid::Uuid;
 
 use super::pricing::{cost_for_tokens, round_cost, round_cost_map};
 use super::session::{QualitySnapshotMarker, ReadContentStats, SessionState, StaleWarningRecord};
@@ -158,7 +157,7 @@ impl SavingsLedger {
         ensure_active_session(&mut state);
         state.current_session.prune_stale_warnings();
         if state.current_session.ended_at.is_none() {
-            state.current_session.ended_at = Some(chrono::Utc::now().to_rfc3339());
+            state.current_session.ended_at = Some(symslice_core::timestamp::now_rfc3339());
             self.store(&state)?;
         }
         Ok(state.current_session)
@@ -262,7 +261,7 @@ impl SavingsLedger {
         let record = StaleWarningRecord {
             repo: repo.to_string(),
             files_in_flight: files_in_flight.to_vec(),
-            recorded_at: chrono::Utc::now().to_rfc3339(),
+            recorded_at: symslice_core::timestamp::now_rfc3339(),
         };
         // Dedup ignores `recorded_at` so a re-record of the same in-flight
         // set doesn't bloat the ledger; the pre-TTL prune above handles
@@ -319,14 +318,27 @@ impl SavingsLedger {
     }
 }
 
+fn new_session_id() -> String {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    static NEXT_ID: AtomicU64 = AtomicU64::new(0);
+    let count = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    format!("sess_{nanos:x}-{:x}-{count:x}", std::process::id())
+}
+
 fn ensure_active_session(state: &mut SavingsState) -> bool {
     let needs_new = state.current_session.id.is_empty()
         || state.current_session.started_at.is_empty()
         || state.current_session.ended_at.is_some();
     if needs_new {
         state.current_session = SessionState {
-            id: format!("sess_{}", Uuid::new_v4()),
-            started_at: chrono::Utc::now().to_rfc3339(),
+            id: new_session_id(),
+            started_at: symslice_core::timestamp::now_rfc3339(),
             ended_at: None,
             tokens_saved_total: 0,
             per_tool: FxHashMap::default(),

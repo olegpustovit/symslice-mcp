@@ -84,11 +84,13 @@ use super::extract_html_sections;
 fn html_fixture_yields_sections() {
     let html = include_str!("../../../../tests/fixtures/doc_reference/docs/sample.html");
     let sections = extract_html_sections("docs/sample.html", html);
-    assert!(sections.len() >= 4, "expected headed sections, got {}", sections.len());
     assert!(
-        !sections
-            .iter()
-            .any(|s| s.summary.contains("console.log")),
+        sections.len() >= 4,
+        "expected headed sections, got {}",
+        sections.len()
+    );
+    assert!(
+        !sections.iter().any(|s| s.summary.contains("console.log")),
         "script chrome must be stripped"
     );
 }

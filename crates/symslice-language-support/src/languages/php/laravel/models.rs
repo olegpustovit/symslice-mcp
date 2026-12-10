@@ -1,5 +1,5 @@
+use super::table_plural::pluralize;
 use heck::ToSnakeCase;
-use pluralizer::pluralize;
 
 use super::regex::RE;
 
@@ -15,8 +15,8 @@ use super::types::{ModelInfo, Relationship};
 pub fn guess_table(model_name: &str) -> String {
     let snake = model_name.to_snake_case();
     match snake.rsplit_once('_') {
-        Some((head, last)) => format!("{head}_{}", pluralize(last, 2, false)),
-        None => pluralize(&snake, 2, false),
+        Some((head, last)) => format!("{head}_{}", pluralize(last)),
+        None => pluralize(&snake),
     }
 }
 

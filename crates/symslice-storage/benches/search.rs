@@ -16,9 +16,7 @@
 //!     cargo bench -p symslice-storage --bench search
 //! ```
 
-use std::path::Path;
-
-use criterion::{Criterion, black_box, criterion_group, criterion_main};
+use std::{hint::black_box, path::Path, time::Instant};
 use symslice_storage::core::pipeline::{FileFingerprint, IndexedFileUpdate, StoredSymbol};
 use symslice_storage::core::symbols::{ExtractionTier, SymbolKind};
 use symslice_storage::storage::IndexStore;
@@ -94,28 +92,35 @@ fn build_fixture() -> (TempDir, IndexStore) {
     (dir, store)
 }
 
-fn bench_search(c: &mut Criterion) {
+fn main() {
+    const WARMUP: usize = 25;
+    const SAMPLES: usize = 101;
+    // Cargo also invokes harness-free benches during all-target test runs.
+    if !std::env::args().any(|arg| arg == "--bench") {
+        return;
+    }
     let (_dir, store) = build_fixture();
-
-    let mut group = c.benchmark_group("storage_search");
-    group.bench_function("symbol_fts_token", |b| {
-        b.iter(|| {
-            let hits = store
-                .search_symbols(black_box("process"), None, None, &[], 25)
-                .expect("search");
-            black_box(hits);
-        });
-    });
-    group.bench_function("symbol_fts_phrase", |b| {
-        b.iter(|| {
-            let hits = store
-                .search_symbols(black_box("process_request"), None, None, &[], 25)
-                .expect("search");
-            black_box(hits);
-        });
-    });
-    group.finish();
+    for (label, query) in [
+        ("symbol_fts_token", "process"),
+        ("symbol_fts_phrase", "process_request"),
+    ] {
+        let mut samples = Vec::with_capacity(SAMPLES);
+        for iteration in 0..WARMUP + SAMPLES {
+            let start = Instant::now();
+            black_box(
+                store
+                    .search_symbols(black_box(query), None, None, &[], 25)
+                    .expect("search"),
+            );
+            if iteration >= WARMUP {
+                samples.push(start.elapsed());
+            }
+        }
+        samples.sort_unstable();
+        println!(
+            "storage_search/{label}: median {:?}, p95 {:?} ({SAMPLES} samples)",
+            samples[SAMPLES / 2],
+            samples[(SAMPLES * 95).div_ceil(100) - 1]
+        );
+    }
 }
-
-criterion_group!(benches, bench_search);
-criterion_main!(benches);

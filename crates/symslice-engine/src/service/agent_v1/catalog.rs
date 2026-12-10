@@ -2,7 +2,6 @@
 
 use rustc_hash::FxHashMap;
 
-use chrono::{DateTime, Utc};
 use serde_json::{Value, json};
 
 use crate::path_map;
@@ -14,9 +13,9 @@ use symslice_storage::storage::doc_index::list_doc_summaries;
 use symslice_storage::storage::list_repo_summaries;
 
 fn index_metadata_staleness_warning(indexed_at: &str) -> Option<String> {
-    let dt = DateTime::parse_from_rfc3339(indexed_at).ok()?;
-    let age = Utc::now().signed_duration_since(dt.with_timezone(&Utc));
-    let days = age.num_days();
+    let dt = symslice_core::timestamp::parse_rfc3339(indexed_at)?;
+    let age = std::time::SystemTime::now().duration_since(dt).ok()?;
+    let days = age.as_secs() / 86_400;
     if days >= 7 {
         Some(format!(
             "index metadata is {days} days old; re-run ingest_sources."

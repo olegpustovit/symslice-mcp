@@ -536,7 +536,7 @@ impl CodeService {
                 score,
                 weakest_dimension: weakest_dimension.to_string(),
                 threshold,
-                computed_at: chrono::Utc::now().to_rfc3339(),
+                computed_at: symslice_core::timestamp::now_rfc3339(),
             },
         );
         if let Some(parent) = cache_path.parent() {

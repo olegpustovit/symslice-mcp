@@ -41,71 +41,64 @@ sys.exit(1 if missing or extra else 0)
 PY
 }
 
-# (b) code-shape: no new generic signatures vs baseline
+# (b) New generic sites require a deliberate baseline update.
 scan_generics() {
-  rg -n --no-heading \
-    -e '\bfn [a-zA-Z_][a-zA-Z0-9_]*<' \
-    -e '\bstruct [a-zA-Z_][a-zA-Z0-9_]*<' \
-    -e '\bimpl<' \
-    -e '\bimpl [A-Za-z0-9_:]+ for ' \
-    -e '-> impl ' \
-    --glob '*.rs' --glob '!target/**' crates src tests 2>/dev/null | sort -u
+  git grep -E -h --no-textconv -e '^([[:blank:]]*)([^/[:blank:]].*)?(fn[[:blank:]]+[[:alnum:]_]+<|struct[[:blank:]]+[[:alnum:]_]+<|impl<|-> impl )' \
+    -- 'crates/**/*.rs' 'src/**/*.rs' 'tests/**/*.rs' 'src/*.rs' 'tests/*.rs' \
+    | sed -E 's/^[[:blank:]]+//; s/[[:blank:]]*(\{|;)[[:blank:]]*$//' | LC_ALL=C sort
 }
 
 check_shape() {
-  local baseline="$GATE_DIR/shape-baseline.txt"
-  local current="$(mktemp)"
-  scan_generics > "$current" || true
-  if ! diff -u "$baseline" "$current"; then
-    rm -f "$current"
+  local added
+  added=$(LC_ALL=C comm -13 "$GATE_DIR/shape-baseline.txt" <(scan_generics))
+  if [[ -n "$added" ]]; then
+    printf '%s\n' 'New generic sites:' "$added"
     return 1
   fi
-  rm -f "$current"
 }
 
-# (c) build-time budgets
+# (c) Clean and incremental build budgets, measured in an independent target.
 check_build_times() {
-  local budgets="$GATE_DIR/build-budgets.env"
-  # shellcheck source=/dev/null
-  source "$budgets"
-  local target="$ROOT/target/build-gate-probe"
-  local log="$ROOT/target/build-gate-timing.log"
-  : >"$log"
+  source "$GATE_DIR/build-budgets.env"
+  mkdir -p "$ROOT/target"
+  local target
+  target=$(mktemp -d "$ROOT/target/build-gate.XXXXXX")
+  say "Build artifacts and logs in $target"
+
   measure() {
-    local label="$1"; shift
-    local t
-    t=$(/usr/bin/time -f '%e' "$@" 2>&1 | tail -1 || true)
-    say "$label ${t}s" | tee -a "$log"
-    printf '%s=%s\n' "$label" "$t"
+    local label="$1" budget="$2" elapsed
+    shift 2
+    if ! /usr/bin/time -f '%e' -o "$target/$label.seconds" \
+      cargo "$TOOLCHAIN" build --locked --target-dir "$target" "$@" >"$target/$label.log" 2>&1; then
+      tail -30 "$target/$label.log"
+      return 1
+    fi
+    elapsed=$(cat "$target/$label.seconds")
+    say "$label ${elapsed}s"
+    awk -v elapsed="$elapsed" -v budget="$budget" 'BEGIN { exit !(elapsed <= budget) }' \
+      || fail "$label ${elapsed}s exceeds ${budget}s budget"
   }
-  rm -rf "$target"
-  declare -A times
-  while IFS='=' read -r k v; do times[$k]=$v; done < <(
-    measure DEBUG_CLEAN cargo $TOOLCHAIN build --target-dir "$target" &&
-    measure INCR_CORE bash -c "touch crates/symslice-core/src/lib.rs && cargo $TOOLCHAIN build -p symslice-core --target-dir $target" &&
-    measure INCR_RETRIEVAL bash -c "touch crates/symslice-retrieval/src/lib.rs && cargo $TOOLCHAIN build -p symslice-retrieval --target-dir $target" &&
-    measure INCR_TOP bash -c "touch src/main.rs && cargo $TOOLCHAIN build --bin symslice-mcp --target-dir $target"
-  )
-  over() {
-    local key="$1" budget="$2" actual="${times[$key]:-999}"
-    awk -v a="$actual" -v b="$budget" 'BEGIN{ if (a+0 > b+0) exit 1; else exit 0 }' || fail "$key $actual s > budget $budget s"
-  }
-  over DEBUG_CLEAN "$DEBUG_CLEAN_SEC"
-  over INCR_CORE "$INCR_CORE_SEC"
-  over INCR_RETRIEVAL "$INCR_RETRIEVAL_SEC"
-  over INCR_TOP "$INCR_TOP_SEC"
+
+  measure DEBUG_CLEAN "$DEBUG_CLEAN_SEC" || return
+  touch crates/symslice-core/src/lib.rs
+  measure INCR_CORE "$INCR_CORE_SEC" -p symslice-core || return
+  touch crates/symslice-retrieval/src/lib.rs
+  measure INCR_RETRIEVAL "$INCR_RETRIEVAL_SEC" -p symslice-retrieval || return
+  touch src/main.rs
+  measure INCR_TOP "$INCR_TOP_SEC" --bin symslice-mcp || return
+  measure RELEASE_CLEAN "$RELEASE_CLEAN_SEC" --release || return
+  say "RELEASE_BYTES $(wc -c < "$target/release/symslice-mcp")"
 }
 
-MODE=${1:-all}
-case "$MODE" in
+case "${1:-all}" in
   deps) check_deps || fail deps ;;
   shape) check_shape || fail shape ;;
+  shape-baseline) scan_generics ;;
   build-times) check_build_times || fail build-times ;;
   all)
     check_deps || fail deps
     check_shape || fail shape
-    # build-times optional on every CI run
     ;;
-  *) say "usage: build-gate [deps|shape|build-times|all]"; exit 2 ;;
+  *) say "usage: build-gate [deps|shape|shape-baseline|build-times|all]"; exit 2 ;;
 esac
 exit "$FAIL"

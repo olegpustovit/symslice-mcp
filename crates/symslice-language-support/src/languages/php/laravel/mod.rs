@@ -17,6 +17,7 @@ mod regex;
 mod render;
 mod routes;
 mod snapshot;
+mod table_plural;
 mod types;
 
 pub use api_client::extract_api_calls;

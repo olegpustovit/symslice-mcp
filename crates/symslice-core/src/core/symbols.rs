@@ -1,11 +1,7 @@
 use serde::{Deserialize, Serialize};
-use strum::{EnumString, IntoStaticStr};
 
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, EnumString, IntoStaticStr,
-)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
-#[strum(serialize_all = "lowercase")]
 pub enum SymbolKind {
     Function,
     Class,
@@ -19,19 +15,36 @@ pub enum SymbolKind {
 
 impl SymbolKind {
     pub fn as_str(self) -> &'static str {
-        self.into()
+        match self {
+            Self::Function => "function",
+            Self::Class => "class",
+            Self::Method => "method",
+            Self::Constant => "constant",
+            Self::Type => "type",
+            Self::Template => "template",
+            Self::Import => "import",
+            Self::Reexport => "reexport",
+        }
     }
 
     pub fn from_db(value: &str) -> Option<Self> {
-        value.parse().ok()
+        [
+            Self::Function,
+            Self::Class,
+            Self::Method,
+            Self::Constant,
+            Self::Type,
+            Self::Template,
+            Self::Import,
+            Self::Reexport,
+        ]
+        .into_iter()
+        .find(|kind| kind.as_str() == value)
     }
 }
 
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, EnumString, IntoStaticStr,
-)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-#[strum(serialize_all = "snake_case")]
 pub enum ExtractionTier {
     CuratedQueryPack,
     GenericAstFallback,
@@ -41,11 +54,23 @@ pub enum ExtractionTier {
 
 impl ExtractionTier {
     pub fn as_str(self) -> &'static str {
-        self.into()
+        match self {
+            Self::CuratedQueryPack => "curated_query_pack",
+            Self::GenericAstFallback => "generic_ast_fallback",
+            Self::ManualOverride => "manual_override",
+            Self::Profiled => "profiled",
+        }
     }
 
     pub fn from_db(value: &str) -> Option<Self> {
-        value.parse().ok()
+        [
+            Self::CuratedQueryPack,
+            Self::GenericAstFallback,
+            Self::ManualOverride,
+            Self::Profiled,
+        ]
+        .into_iter()
+        .find(|kind| kind.as_str() == value)
     }
 
     /// Coarse quality for analysis and retrieval (REFACTOR_PLAN: typed, not numeric).
@@ -62,11 +87,8 @@ impl ExtractionTier {
 }
 
 /// Structural vs heuristic contribution of indexed symbol facts (decision §3 in REFACTOR_PLAN).
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, EnumString, IntoStaticStr,
-)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-#[strum(serialize_all = "snake_case")]
 pub enum FactQuality {
     /// Curated query pack (or equivalent) with no heuristic merge in the primary path.
     TrustedStructural,
@@ -78,11 +100,21 @@ pub enum FactQuality {
 
 impl FactQuality {
     pub fn as_str(self) -> &'static str {
-        self.into()
+        match self {
+            Self::TrustedStructural => "trusted_structural",
+            Self::BaselineStructural => "baseline_structural",
+            Self::Heuristic => "heuristic",
+        }
     }
 
     pub fn from_db(value: &str) -> Option<Self> {
-        value.parse().ok()
+        [
+            Self::TrustedStructural,
+            Self::BaselineStructural,
+            Self::Heuristic,
+        ]
+        .into_iter()
+        .find(|kind| kind.as_str() == value)
     }
 
     /// Facts suitable as primary evidence for graph, dead-code, and strict quality analysis.
@@ -94,6 +126,26 @@ impl FactQuality {
         )
     }
 }
+
+macro_rules! symbol_string_conversions {
+    ($($kind:ty),+ $(,)?) => {$(
+        impl std::str::FromStr for $kind {
+            type Err = &'static str;
+
+            fn from_str(value: &str) -> Result<Self, Self::Err> {
+                Self::from_db(value).ok_or("unknown symbolic value")
+            }
+        }
+
+        impl From<$kind> for &'static str {
+            fn from(value: $kind) -> Self {
+                value.as_str()
+            }
+        }
+    )+};
+}
+
+symbol_string_conversions!(SymbolKind, ExtractionTier, FactQuality);
 
 #[cfg(test)]
 mod tests {

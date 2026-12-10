@@ -19,10 +19,10 @@ mod tests;
 
 pub use crate::query_pack_catalog::{ScmMetadata, parse_scm_header, query_files_slice};
 
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, LazyLock, OnceLock, RwLock};
 
 use anyhow::{Result, anyhow};
-use dashmap::DashMap;
+use rustc_hash::FxHashMap;
 use tracing::warn;
 
 use symslice_core::StoredSymbol;
@@ -119,18 +119,18 @@ impl ScmExtractor {
 /// Run a lazily-compiled SCM pack against `source`. Used by the default
 /// `Language::extract_symbols` impl for every curated-SCM language.
 ///
-/// The hot path is a single DashMap shard lock + string lookup — no write
-/// contention between parallel ingest workers once each language is cached.
+/// Release the cache read lock before extracting so ingest workers can run independently.
 pub fn extract_with_spec(
     language_name: &str,
     spec: &'static GrammarSpec,
     file_path: &str,
     source: &str,
 ) -> Result<Vec<StoredSymbol>> {
-    static CACHE: OnceLock<DashMap<String, Arc<ScmExtractor>>> = OnceLock::new();
-    let cache = CACHE.get_or_init(DashMap::new);
+    static CACHE: LazyLock<RwLock<FxHashMap<String, Arc<ScmExtractor>>>> =
+        LazyLock::new(RwLock::default);
 
-    if let Some(existing) = cache.get(language_name) {
+    let existing = CACHE.read().expect("SCM cache").get(language_name).cloned();
+    if let Some(existing) = existing {
         return existing.extract(file_path, source);
     }
 
@@ -146,11 +146,11 @@ pub fn extract_with_spec(
         spec.injections_scm.map(|s| s.to_string()),
     )?);
 
-    // `entry(...).or_insert_with(...)` is atomic per shard — racing callers
-    // for the same language share the winner's Arc.
-    let cached = cache
+    let cached = CACHE
+        .write()
+        .expect("SCM cache")
         .entry(language_name.to_string())
-        .or_insert_with(|| extractor)
+        .or_insert(extractor)
         .clone();
     cached.extract(file_path, source)
 }

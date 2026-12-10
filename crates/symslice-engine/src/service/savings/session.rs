@@ -102,18 +102,15 @@ impl SessionState {
     /// in `session_stats` / `session_end` so callers never see ghost
     /// warnings from prior reindex cycles.
     pub fn prune_stale_warnings(&mut self) {
-        let cutoff = chrono::Utc::now()
-            - chrono::Duration::try_seconds(STALE_WARNING_TTL_SECS)
-                .unwrap_or_else(chrono::Duration::zero);
+        let cutoff = std::time::SystemTime::now()
+            - std::time::Duration::from_secs(STALE_WARNING_TTL_SECS as u64);
         self.stale_warnings_in_flight.retain(|record| {
             if record.recorded_at.is_empty() {
                 // Pre-TTL records have no timestamp; treat as expired so a
                 // legacy ledger doesn't keep its history forever.
                 return false;
             }
-            chrono::DateTime::parse_from_rfc3339(&record.recorded_at)
-                .map(|t| t > cutoff)
-                .unwrap_or(false)
+            symslice_core::timestamp::parse_rfc3339(&record.recorded_at).is_some_and(|t| t > cutoff)
         });
     }
 }

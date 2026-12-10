@@ -8,11 +8,9 @@ build = "build.rs"
 [dependencies]
 symslice-core = { path = "../symslice-core" }
 anyhow = "1"
-dashmap = "6"
 heck = "0.5"
 rustc-hash = "2"
 path-clean = "1"
-pluralizer = "0.4"
 blake3 = "1"
 ignore = "0.4"
 jsonc-parser = { version = "0.26", features = ["serde"] }
