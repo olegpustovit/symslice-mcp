@@ -143,7 +143,7 @@ mod tests {
     #[test]
     fn is_vendored_path_matches_segments() {
         assert!(is_vendored_path(
-            "crates/symslice-retrieval/assets/embedder/potion-base-8M/tokenizer.json"
+            "crates/symslice-retrieval/assets/embedder/potion-code-16M-v2/tokenizer.json"
         ));
         assert!(is_vendored_path(
             "crates/x/tests/fixtures/code_reference/csharp/sample.cs"

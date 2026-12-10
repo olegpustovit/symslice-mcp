@@ -4,7 +4,7 @@ use std::sync::LazyLock;
 
 use crate::db;
 
-/// Dense-embedding dimension. Matches `potion-base-8M` (model2vec static).
+/// Dense-embedding dimension. Matches `potion-code-16M-v2` (model2vec static).
 /// Changing this invalidates existing vec tables — bump the migration version.
 pub const EMBEDDING_DIM: usize = 256;
 

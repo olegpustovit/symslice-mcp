@@ -232,7 +232,9 @@ fn reconcile_with(
     let registry = indexer.registry_for(&root);
     let stamp = indexer.version_stamp();
     let existing = store.file_fingerprints()?;
-    let invalidate = reextract || store.stored_extractor_version()? != stamp;
+    let model = symslice_retrieval::embedder::EMBEDDING_MODEL;
+    let model_changed = store.get_meta("embedding_model")?.as_deref() != Some(model);
+    let invalidate = reextract || model_changed || store.stored_extractor_version()? != stamp;
     let missing = if embedder.is_some() || builder.is_some() {
         store.files_missing_vectors()?
     } else {
@@ -306,6 +308,9 @@ fn reconcile_with(
     let mut embedding_failure = None;
     diagnostics.record("store_start", None, counts);
     store.write_index(&repo, &root, &indexed_at, 0, &stamp, &mut |writer| {
+        if model_changed {
+            writer.reset_symbol_embeddings(model)?;
+        }
         writer.remove_files(&removed)?;
         writer.allow_future_import_targets()?;
         std::thread::scope(|scope| -> anyhow::Result<()> {

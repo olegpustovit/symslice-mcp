@@ -361,7 +361,7 @@ mod tests {
         assert!(!is_source_file_candidate("README.rst"));
         // Data / config
         assert!(!is_source_file_candidate(
-            "crates/symslice-retrieval/assets/embedder/potion-base-8M/tokenizer.json"
+            "crates/symslice-retrieval/assets/embedder/potion-code-16M-v2/tokenizer.json"
         ));
         assert!(!is_source_file_candidate("Cargo.toml"));
         // Tree-sitter query

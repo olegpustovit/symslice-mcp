@@ -669,6 +669,11 @@ impl IndexWrite {
         Ok(())
     }
 
+    pub fn reset_symbol_embeddings(&self, model: &str) -> anyhow::Result<()> {
+        self.conn.execute("DELETE FROM vec_symbol_embeddings", [])?;
+        self.set_meta("embedding_model", model)
+    }
+
     pub fn add_vectors(
         &self,
         vectors: &[super::vector_index::OwnedVectorRow],

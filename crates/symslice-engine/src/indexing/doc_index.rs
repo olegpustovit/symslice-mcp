@@ -40,6 +40,8 @@ where
     let _writer = IndexStore::lock_writer(&db_path, &crate::rpc::check_cancelled)?;
     let store = DocStore::open(db_path)?;
     let existing = store.file_fingerprints()?;
+    let model = symslice_retrieval::embedder::EMBEDDING_MODEL;
+    let reextract = reextract || !store.has_embedding_model(model)?;
 
     let mut seen_files = FxHashSet::default();
     let mut updated_files = Vec::new();
@@ -148,7 +150,7 @@ where
         &repo,
         root,
         &indexed_at,
-        0,
+        model,
         &updated_files,
         &removed_files,
         &section_vectors,

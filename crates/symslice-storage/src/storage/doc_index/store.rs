@@ -16,13 +16,21 @@ impl DocStore {
         repo: &str,
         root_path: &Path,
         indexed_at: &str,
-        index_version: u32,
+        model: &str,
         updated_files: &[DocFileUpdate],
         removed_files: &[String],
         section_vectors: &[OwnedVectorRow],
     ) -> anyhow::Result<()> {
         let mut conn = self.open_connection()?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let same_model: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM repo_info WHERE extractor_version = ?1)",
+            [model],
+            |row| row.get(0),
+        )?;
+        if !same_model {
+            tx.execute("DELETE FROM vec_section_embeddings", [])?;
+        }
         Self::delete_removed_docs(&tx, removed_files)?;
         for file in updated_files {
             Self::replace_updated_doc_file(&tx, file)?;
@@ -36,9 +44,8 @@ impl DocStore {
             .unwrap_or(0);
         let index_version = previous
             .checked_add(1)
-            .ok_or_else(|| anyhow::anyhow!("doc index generation exhausted"))?
-            .max(index_version);
-        Self::reset_doc_repo_info(&tx, repo, root_path, indexed_at, index_version)?;
+            .ok_or_else(|| anyhow::anyhow!("doc index generation exhausted"))?;
+        Self::reset_doc_repo_info(&tx, repo, root_path, indexed_at, index_version, model)?;
         tx.commit()?;
         Ok(())
     }
@@ -100,16 +107,18 @@ impl DocStore {
         root_path: &Path,
         indexed_at: &str,
         index_version: u32,
+        model: &str,
     ) -> anyhow::Result<()> {
         tx.execute("DELETE FROM repo_info", [])?;
         tx.execute(
-            "INSERT INTO repo_info (repo, root_path, indexed_at, index_version, schema_version) VALUES (?1, ?2, ?3, ?4, ?5)",
+            "INSERT INTO repo_info (repo, root_path, indexed_at, index_version, schema_version, extractor_version) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
             params![
                 repo,
                 root_path.to_string_lossy().to_string(),
                 indexed_at,
                 index_version,
-                SCHEMA_VERSION
+                SCHEMA_VERSION,
+                model,
             ],
         )?;
         Ok(())

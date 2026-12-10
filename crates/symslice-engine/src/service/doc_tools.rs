@@ -235,7 +235,10 @@ impl CodeService {
             Ok(store) => {
                 if let Ok(root) = store.root_path()
                     && root.is_dir()
-                    && store.is_stale(&root, is_doc_file).unwrap_or(false)
+                    && (!store
+                        .has_embedding_model(symslice_retrieval::embedder::EMBEDDING_MODEL)
+                        .map_err(index_error)?
+                        || store.is_stale(&root, is_doc_file).unwrap_or(false))
                 {
                     let repo_id = normalize_repo_id(&root);
                     self.kick_off_doc_reindex(repo, repo_id, root);

@@ -35,9 +35,18 @@ use unicode_normalization_alignments::{UnicodeNormalization, char::canonical_com
 fn main() {
     let root = std::env::args_os().nth(1).unwrap();
     let retrieval = Path::new(&root).join("crates/symslice-retrieval");
-    let bundle = retrieval.join("assets/embedder/potion-base-8M");
-    let tokenizer = Tokenizer::from_file(bundle.join("tokenizer.json")).unwrap();
-    let model = StaticModel::from_pretrained(bundle, None, None, None).unwrap();
+    let bundle = retrieval.join("assets/embedder/potion-code-16M-v2");
+    let mut tokenizer = Tokenizer::from_file(bundle.join("tokenizer.json")).unwrap();
+    // Pool each text without batch-dependent padding. Keep the 512-token
+    // truncation for vectors and inspect the uncapped IDs separately.
+    let reference = std::env::current_dir().unwrap().join("reference-code-model");
+    std::fs::create_dir_all(&reference).unwrap();
+    for file in ["config.json", "model.safetensors"] {
+        std::fs::copy(bundle.join(file), reference.join(file)).unwrap();
+    }
+    tokenizer.with_padding(None).save(reference.join("tokenizer.json"), false).unwrap();
+    let model = StaticModel::from_pretrained(reference, None, None, None).unwrap();
+    tokenizer.with_truncation(None).unwrap();
     let strings = samples();
     let ids = tokenizer.encode_batch_fast(strings.clone(), false).unwrap();
     let vectors = model.encode(&strings);
@@ -64,6 +73,7 @@ fn samples() -> Vec<String> {
     let mut strings: Vec<_> = [
         "", "  \u{9}\u{d}\n", "🚀👩‍💻🔥", "ユーザー0の説明文です。", "가나다 한글",
         "[PAD]a[UNK][CLS][SEP][MASK] [pad]", "a\0�‍b",
+        "left [PAD] right [PÁD] [PaD]x [uNk] [UNK]",
         "café résumé Č Ă İ ᾯ ẞ ΣΟΣ K a᪰b",
         "a᜕〮b a↪b a⸮b a꓾b",
         "a㐀一𠀀𪜀𫝀𫤠豈丽b",
@@ -133,4 +143,5 @@ fn unicode_tables() -> String {
     output
 }
 RUST
+cd "$scratch"
 exec cargo +1.100.0 run --offline --quiet --manifest-path "$scratch/Cargo.toml" -- "$root"

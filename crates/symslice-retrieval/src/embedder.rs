@@ -6,17 +6,19 @@ use symslice_storage::EMBEDDING_DIM;
 
 use crate::static_model::StaticModel;
 
+pub const EMBEDDING_MODEL: &str = "potion-code-16M-v2@e9d2a44";
+
 const CONFIG_JSON: &[u8] = include_bytes!(concat!(
     env!("CARGO_MANIFEST_DIR"),
-    "/assets/embedder/potion-base-8M/config.json"
+    "/assets/embedder/potion-code-16M-v2/config.json"
 ));
 const TOKENIZER_JSON: &[u8] = include_bytes!(concat!(
     env!("CARGO_MANIFEST_DIR"),
-    "/assets/embedder/potion-base-8M/tokenizer.json"
+    "/assets/embedder/potion-code-16M-v2/tokenizer.json"
 ));
 const MODEL_SAFETENSORS: &[u8] = include_bytes!(concat!(
     env!("CARGO_MANIFEST_DIR"),
-    "/assets/embedder/potion-base-8M/model.safetensors"
+    "/assets/embedder/potion-code-16M-v2/model.safetensors"
 ));
 
 pub struct Embedder {
@@ -25,7 +27,7 @@ pub struct Embedder {
 
 impl Embedder {
     pub fn load() -> anyhow::Result<Self> {
-        tracing::debug!("loading bundled potion-base-8M static embedder");
+        tracing::debug!("loading bundled potion-code-16M-v2 static embedder");
         let model = StaticModel::from_bundle(CONFIG_JSON, TOKENIZER_JSON, MODEL_SAFETENSORS)
             .map_err(|e| anyhow::anyhow!("static embedder load failed: {e}"))?;
         Ok(Self { inner: model })

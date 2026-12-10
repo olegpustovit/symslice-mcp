@@ -164,6 +164,15 @@ impl DocStore {
         Ok(db::open_cached_ro(&self.ro_conn, &self.db_path)?)
     }
 
+    pub fn has_embedding_model(&self, model: &str) -> anyhow::Result<bool> {
+        let conn = self.open_read_only()?;
+        Ok(conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM repo_info WHERE extractor_version = ?1)",
+            [model],
+            |row| row.get(0),
+        )?)
+    }
+
     /// KNN over section embeddings.
     pub fn query_section_knn(&self, query: &[f32], k: usize) -> anyhow::Result<Vec<(String, f64)>> {
         use crate::storage::vector_index::{Domain, query_knn};

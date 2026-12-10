@@ -75,7 +75,14 @@ pub(super) fn run_dense_lane(
     let mut missing: Vec<&'static str> = Vec::new();
 
     if let Some(store) = code_store {
-        match store.query_symbol_knn(&qvec, k) {
+        let result = store.get_meta("embedding_model").and_then(|stamp| {
+            anyhow::ensure!(
+                stamp.as_deref() == Some(symslice_retrieval::embedder::EMBEDDING_MODEL),
+                "symbol embeddings are awaiting refresh"
+            );
+            store.query_symbol_knn(&qvec, k)
+        });
+        match result {
             Ok(hits) => {
                 symbol_hits = hits
                     .into_iter()
@@ -97,7 +104,13 @@ pub(super) fn run_dense_lane(
         }
     }
     if let Some(store) = doc_store {
-        match store.query_section_knn(&qvec, k) {
+        let result = store
+            .has_embedding_model(symslice_retrieval::embedder::EMBEDDING_MODEL)
+            .and_then(|matches| {
+                anyhow::ensure!(matches, "section embeddings are awaiting refresh");
+                store.query_section_knn(&qvec, k)
+            });
+        match result {
             Ok(hits) => {
                 section_hits = hits
                     .into_iter()

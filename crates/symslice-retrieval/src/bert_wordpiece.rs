@@ -18,6 +18,8 @@ struct WordPiece {
 struct AddedToken {
     content: String,
     id: u32,
+    normalized: bool,
+    single_word: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -40,10 +42,11 @@ impl BertWordPieceTokenizer {
 
     pub(super) fn encode(&self, mut text: &str, unk: u32) -> Vec<u32> {
         let mut ids = Vec::new();
-        // Added tokens in this bundle match literal text before BERT normalization.
+        // Isolate literal specials (such as [UNK]) before BERT normalization.
         while let Some((start, token)) = self
             .added_tokens
             .iter()
+            .filter(|token| !token.normalized)
             .filter_map(|token| text.find(&token.content).map(|start| (start, token)))
             .min_by_key(|(start, _)| *start)
         {
@@ -57,6 +60,27 @@ impl BertWordPieceTokenizer {
 
     fn encode_words(&self, text: &str, unk: u32, ids: &mut Vec<u32>) {
         let normalized = normalize(text);
+        let mut rest = normalized.as_str();
+        for token in self.added_tokens.iter().filter(|token| token.normalized) {
+            let needle = "[pad]";
+            let mut end = 0;
+            for (at, _) in rest.match_indices(&needle) {
+                let left = rest[..at].chars().next_back();
+                let right = rest[at + needle.len()..].chars().next();
+                let word = |ch: char| ch.is_alphanumeric() || ch == '_';
+                if token.single_word && (left.is_some_and(word) || right.is_some_and(word)) {
+                    continue;
+                }
+                self.encode_normalized(&rest[end..at], unk, ids);
+                ids.push(token.id);
+                end = at + needle.len();
+            }
+            rest = &rest[end..];
+        }
+        self.encode_normalized(rest, unk, ids);
+    }
+
+    fn encode_normalized(&self, normalized: &str, unk: u32, ids: &mut Vec<u32>) {
         let mut start = 0;
         let mut continuation = self.model.continuing_subword_prefix.clone();
         for (index, ch) in normalized.char_indices() {
