@@ -340,3 +340,27 @@ fn changing_alias_configuration_rebinds_unchanged_importers() {
         ["second/provider.ts"]
     );
 }
+
+#[test]
+fn full_ingest_keeps_the_generation_and_last_good_data_on_read_failure() {
+    let (_folder, root, config, _) = fixture();
+    let path = root.join("a.ts");
+    fs::write(&path, "export function keep() {}\n").unwrap();
+    let database = config.repo_db_path(&normalize_repo_id(&root));
+    let service = crate::service::CodeService::new(config).unwrap();
+    let args = serde_json::json!({"path": root, "domains": "code", "incremental": false});
+    let initial = service.dispatch("ingest_sources", args.clone()).unwrap();
+    assert_eq!(initial["ok"], true, "{initial}");
+    let store = IndexStore::open_existing(database).unwrap().unwrap();
+    let previous = store.current_index_version().unwrap();
+    fs::write(path, [0xff]).unwrap();
+    let rebuilt = service.dispatch("ingest_sources", args).unwrap();
+    assert_eq!(rebuilt["ok"], true, "{rebuilt}");
+    assert!(store.current_index_version().unwrap() > previous);
+    assert!(
+        store
+            .symbol_record("a.ts::keep#function")
+            .unwrap()
+            .is_some()
+    );
+}

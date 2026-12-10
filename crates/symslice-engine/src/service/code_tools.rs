@@ -24,12 +24,14 @@ impl CodeService {
     pub(crate) fn do_index_folder_with_warnings(
         &self,
         root: &std::path::Path,
+        reextract: bool,
     ) -> anyhow::Result<(IndexResult, Vec<Value>)> {
         let outcome = code_index::reconcile(
             &self.config,
             root,
             self.indexer(),
             Some(&self.embedder),
+            reextract,
             None,
             &crate::rpc::check_cancelled,
         )?;

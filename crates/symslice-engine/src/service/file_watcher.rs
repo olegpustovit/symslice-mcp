@@ -184,6 +184,7 @@ fn run_watcher(
             root,
             indexer,
             Some(&model),
+            false,
             selective.then_some(changed.as_slice()),
             &|| {
                 anyhow::ensure!(!stop.load(Ordering::Acquire), "watcher stopped");

@@ -139,11 +139,9 @@ impl CodeService {
         let mut reindex_guard = ReindexGuard::new(self, repo_id_for_state.clone());
 
         if !args.incremental {
-            let repo = normalize_repo_id(&path_for_index);
-            self.wipe_indexes_for_repo(&repo)?;
             warnings.push(json!({
                 "code": "FULL_REINDEX",
-                "message": "incremental=false removed existing indexes for this source before reingest.",
+                "message": "Rebuild requested for every eligible source in the selected domains.",
             }));
         }
 
@@ -152,12 +150,13 @@ impl CodeService {
         let mut last_doc: Option<crate::service::args::DocIndexResult> = None;
 
         if dom == "code" || dom == "auto" {
-            let (result, index_warnings) = self.do_index_folder_with_warnings(&path_for_index)?;
+            let (result, index_warnings) =
+                self.do_index_folder_with_warnings(&path_for_index, !args.incremental)?;
             warnings.extend(index_warnings);
             last_code = Some(result);
         }
         if dom == "docs" || dom == "auto" {
-            last_doc = Some(self.do_index_local(&path_for_index)?);
+            last_doc = Some(self.do_index_local(&path_for_index, !args.incremental)?);
         }
 
         // Suppress no-op cache bumps. Without this, the PostToolUse hook

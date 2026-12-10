@@ -10,11 +10,16 @@ use crate::{indexing::doc_index as ingest, repo_id::normalize_repo_id, savings::
 use serde_json::{Value, json};
 
 impl CodeService {
-    pub(crate) fn do_index_local(&self, root: &std::path::Path) -> anyhow::Result<DocIndexResult> {
+    pub(crate) fn do_index_local(
+        &self,
+        root: &std::path::Path,
+        reextract: bool,
+    ) -> anyhow::Result<DocIndexResult> {
         let mut embed_warning = None;
         let summary = ingest::index_local_docs_with_section_vectors(
             self.config.doc_db_path(&normalize_repo_id(root)),
             root,
+            reextract,
             |_source_id, updated_files| match self.section_vectors_for_updates(updated_files) {
                 Ok(rows) => Ok(rows),
                 Err(message) => {
@@ -193,7 +198,7 @@ impl CodeService {
         if let Some(arc) = self.shared_handle() {
             info!(repo = %repo, "spawning background auto-reindex for stale doc source");
             let states = self.reindex_states.clone();
-            std::thread::spawn(move || match arc.do_index_local(&root) {
+            std::thread::spawn(move || match arc.do_index_local(&root, false) {
                 Ok(_) => states.mark_reindex_done(&repo_id),
                 Err(error) => {
                     tracing::warn!(
@@ -206,7 +211,7 @@ impl CodeService {
             });
         } else {
             info!(repo = %repo, "auto-reindexing stale doc source (synchronous fallback)");
-            match self.do_index_local(&root) {
+            match self.do_index_local(&root, false) {
                 Ok(_) => self.reindex_states.mark_reindex_done(&repo_id),
                 Err(error) => {
                     tracing::warn!(
@@ -250,7 +255,7 @@ impl CodeService {
                         root = %root.display(),
                         "auto-indexing docs source from path"
                     );
-                    self.do_index_local(&root).map_err(|e| ToolError {
+                    self.do_index_local(&root, false).map_err(|e| ToolError {
                         category: ToolErrorCategory::Internal,
                         code: "INDEX_ERROR",
                         message: format!("Auto-indexing failed: {e:#}"),

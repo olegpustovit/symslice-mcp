@@ -21,12 +21,13 @@ use symslice_storage::source_file::{read_source, relative_path};
 use symslice_storage::storage::IndexStore;
 
 pub fn index_local_docs(db_path: PathBuf, root: &Path) -> anyhow::Result<DocIndexSummary> {
-    index_local_docs_with_section_vectors(db_path, root, |_, _| Ok(Vec::new()))
+    index_local_docs_with_section_vectors(db_path, root, false, |_, _| Ok(Vec::new()))
 }
 
 pub fn index_local_docs_with_section_vectors<F>(
     db_path: PathBuf,
     root: &Path,
+    reextract: bool,
     build_section_vectors: F,
 ) -> anyhow::Result<DocIndexSummary>
 where
@@ -98,7 +99,8 @@ where
         let modified_ns = modified_ns(&metadata.modified().unwrap_or(SystemTime::UNIX_EPOCH));
         let content_hash = blake3::hash(source.as_bytes()).to_hex().to_string();
 
-        if let Some(existing_file) = existing.get(&relative_path)
+        if !reextract
+            && let Some(existing_file) = existing.get(&relative_path)
             && existing_file.content_hash == content_hash
         {
             continue;

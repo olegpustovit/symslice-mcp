@@ -69,6 +69,7 @@ pub fn index_workspace(
         root,
         indexer,
         None,
+        false,
         None,
         &crate::rpc::check_cancelled,
     )
@@ -96,6 +97,7 @@ pub fn reindex_files(
         root,
         indexer,
         Some(&MODEL),
+        false,
         Some(changed_paths),
         &crate::rpc::check_cancelled,
     )?;
@@ -161,6 +163,7 @@ struct IndexTarget {
     root: PathBuf,
     repo: String,
     _guard: std::fs::File,
+    reextract: bool,
 }
 
 impl IndexTarget {
@@ -188,6 +191,7 @@ impl IndexTarget {
             root,
             repo,
             _guard: guard,
+            reextract: false,
         })
     }
 }
@@ -198,10 +202,12 @@ pub(crate) fn reconcile(
     root: &Path,
     indexer: &Indexer,
     embedder: Option<&EmbedderSlot>,
+    reextract: bool,
     changed: Option<&[PathBuf]>,
     checkpoint: &dyn Fn() -> anyhow::Result<()>,
 ) -> anyhow::Result<CodeIndexOutcome> {
-    let target = IndexTarget::claim(config, root, checkpoint)?;
+    let mut target = IndexTarget::claim(config, root, checkpoint)?;
+    target.reextract = reextract;
     reconcile_with(config, target, indexer, embedder, None, changed, checkpoint)
 }
 
@@ -219,12 +225,13 @@ fn reconcile_with(
         root,
         repo,
         _guard,
+        reextract,
     } = target;
     let store = IndexStore::open(db_path)?;
     let registry = indexer.registry_for(&root);
     let stamp = indexer.version_stamp();
     let existing = store.file_fingerprints()?;
-    let invalidate = store.stored_extractor_version()? != stamp;
+    let invalidate = reextract || store.stored_extractor_version()? != stamp;
     let missing = if embedder.is_some() || builder.is_some() {
         store.files_missing_vectors()?
     } else {

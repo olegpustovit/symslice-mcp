@@ -202,7 +202,6 @@ impl CodeService {
                 );
             }
         };
-        self.wipe_indexes_for_repo(sid)?;
         self.source_registry().invalidate(sid);
         let ingest = IngestSourcesArgs {
             input_kind: "local_path".to_string(),
