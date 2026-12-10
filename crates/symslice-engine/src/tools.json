@@ -71,6 +71,7 @@
         "context_lines": { "type": "integer" },
         "max_tokens": { "type": "integer" },
         "with_neighbors": { "type": "boolean" },
+        "goal": { "type": "string", "description": "Words to keep; other lines of long bodies are elided." },
         "fresh": { "type": "boolean", "description": "Full text even if unchanged." }
       }
     },

@@ -45,7 +45,7 @@ pub(super) fn compact_tool(tool: &str, args: &Value, value: &mut Value) {
     match tool {
         "outline" if args["view"] == "repo" => slim(data),
         "outline" => outline(data),
-        "read" => read(data),
+        "read" => read(data, args["goal"].as_str()),
         "references" if args["kind"] == "symbol" => references(data),
         "references" => imports(data),
         "impact" => impact(data),
@@ -106,10 +106,17 @@ fn signature(sig: &str) -> &str {
 
 // ── read ────────────────────────────────────────────────────────────────────
 
-fn read(data: &mut Value) {
+fn read(data: &mut Value, goal: Option<&str>) {
     let Value::Object(obj) = data else { return };
     if let Some(Value::Array(items)) = obj.get_mut("items") {
-        for item in items.iter_mut() { *item = read_item(item); }
+        for item in items.iter_mut() {
+            *item = read_item(item);
+            let short = goal.zip(item["text"].as_str()).and_then(|(goal, text)| goal_lines(text, goal));
+            if let Some((text, elided)) = short {
+                item["text"] = json!(text);
+                item["elided"] = json!(elided);
+            }
+        }
     }
     if let Some(Value::Array(errors)) = obj.get_mut("errors") {
         for e in errors.iter_mut() {
@@ -157,6 +164,69 @@ fn read_item(item: &Value) -> Value {
         out.insert("text".into(), text.clone());
     }
     Value::Object(out)
+}
+
+// ── goal-guided read ────────────────────────────────────────────────────────
+
+/// Bodies shorter than this are returned whole even with a goal.
+const GOAL_MIN_LINES: usize = 25;
+
+/// Keep the lines of a long body that mention the goal's words, plus the first two lines,
+/// the last line and one line of context; runs of other lines become "… N lines" markers.
+/// Returns None when nothing matches or nothing would be cut.
+fn goal_lines(text: &str, goal: &str) -> Option<(String, usize)> {
+    let words: Vec<String> = goal
+        .split(|c: char| !c.is_alphanumeric())
+        .flat_map(split_identifier)
+        .filter(|w| w.len() >= 3)
+        .collect();
+    let lines: Vec<&str> = text.lines().collect();
+    if words.is_empty() || lines.len() < GOAL_MIN_LINES {
+        return None;
+    }
+    let hits: Vec<usize> = (0..lines.len())
+        .filter(|&i| {
+            let line = lines[i].to_lowercase();
+            words.iter().any(|w| line.contains(w.as_str()))
+        })
+        .collect();
+    if hits.is_empty() {
+        return None;
+    }
+    let mut keep = vec![false; lines.len()];
+    for i in [0, 1, lines.len() - 1] { keep[i] = true; }
+    for &i in &hits {
+        for j in i.saturating_sub(1)..=(i + 1).min(lines.len() - 1) { keep[j] = true; }
+    }
+    let mut out: Vec<String> = Vec::new();
+    let (mut skipped, mut elided) = (0, 0);
+    for (i, line) in lines.iter().enumerate() {
+        if keep[i] {
+            if skipped > 0 { out.push(format!("… {skipped} lines")); }
+            skipped = 0;
+            out.push((*line).to_string());
+        } else {
+            skipped += 1;
+            elided += 1;
+        }
+    }
+    (elided > 0).then(|| (out.join("\n"), elided))
+}
+
+/// Lowercase words of an identifier: "parseExcludes_file" -> parse, excludes, file.
+fn split_identifier(word: &str) -> Vec<String> {
+    let mut parts = Vec::new();
+    let mut current = String::new();
+    let mut prev_lower = false;
+    for c in word.chars() {
+        if c == '_' || (c.is_uppercase() && prev_lower) {
+            if !current.is_empty() { parts.push(std::mem::take(&mut current)); }
+        }
+        if c != '_' { current.extend(c.to_lowercase()); }
+        prev_lower = c.is_lowercase() || c.is_ascii_digit();
+    }
+    if !current.is_empty() { parts.push(current); }
+    parts
 }
 
 // ── references ──────────────────────────────────────────────────────────────

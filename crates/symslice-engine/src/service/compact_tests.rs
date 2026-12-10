@@ -94,3 +94,22 @@ fn envelope_keeps_partial_confidence_and_unique_warning_codes() {
     compact_envelope(&mut failed, false);
     assert_eq!(failed, json!({"ok": false, "_meta": {"error_category": "not_found"}, "error": {"code": "NOT_FOUND"}}));
 }
+
+#[test]
+fn a_goal_keeps_matching_lines_of_long_bodies_with_elision_markers() {
+    let body: Vec<String> = (1..=40).map(|i| match i {
+        1 => "fn run(args: &Args) -> Result<()> {".to_string(),
+        20 => "    let stats = print_stats(&args)?;".to_string(),
+        40 => "}".to_string(),
+        n => format!("    step_{n}();"),
+    }).collect();
+    let mut answer = json!({"ok": true, "data": {"items": [{"id": "a.rs::run#function", "line": 1, "end_line": 40, "source": body.join("\n")}]}});
+    compact_tool("read", &json!({"goal": "printStats"}), &mut answer);
+    let item = &answer["data"]["items"][0];
+    assert_eq!(item["text"], "fn run(args: &Args) -> Result<()> {\n    step_2();\n… 16 lines\n    step_19();\n    let stats = print_stats(&args)?;\n    step_21();\n… 18 lines\n}");
+    assert_eq!(item["elided"], 34);
+    // Short bodies and goals that match nothing come back whole.
+    let mut miss = json!({"ok": true, "data": {"items": [{"id": "a.rs::run#function", "line": 1, "end_line": 40, "source": body.join("\n")}]}});
+    compact_tool("read", &json!({"goal": "zzz_absent"}), &mut miss);
+    assert!(miss["data"]["items"][0].get("elided").is_none());
+}
