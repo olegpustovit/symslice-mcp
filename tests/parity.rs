@@ -25,6 +25,7 @@ fn check(route: Route, operations: &[Mutation], strict: bool) -> Result<(), (usi
     let store = IndexStore::open(actual.db.clone()).unwrap();
     let indexer = Arc::new(Indexer::new());
     let _watcher = matches!(route, Route::Watcher).then(|| actual.start_watcher(&tree));
+    let ingest_service = matches!(route, Route::Ingest).then(|| actual.service());
     for (step, &operation) in operations.iter().enumerate() {
         let changed = tree.apply(operation);
         let updated = match route {
@@ -38,7 +39,7 @@ fn check(route: Route, operations: &[Mutation], strict: bool) -> Result<(), (usi
             )
             .map(|_| ())
             .map_err(|error| error.to_string()),
-            Route::Ingest => ingest(&actual.service(), &tree.root, true).map(|_| ()),
+            Route::Ingest => ingest(ingest_service.as_ref().unwrap(), &tree.root, true).map(|_| ()),
             Route::Watcher => actual.barrier(&tree, step + 1, false),
         };
         updated.map_err(|error| (step, error))?;
