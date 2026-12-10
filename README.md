@@ -14,9 +14,9 @@ macOS and Linux, one line:
 curl -fsSL https://github.com/olegpustovit/symslice-mcp/releases/latest/download/install.sh | sh
 ```
 
-The installer picks the right build for your system (Linux x86_64/arm64, macOS Intel/Apple Silicon), checks its SHA-256 checksum and installs `symslice-mcp` into `~/.local/bin`. No Rust needed. On Windows, run it inside [WSL](https://learn.microsoft.com/windows/wsl/install).
+The installer picks the right build for your system (Linux x86_64/arm64, macOS Intel/Apple Silicon), checks its SHA-256 checksum, installs `symslice-mcp` into `~/.local/bin` and registers it with Claude Code and Codex when they are installed (set `SYMSLICE_NO_REGISTER=1` to skip). No Rust needed. On Windows, run it inside [WSL](https://learn.microsoft.com/windows/wsl/install).
 
-## Get started in four steps
+## Get started in three steps
 
 **1. Install** with the command above.
 
@@ -27,14 +27,9 @@ echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.zshrc   # or ~/.bashrc
 symslice-mcp --version
 ```
 
-**3. Index your repository** once. This makes the first request fast; while the server runs it refreshes the index as files change:
+There is no indexing step. The server indexes the workspace (the agent's project root, or the git root it starts in) in the background when the agent connects; until the index is ready, answers come from the current files and carry `"index": "building"`.
 
-```sh
-cd /path/to/your/repo
-symslice-mcp ingest .
-```
-
-**4. Connect your coding agent.** The easiest way is agentpack, which sets Symslice up for every agent at once. Or pick your agent below.
+**3. Connect your coding agent.** The installer already did this for Claude Code and Codex. The easiest way is agentpack, which sets Symslice up for every agent at once. Or pick your agent below.
 
 ### With agentpack (all agents at once)
 
@@ -56,20 +51,20 @@ The plugin registers the Symslice server for Claude Code, Codex, Cursor, OpenCod
 
 ### Claude Code
 
-Run in your repository:
+Once, from any folder:
 
 ```sh
-claude mcp add --transport stdio --scope local symslice -- "$HOME/.local/bin/symslice-mcp" serve --workspace "$PWD"
+claude mcp add --transport stdio --scope user symslice -- "$HOME/.local/bin/symslice-mcp"
 ```
 
 Restart Claude Code and check `/mcp`.
 
 ### Codex
 
-Run in your repository:
+Once, from any folder:
 
 ```sh
-codex mcp add symslice -- "$HOME/.local/bin/symslice-mcp" serve --workspace "$PWD"
+codex mcp add symslice -- "$HOME/.local/bin/symslice-mcp"
 ```
 
 Restart Codex and check `codex mcp list`.

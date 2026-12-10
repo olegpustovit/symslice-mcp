@@ -122,3 +122,38 @@ fn inside(root: &Path, rel: &str) -> Result<PathBuf, ToolError> {
 fn not_found(message: String) -> ToolError {
     ToolError::new(ToolErrorCategory::NotFound, "NOT_FOUND", message, json!({}))
 }
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use crate::config::AppConfig;
+    use crate::service::CodeService;
+
+    #[test]
+    fn answers_from_current_files_before_the_index_exists() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("repo");
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        std::fs::write(root.join("src/lib.rs"), "pub fn needle_live() -> u32 {
+    7
+}
+").unwrap();
+        std::fs::write(dir.path().join("secret.rs"), "x").unwrap();
+        let svc = CodeService::new(AppConfig::new(dir.path().join("index"))).unwrap();
+        svc.set_workspace(root);
+
+        let found = svc.dispatch("search", json!({"query": "needle_live"})).unwrap();
+        assert_eq!(found["index"], "building");
+        assert_eq!(found["data"]["items"][0]["symbol"], "src/lib.rs::needle_live#function", "{found}");
+
+        let outline = svc.dispatch("outline", json!({"view": "file", "path": "src/lib.rs"})).unwrap();
+        assert_eq!(outline["data"]["items"][0]["symbols"][0]["name"], "needle_live", "{outline}");
+
+        let read = svc.dispatch("read", json!({"refs": ["src/lib.rs::needle_live#function", "src/lib.rs:2", "../secret.rs"]})).unwrap();
+        let items = &read["data"]["items"];
+        assert!(items[0]["text"].as_str().unwrap().starts_with("pub fn needle_live"), "{read}");
+        assert_eq!(items[1]["text"], "    7");
+        assert_eq!(items[2]["error"]["code"], "PATH_OUTSIDE_WORKSPACE");
+    }
+}

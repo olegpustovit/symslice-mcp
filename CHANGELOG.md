@@ -1,5 +1,20 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- The MCP server is a small blocking stdio loop (rmcp, tokio, jsonschema and clap removed). It negotiates the
+  protocol version, sends short usage instructions, honours `notifications/cancelled`, and its per-tool deadlines
+  cover queue wait and run time and cancel the timed-out work.
+- No setup step: with no `--workspace`, the workspace is the client's MCP root, else the nearest git root above the
+  start folder; git worktrees get separate indexes. The index builds in the background at connect; until it is
+  ready, `search`, `outline view=file` and `read` answer from the current files and mark it with
+  `"index": "building"`, and `references`, `impact`, `health` and `outline view=repo` wait for it.
+- `install.sh` registers the binary with Claude Code and Codex by absolute path (`SYMSLICE_NO_REGISTER=1` skips it).
+- Tool argument checks are hand-written against `tools.json`; legacy internal tools no longer expand shorthand
+  ref strings into objects. All CLI subcommands and flags are kept.
+
 ## v0.2.0 — 2026-10-23
 
 ### Changed

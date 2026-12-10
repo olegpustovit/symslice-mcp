@@ -13,7 +13,6 @@ agentpack sync
 ## Requirements
 
 - `symslice-mcp` binary on PATH
-- An indexed repository (`symslice-mcp ingest .`)
 
 ## What's included
 

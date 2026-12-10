@@ -141,7 +141,7 @@ fn pipeline(blocking_stdio: bool) {
                 .env("SYMSLICE_INDEX_DIR", workspace.path().join("index"))
                 .env(
                     "RUST_LOG",
-                    "rmcp=trace,symslice_mcp=info,symslice_mcp::stdio_io=trace",
+                    "symslice_mcp=info,symslice_engine::rpc=trace",
                 )
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped())

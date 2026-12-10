@@ -53,9 +53,14 @@ done
 cp "$TEST_DOWNLOADS/${url##*/}" "$destination"
 ''')
     (mock_bin / 'curl').chmod(0o755)
+    calls = root / 'agent-calls'
+    for agent in ('claude', 'codex'):
+        (mock_bin / agent).write_text(f'#!/bin/sh\nprintf "{agent} %s\\n" "$*" >> "$AGENT_CALLS"\n')
+        (mock_bin / agent).chmod(0o755)
     destination = root / 'install path with spaces'
     env = {**os.environ, 'PATH': f'{mock_bin}{os.pathsep}{os.environ["PATH"]}',
-           'TEST_DOWNLOADS': str(downloads), 'SYMSLICE_INSTALL_DIR': str(destination)}
+           'TEST_DOWNLOADS': str(downloads), 'SYMSLICE_INSTALL_DIR': str(destination),
+           'AGENT_CALLS': str(calls)}
     def install(version='v0.2.0'):
         return subprocess.run(['sh', str(installer), version], env=env, text=True, capture_output=True, timeout=20)
 
@@ -65,6 +70,9 @@ cp "$TEST_DOWNLOADS/${url##*/}" "$destination"
     assert installed.read_bytes() == payload.read_bytes()
     assert subprocess.check_output([str(installed), '--version'], text=True).strip() == 'symslice-mcp 0.2.0'
     # An update corrupted in transit must fail without removing the working binary.
+    registered = calls.read_text().splitlines()
+    assert f'claude mcp add --transport stdio --scope user symslice -- {installed}' in registered, registered
+    assert f'codex mcp add symslice -- {installed}' in registered, registered
     before = installed.read_bytes()
     archive.write_bytes(archive.read_bytes() + b'corrupt-download')
     result = install()
@@ -75,4 +83,4 @@ cp "$TEST_DOWNLOADS/${url##*/}" "$destination"
     assert installed.read_bytes() == before
     env['SYMSLICE_INSTALL_DIR'] = 'relative/path'
     assert install().returncode != 0, 'relative installation path accepted'
-    print('PASS: native install, path with spaces, checksum tampering, failed-update preservation, invalid inputs')
+    print('PASS: native install, path with spaces, checksum tampering, failed-update preservation, invalid inputs, agent registration')

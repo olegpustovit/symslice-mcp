@@ -86,7 +86,7 @@ pub fn coerce_and_validate(tool: &str, mut arguments: Value) -> Result<Value, To
 }
 
 fn check_value(value: &mut Value, schema: &Value, pointer: &str) -> Result<(), (String, String)> {
-    let kind = schema["type"].as_str().expect("only explicit types in tools.json");
+    let Some(kind) = schema["type"].as_str() else { return Ok(()) };
     if let Some(raw) = value.as_str() {
         let promoted = match kind {
             "boolean" => raw.parse::<bool>().ok().map(Value::from),

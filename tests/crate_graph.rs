@@ -126,8 +126,7 @@ fn workspace_crate_dependency_invariants_hold() {
         );
     }
 
-    // Root binary depends on engine. The MCP protocol layer is now `rmcp`
-    // (external crate), so there's no internal workspace member for it.
+    // Root binary depends on engine, which also owns the stdio MCP loop.
     let root_deps = ws_deps("symslice-mcp");
     let required = "symslice-engine";
     assert!(

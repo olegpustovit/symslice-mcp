@@ -163,10 +163,8 @@ pub fn serve(
     drop(session);
     drop(events_rx);
     for worker in workers { worker.join().map_err(|_| anyhow::anyhow!("MCP worker panicked"))?; }
-    if let Some((cancel, index)) = warm {
-        cancel.stop();
-        index.join().map_err(|_| anyhow::anyhow!("workspace worker panicked"))?;
-    }
+    // A cold index build can outlast the client; stop it but do not wait.
+    if let Some((cancel, _index)) = warm { cancel.stop(); }
     if io_result.is_ok() { let _ = reader.join(); }
     let out_result = writer.join().map_err(|_| anyhow::anyhow!("MCP writer panicked"))?;
     service.config().checkpoint_all_wal();
@@ -310,8 +308,8 @@ impl Session<'_> {
     }
 
     fn submit(&mut self, at: Instant, id: &Value, params: &Value) {
-        let args = &params["arguments"];
-        let Some(tool) = params["name"].as_str().filter(|_| args.is_null() || args.is_object()) else {
+        let args = if params["arguments"].is_null() { json!({}) } else { params["arguments"].clone() };
+        let Some(tool) = params["name"].as_str().filter(|_| args.is_object()) else {
             self.send(rpc_error(id, -32602, "tools/call requires a name and object arguments"));
             return;
         };
@@ -324,10 +322,10 @@ impl Session<'_> {
             self.send(tool_result(id, tool_error(tool, "BUSY", "tool queue is full; retry".into(), json!({}))));
             return;
         }
-        let budget_ms = registry::timeout_ms(tool);
+        let budget_ms = budget(tool, &args);
         let cancel = Arc::new(Cancellation::new((budget_ms > 0).then(|| at + Duration::from_millis(budget_ms))));
         self.active.insert(key, Active { id: id.clone(), tool: tool.into(), budget_ms, cancel: cancel.clone(), answered: false });
-        let job = Job { id: id.clone(), tool: tool.into(), args: args.clone(), cancel };
+        let job = Job { id: id.clone(), tool: tool.into(), args, cancel };
         if self.roots_by.is_some() {
             self.waiting.push(job);
         } else {
@@ -342,7 +340,7 @@ impl Session<'_> {
 fn run_job(service: &CodeService, job: &Job) -> Option<Value> {
     let _scope = job.cancel.enter();
     if job.cancel.stopped() { return None; }
-    let outcome = catch_unwind(AssertUnwindSafe(|| service.dispatch(&job.tool, job.args.clone())));
+    let outcome = catch_unwind(AssertUnwindSafe(|| dispatch(service, &job.tool, job.args.clone())));
     if job.cancel.stopped() { return None; }
     Some(match outcome {
         Ok(Ok(payload)) => tool_result(&job.id, payload),
@@ -353,6 +351,22 @@ fn run_job(service: &CodeService, job: &Job) -> Option<Value> {
         }
     })
 }
+
+#[cfg(not(test))]
+fn dispatch(service: &CodeService, tool: &str, args: Value) -> anyhow::Result<Value> {
+    service.dispatch(tool, args)
+}
+
+#[cfg(not(test))]
+fn budget(tool: &str, _args: &Value) -> u64 {
+    registry::timeout_ms(tool)
+}
+
+#[cfg(test)]
+#[path = "rpc_tests.rs"]
+mod tests;
+#[cfg(test)]
+use tests::{budget, dispatch};
 
 fn result(id: &Value, value: Value) -> Value {
     json!({"jsonrpc":"2.0", "id":id, "result":value})

@@ -3,7 +3,7 @@
 // + `[[test]] name = "integration"` block in the root Cargo.toml.
 //
 // Adding a new integration test:
-//   1. Create tests/my_feature.rs with your `#[test]` / `#[tokio::test]` fns.
+//   1. Create tests/my_feature.rs with your `#[test]` fns.
 //   2. Add one line here:  #[path = "my_feature.rs"] mod my_feature;
 //
 // Nextest output still addresses each test individually, e.g.

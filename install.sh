@@ -46,5 +46,24 @@ cp "$work_dir/symslice-mcp" "$staged"
 chmod 755 "$staged"
 mv -f "$staged" "$install_dir/symslice-mcp"
 staged=
-printf 'Installed %s at %s/symslice-mcp\n' "$version" "$install_dir"
-printf 'Use this absolute executable path in your MCP client configuration.\n'
+bin="$install_dir/symslice-mcp"
+printf 'Installed %s at %s\n' "$version" "$bin"
+# Register with the agents found on PATH (user scope). The server picks the
+# workspace from the client's roots or the git root it starts in.
+[ "${SYMSLICE_NO_REGISTER:-}" = 1 ] && exit 0
+if command -v claude >/dev/null; then
+  claude mcp remove --scope user symslice >/dev/null 2>&1 || true
+  if claude mcp add --transport stdio --scope user symslice -- "$bin" >/dev/null; then
+    echo 'Registered with Claude Code.'
+  else
+    echo "Claude Code registration failed; run: claude mcp add --scope user symslice -- \"$bin\"" >&2
+  fi
+fi
+if command -v codex >/dev/null; then
+  codex mcp remove symslice >/dev/null 2>&1 || true
+  if codex mcp add symslice -- "$bin" >/dev/null; then
+    echo 'Registered with Codex.'
+  else
+    echo "Codex registration failed; run: codex mcp add symslice -- \"$bin\"" >&2
+  fi
+fi
