@@ -443,6 +443,19 @@ pub fn workspace_crates_from_root(root: &Path) -> FxHashMap<String, String> {
     out
 }
 
+/// Skip manifest discovery in a source inventory without Rust files.
+pub fn workspace_crates_from_source_paths<'a>(
+    root: &Path,
+    sources: &mut dyn Iterator<Item = &'a str>,
+) -> FxHashMap<String, String> {
+    for path in sources {
+        if path.ends_with(".rs") {
+            return workspace_crates_from_root(root);
+        }
+    }
+    FxHashMap::default()
+}
+
 /// Same as [`workspace_crates_from_root`] but also returns `src/bin/*.rs`
 /// files — implicit `[[bin]]` targets that cargo auto-discovers.
 pub fn workspace_bin_targets_from_root(root: &Path) -> Vec<String> {

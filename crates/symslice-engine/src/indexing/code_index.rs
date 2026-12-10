@@ -280,13 +280,13 @@ fn reconcile_with(
         } else {
             None
         };
-        let info = info.unwrap_or_else(|| {
-            resolution_inputs(&root, &|| {
-                store
-                    .all_file_paths()
-                    .is_ok_and(|paths| paths.iter().any(|path| path.ends_with(".rs")))
-            })
-        });
+        let info = match info {
+            Some(info) => info,
+            None => resolution_inputs(
+                &root,
+                &mut store.all_file_paths()?.iter().map(String::as_str),
+            ),
+        };
         let same =
             store.get_meta("import_resolution_hash")?.as_deref() == Some(&resolution_hash(&info)?);
         resolution = same.then_some(info);
@@ -340,12 +340,10 @@ fn reconcile_with(
     };
     checkpoint()?;
     let resolution = resolution.unwrap_or_else(|| {
-        resolution_inputs(&root, &|| {
-            inventory
-                .files
-                .iter()
-                .any(|file| file.relative.ends_with(".rs"))
-        })
+        resolution_inputs(
+            &root,
+            &mut inventory.files.iter().map(|file| file.relative.as_str()),
+        )
     });
     let resolution_json = serde_json::to_string(&resolution)?;
     let resolution_hash = blake3::hash(resolution_json.as_bytes())
@@ -835,16 +833,16 @@ fn skip_source(root: &Path, relative: &str, path: &Path, name: &str, size: u64) 
 
 type ResolutionInputs = (BTreeMap<String, Vec<String>>, BTreeMap<String, String>);
 
-fn resolution_inputs(root: &Path, has_rust: &dyn Fn() -> bool) -> ResolutionInputs {
+fn resolution_inputs<'a>(
+    root: &Path,
+    sources: &mut dyn Iterator<Item = &'a str>,
+) -> ResolutionInputs {
     let aliases = symslice_language_support::builtin_registry()
         .get(symslice_language_support::TYPESCRIPT)
         .map(|language| language.path_aliases(root))
         .unwrap_or_default();
-    let workspace_crates = if has_rust() {
-        symslice_language_support::packages::workspace_crates_from_root(root)
-    } else {
-        FxHashMap::default()
-    };
+    let workspace_crates =
+        symslice_language_support::packages::workspace_crates_from_source_paths(root, sources);
     (
         aliases.into_iter().collect(),
         workspace_crates.into_iter().collect(),

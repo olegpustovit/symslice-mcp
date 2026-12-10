@@ -54,7 +54,9 @@ impl SavingsLedger {
         }
         let total = state.total_tokens_saved;
         let total_cost = round_cost_map(state.total_cost_avoided.clone());
-        self.store(&state)?;
+        if delta != 0 {
+            self.store(&state)?;
+        }
         Ok((total, total_cost))
     }
 
@@ -315,6 +317,35 @@ impl SavingsLedger {
         let bytes = serde_json::to_vec_pretty(state).map_err(io::Error::other)?;
         fs::write(&tmp_path, bytes)?;
         fs::rename(tmp_path, &self.path)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn zero_savings_does_not_create_a_ledger() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("savings.json");
+        let ledger = SavingsLedger::new(path.clone());
+        assert_eq!(ledger.record(0).unwrap().0, 0);
+        assert!(!path.exists());
+        ledger
+            .record_tool_call(ToolCallRecord {
+                tool: "health",
+                tokens_saved: 0,
+                timing_ms: 0.1,
+                ok: true,
+                source_id: None,
+                impact_analysis: None,
+                variant: None,
+            })
+            .unwrap();
+        assert_eq!(
+            ledger.current_session().unwrap().per_tool["health"].calls,
+            1
+        );
     }
 }
 

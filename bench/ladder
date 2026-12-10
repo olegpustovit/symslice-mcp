@@ -20,7 +20,7 @@ import subprocess
 from tempfile import TemporaryDirectory
 from time import perf_counter, sleep
 
-from mcp_stdio import Session
+from mcp_stdio import McpToolError, Session
 
 
 BENCH = Path(__file__).resolve().parent
@@ -92,26 +92,38 @@ def ready_outline(mcp, path):
         sleep(0.05)
 
 
+def query_pending(label, response):
+    if label == "health":
+        return response["data"].get("status") == "computing"
+    if label == "search_nl":
+        return any(w == "NL_DEGRADED" or isinstance(w, dict) and w.get("code") == "NL_DEGRADED"
+                   for w in response.get("warnings", []))
+    return False
+
+
 def warm_query(mcp, label, tool, args):
+    if label not in ("health", "search_nl"):
+        mcp.call(tool, args)
+        return {}
     start = perf_counter()
     deadline = start + 120
     first_ms = None
+    warm_timeouts = 0
     while True:
-        response, elapsed = mcp.call(tool, args)
-        if first_ms is None:
-            first_ms = elapsed
-        if label == "health":
-            pending = response["data"].get("status") == "computing"
-        elif label == "search_nl":
-            warnings = response.get("warnings", [])
-            pending = any(w == "NL_DEGRADED" or isinstance(w, dict) and w.get("code") == "NL_DEGRADED"
-                          for w in warnings)
+        try:
+            response, elapsed = mcp.call(tool, args)
+        except McpToolError as error:
+            if error.code != "TIMEOUT":
+                raise
+            warm_timeouts += 1
         else:
-            pending = False
-        if not pending:
-            return {"first_ms": first_ms, "ready_seconds": perf_counter() - start} if label in ("health", "search_nl") else {}
+            if first_ms is None and not warm_timeouts:
+                first_ms = elapsed
+            if not query_pending(label, response):
+                return {"first_ms": first_ms, "ready_seconds": perf_counter() - start,
+                        "warm_timeouts": warm_timeouts}
         if perf_counter() > deadline:
-            raise RuntimeError(f"{label} remained pending after 120 seconds")
+            raise RuntimeError(f"{label} remained pending after 120 seconds ({warm_timeouts} timeouts)")
         sleep(0.25)
 
 
@@ -176,7 +188,10 @@ def measure(binary, source, name, cold_timeout):
                 try:
                     warm = warm_query(mcp, label, tool, args)
                     for _ in range(SAMPLES):
-                        samples.append(mcp.call(tool, args)[1])
+                        response, elapsed = mcp.call(tool, args)
+                        if query_pending(label, response):
+                            raise RuntimeError(f"{label} became pending during timed samples")
+                        samples.append(elapsed)
                 except (RuntimeError, Empty) as error:
                     row["tools"][label] = {"status": "error", "samples": len(samples),
                                            "reason": str(error)[:1000] or "MCP read timed out"}

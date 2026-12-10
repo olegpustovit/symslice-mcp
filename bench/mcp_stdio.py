@@ -7,6 +7,12 @@ from threading import Thread
 from time import perf_counter
 
 
+class McpToolError(RuntimeError):
+    def __init__(self, tool, arguments, payload):
+        super().__init__(f"{tool} {arguments}: {payload}")
+        self.code = payload.get("error", {}).get("code")
+
+
 class Session:
     def __init__(self, command, repo, env):
         self.process = subprocess.Popen(
@@ -68,5 +74,5 @@ class Session:
         result, milliseconds = self.rpc("tools/call", {"name": name, "arguments": arguments})
         payload = json.loads(result["content"][0]["text"])
         if result.get("isError") or not payload["ok"]:
-            raise RuntimeError(f"{name} {arguments}: {payload}")
+            raise McpToolError(name, arguments, payload)
         return payload, milliseconds
