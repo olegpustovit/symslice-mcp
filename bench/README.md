@@ -12,6 +12,8 @@ SQLite, including the watcher debounce and up to 10 ms of observation lag.
 Tool timing covers 20 sequential stdio MCP round trips after index publication
 and one warm-up per tool. Session-memory stubs are disabled.
 The p95 is the nearest-rank sample. Comparisons require matching fixture commits.
+Component sizes use SQLite dbstat after the timed calls and edit. The main
+database size and total on-disk footprint are recorded immediately after ingest.
 A killed run has no completed performance sample. Tool errors report their
 sample count and reason. A comparison fails if a previously measured metric
 is missing.

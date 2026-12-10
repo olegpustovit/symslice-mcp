@@ -92,6 +92,28 @@ def ready_outline(mcp, path):
         sleep(0.05)
 
 
+def index_components(database):
+    groups = {}
+    with sqlite3.connect(f"file:{database}?mode=ro", uri=True) as db:
+        for name, count in db.execute("SELECT name, SUM(pgsize) FROM dbstat GROUP BY name"):
+            if "vec_symbol_embeddings" in name:
+                group = "vectors"
+            elif name.startswith("symbol_fts"):
+                group = "text_index"
+            elif name == "symbols" or "symbols_" in name:
+                group = "symbols_and_lookup_indexes"
+            elif "reachability_edges" in name or "dependency_edges" in name:
+                group = "edges"
+            elif "dispatch_" in name:
+                group = "dispatch"
+            elif any(table in name for table in ("symbol_refs", "ref_files", "import_targets")):
+                group = "references"
+            else:
+                group = "other"
+            groups[group] = groups.get(group, 0) + count
+    return groups
+
+
 def measure(binary, source, name):
     path, symbol, kind, query = CASES[name]
     sha = git(source, "rev-parse", "HEAD")
@@ -143,6 +165,10 @@ def measure(binary, source, name):
                 row["one_file_seconds"] = wait_for_edit(repo, path, db)
             except RuntimeError as error:
                 row["one_file_status"] = str(error)
+        try:
+            row["index_components_bytes"] = index_components(db)
+        except sqlite3.OperationalError as error:
+            row["index_components_status"] = str(error)
         return row
 
 
