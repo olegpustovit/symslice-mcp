@@ -467,6 +467,7 @@ impl Session<'_> {
 
 fn run_job(service: &CodeService, job: &Job) -> Option<Value> {
     let _scope = job.cancel.enter();
+    let _memory = job.memory.enter();
     if job.cancel.stopped() {
         return None;
     }

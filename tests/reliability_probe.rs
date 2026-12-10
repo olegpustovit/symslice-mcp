@@ -191,7 +191,10 @@ const FROZEN_META_KEYS: &[&str] = &["confidence", "timing_ms", "tokens_saved", "
 /// Assert that `_meta`, when present, carries only the frozen keys and no timings.
 fn assert_envelope_frozen(label: &str, response: &Value) {
     let empty = serde_json::Map::new();
-    let meta = response.get("_meta").and_then(Value::as_object).unwrap_or(&empty);
+    let meta = response
+        .get("_meta")
+        .and_then(Value::as_object)
+        .unwrap_or(&empty);
     let allowed: BTreeSet<&str> = FROZEN_META_KEYS.iter().copied().collect();
     let actual: BTreeSet<String> = meta.keys().cloned().collect();
     for key in &actual {
@@ -237,7 +240,10 @@ fn data(response: &Value) -> &Value {
 fn probe_search_keyword_returns_well_formed_items() {
     let env = build_env();
     let r = env
-        .call("search", json!({ "query": "FactQuality", "diagnostics": true }))
+        .call(
+            "search",
+            json!({ "query": "FactQuality", "diagnostics": true }),
+        )
         .unwrap();
     assert!(r["ok"].as_bool().unwrap(), "search failed: {r:?}");
     assert_envelope_frozen("search", &r);
@@ -253,7 +259,10 @@ fn probe_search_keyword_returns_well_formed_items() {
 fn probe_search_fuzzy_merges_into_items() {
     let env = build_env();
     let r = env
-        .call("search", json!({ "query": "FactQwality", "fuzzy": true, "diagnostics": true }))
+        .call(
+            "search",
+            json!({ "query": "FactQwality", "fuzzy": true, "diagnostics": true }),
+        )
         .unwrap();
     assert!(r["ok"].as_bool().unwrap(), "search fuzzy failed: {r:?}");
     assert_envelope_frozen("search.fuzzy", &r);
@@ -268,15 +277,11 @@ fn probe_search_fuzzy_merges_into_items() {
 fn probe_outline_repo_meets_perf_budget() {
     let env = build_env();
     // Cold call.
-    let r1 = env
-        .call("outline", json!({ "view": "repo" }))
-        .unwrap();
+    let r1 = env.call("outline", json!({ "view": "repo" })).unwrap();
     assert!(r1["ok"].as_bool().unwrap(), "outline cold failed: {r1:?}");
     assert_envelope_frozen("outline.repo.cold", &r1);
     // Warm call — must hit the cache (P2.4).
-    let r2 = env
-        .call("outline", json!({ "view": "repo" }))
-        .unwrap();
+    let r2 = env.call("outline", json!({ "view": "repo" })).unwrap();
     assert!(r2["ok"].as_bool().unwrap(), "outline warm failed: {r2:?}");
     let t = r2["_probe_ms"].as_f64().unwrap();
     assert!(
@@ -324,10 +329,15 @@ fn probe_references_kind_symbol_uses_identifier_field() {
     assert_tier("references.symbol", &r, TIER_DEFAULT_COLD_MS);
     // P2.1: the answer names the searched identifier once; rows are grouped by file.
     assert_eq!(data(&r)["identifier"], "FactQuality", "{r}");
-    let files = data(&r)["files"].as_object().unwrap_or_else(|| panic!("{r}"));
+    let files = data(&r)["files"]
+        .as_object()
+        .unwrap_or_else(|| panic!("{r}"));
     for rows in files.values() {
         for row in rows.as_array().unwrap() {
-            assert!(row[0].is_u64() && matches!(row[2].as_str(), Some("def" | "use")), "{row}");
+            assert!(
+                row[0].is_u64() && matches!(row[2].as_str(), Some("def" | "use")),
+                "{row}"
+            );
         }
     }
     // Weak hits appear only with include_weak=true.
@@ -567,7 +577,10 @@ fn diagnostic_importers_caps_heuristic_guesses_without_resolved_claims() {
             json!({"kind":"importers", "path":"target.py", "limit":20}),
         )
         .unwrap();
-    assert!(!r["data"]["importers"].to_string().contains("mentions.py"), "{r}");
+    assert!(
+        !r["data"]["importers"].to_string().contains("mentions.py"),
+        "{r}"
+    );
 }
 
 #[test]
@@ -592,7 +605,10 @@ fn diagnostic_reference_and_impact_exclude_comment_string_only_files() {
     let files = r["data"]["files"].as_object().unwrap();
     assert!(!files.contains_key("mentions.py"), "{r}");
     assert!(files.contains_key("caller.py"), "{r}");
-    assert!(files.contains_key("caller2.py"), "top-level code missing: {r}");
+    assert!(
+        files.contains_key("caller2.py"),
+        "top-level code missing: {r}"
+    );
     let r = env
         .call(
             "impact",
@@ -701,9 +717,7 @@ fn diagnostic_index_scope_and_failed_reads_are_explicit() {
 #[test]
 fn diagnostic_test_gaps_describes_static_proxy_not_test_absence() {
     let env = build_env();
-    let dead = env
-        .call("health", json!({"analysis":"dead_code"}))
-        .unwrap();
+    let dead = env.call("health", json!({"analysis":"dead_code"})).unwrap();
     assert_eq!(
         dead["_meta"]["confidence"], "heuristic",
         "coverage annotation upgraded evidence: {dead}"
@@ -712,9 +726,7 @@ fn diagnostic_test_gaps_describes_static_proxy_not_test_absence() {
         dead["warnings"].to_string().contains("INDEX_SCOPE_ONLY"),
         "{dead}"
     );
-    let r = env
-        .call("health", json!({"analysis":"test_gaps"}))
-        .unwrap();
+    let r = env.call("health", json!({"analysis":"test_gaps"})).unwrap();
     assert_eq!(r["ok"], true, "{r}");
     assert_eq!(
         r["data"]["evidence"]["basis"], "heuristic_test_file_dependency_graph",
@@ -781,8 +793,15 @@ fn diagnostic_import_resolution_guesses_stay_out_of_resolved_and_strict_graphs()
             json!({"kind":"imports","path":"mix.ts","limit":1}),
         )
         .unwrap();
-    assert_eq!(capped["data"]["imports"], json!({"": ["ui.ts"]}), "{capped}");
-    assert!(capped["data"].get("candidate_imports").is_none(), "{capped}");
+    assert_eq!(
+        capped["data"]["imports"],
+        json!({"": ["ui.ts"]}),
+        "{capped}"
+    );
+    assert!(
+        capped["data"].get("candidate_imports").is_none(),
+        "{capped}"
+    );
     assert_eq!(capped["data"]["total_candidate_imports"], 1, "{capped}");
     assert_eq!(capped["data"]["truncated"], true, "{capped}");
     assert_eq!(capped["warnings"][0], "TRUNCATED", "{capped}");
@@ -916,7 +935,10 @@ fn diagnostic_json_key_outline_ids_round_trip_reads() {
     for name in ["plain", "quote\"key", "slash\\key", "", "β"] {
         // Rows are [line, end_line, ref after "path::", signature].
         let tail = format!("{name}#constant");
-        let matches: Vec<_> = symbols.iter().filter(|symbol| symbol[2] == tail.as_str()).collect();
+        let matches: Vec<_> = symbols
+            .iter()
+            .filter(|symbol| symbol[2] == tail.as_str())
+            .collect();
         assert_eq!(matches.len(), 1, "{outline}");
         refs.push(format!("keys.json::{tail}"));
     }
@@ -1026,7 +1048,11 @@ fn diagnostic_dart_and_ocaml_public_symbol_reads_include_complete_spans() {
             .as_array()
             .unwrap()
             .iter()
-            .filter(|symbol| symbol[2].as_str().is_some_and(|t| t == tail || t.ends_with(&format!(".{tail}"))))
+            .filter(|symbol| {
+                symbol[2]
+                    .as_str()
+                    .is_some_and(|t| t == tail || t.ends_with(&format!(".{tail}")))
+            })
             .collect();
         assert_eq!(symbols.len(), 1, "{outline}");
         let id = format!("{path}::{}", symbols[0][2].as_str().unwrap());

@@ -693,7 +693,8 @@ impl CodeService {
                     }
                 }
                 self.maybe_capture_session_start_snapshot(source_id.as_deref());
-                let mut value = self.attach_session_and_compact_meta(tool_name, value, meta_verbose)?;
+                let mut value =
+                    self.attach_session_and_compact_meta(tool_name, value, meta_verbose)?;
                 if let Some(shape) = &shape {
                     if value["ok"] == true {
                         compact::compact_tool(tool_name, shape, &mut value);
@@ -719,7 +720,8 @@ impl CodeService {
                 };
                 let timer = MetaBuilder::new(0);
                 let value = self.error_response(&timer, tool_error)?;
-                let mut value = self.attach_session_and_compact_meta(tool_name, value, meta_verbose)?;
+                let mut value =
+                    self.attach_session_and_compact_meta(tool_name, value, meta_verbose)?;
                 if shape.is_some() {
                     compact::compact_envelope(&mut value, meta_verbose);
                 }
