@@ -12,7 +12,7 @@ use crate::error::StorageResult;
 use super::schema::{EMBEDDING_DIM, INDEX_STORE_INIT_SQL};
 
 /// Bump when adding a migration; keep in sync with [`apply_code_index_migrations`].
-pub const CODE_INDEX_TARGET_USER_VERSION: i32 = 15;
+pub const CODE_INDEX_TARGET_USER_VERSION: i32 = 16;
 
 type MigrationStep = fn(&Connection) -> StorageResult<()>;
 
@@ -297,6 +297,33 @@ fn migrate_v15_exact_names(conn: &Connection) -> StorageResult<()> {
     Ok(())
 }
 
+fn migrate_v16_dispatch_file_ids(conn: &Connection) -> StorageResult<()> {
+    let tx = conn.unchecked_transaction()?;
+    tx.execute_batch(
+        "CREATE TABLE dispatch_files (
+             id INTEGER PRIMARY KEY,
+             file_path TEXT NOT NULL UNIQUE REFERENCES files(file_path) ON DELETE CASCADE
+         );
+         INSERT INTO dispatch_files(file_path) SELECT DISTINCT file_path FROM dispatch_inputs;
+         CREATE TABLE dispatch_inputs_v16 (
+             file_id INTEGER NOT NULL REFERENCES dispatch_files(id) ON DELETE CASCADE,
+             name TEXT NOT NULL,
+             defines INTEGER NOT NULL,
+             mentions INTEGER NOT NULL,
+             PRIMARY KEY (file_id, name)
+         ) WITHOUT ROWID;
+         INSERT INTO dispatch_inputs_v16(file_id,name,defines,mentions)
+             SELECT f.id,i.name,i.defines,i.mentions FROM dispatch_inputs i
+             JOIN dispatch_files f ON f.file_path = i.file_path;
+         DROP TABLE dispatch_inputs;
+         ALTER TABLE dispatch_inputs_v16 RENAME TO dispatch_inputs;
+         CREATE INDEX idx_dispatch_inputs_name ON dispatch_inputs(name);",
+    )?;
+    tx.pragma_update(None, "user_version", 16)?;
+    tx.commit()?;
+    Ok(())
+}
+
 const CODE_INDEX_MIGRATIONS: &[(i32, MigrationStep)] = &[
     (1, migrate_v1_initial),
     (2, migrate_v2_import_fact_quality),
@@ -313,6 +340,7 @@ const CODE_INDEX_MIGRATIONS: &[(i32, MigrationStep)] = &[
     (13, migrate_v13_compact_symbol_bodies),
     (14, migrate_v14_dispatch_inputs),
     (15, migrate_v15_exact_names),
+    (16, migrate_v16_dispatch_file_ids),
 ];
 
 /// Verdict from probing an existing index file. Callers (the engine's index

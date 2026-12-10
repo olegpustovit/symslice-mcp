@@ -783,9 +783,12 @@ impl IndexWrite {
     }
 
     pub fn mark_dispatch_changes(&self, path: &str) -> anyhow::Result<()> {
-        self.conn.prepare_cached(
-            "INSERT OR IGNORE INTO changed_dispatch_names SELECT name FROM dispatch_inputs WHERE file_path = ?1",
-        )?.execute([path])?;
+        self.conn
+            .prepare_cached(
+                "INSERT OR IGNORE INTO changed_dispatch_names SELECT name FROM dispatch_inputs
+             WHERE file_id = (SELECT id FROM dispatch_files WHERE file_path = ?1)",
+            )?
+            .execute([path])?;
         Ok(())
     }
 
@@ -800,21 +803,28 @@ impl IndexWrite {
     pub fn replace_dispatch_inputs(&self, path: &str, mentions: &[String]) -> anyhow::Result<()> {
         self.mark_dispatch_changes(path)?;
         self.conn
-            .prepare_cached("DELETE FROM dispatch_inputs WHERE file_path = ?1")?
+            .prepare_cached("INSERT OR IGNORE INTO dispatch_files(file_path) VALUES (?1)")?
             .execute([path])?;
+        let id: i64 = self
+            .conn
+            .prepare_cached("SELECT id FROM dispatch_files WHERE file_path = ?1")?
+            .query_row([path], |row| row.get(0))?;
+        self.conn
+            .prepare_cached("DELETE FROM dispatch_inputs WHERE file_id = ?1")?
+            .execute([id])?;
         self.conn
             .prepare_cached(
-                "INSERT OR IGNORE INTO dispatch_inputs(file_path,name,defines,mentions)
-             SELECT file_path,name,1,0 FROM symbols WHERE file_path = ?1 AND length(name) >= 3
+                "INSERT OR IGNORE INTO dispatch_inputs(file_id,name,defines,mentions)
+             SELECT ?1,name,1,0 FROM symbols WHERE file_path = ?2 AND length(name) >= 3
                  AND kind IN ('function','method','class','struct','trait','enum')",
             )?
-            .execute([path])?;
+            .execute(params![id, path])?;
         let mut stmt = self.conn.prepare_cached(
-            "INSERT INTO dispatch_inputs(file_path,name,defines,mentions) VALUES (?1,?2,0,1)
-             ON CONFLICT(file_path,name) DO UPDATE SET mentions = 1",
+            "INSERT INTO dispatch_inputs(file_id,name,defines,mentions) VALUES (?1,?2,0,1)
+             ON CONFLICT(file_id,name) DO UPDATE SET mentions = 1",
         )?;
         for name in mentions {
-            stmt.execute(params![path, name])?;
+            stmt.execute(params![id, name])?;
         }
         self.mark_dispatch_changes(path)
     }
@@ -828,8 +838,9 @@ impl IndexWrite {
                  GROUP BY i.name
              )
              INSERT INTO dispatch_roots(file_path,symbol_name,strength)
-             SELECT i.file_path,i.name,CASE WHEN t.mentions - i.mentions >= 2 THEN 'strong' ELSE 'weak' END
+             SELECT f.file_path,i.name,CASE WHEN t.mentions - i.mentions >= 2 THEN 'strong' ELSE 'weak' END
              FROM totals t JOIN dispatch_inputs i ON i.name = t.name
+             JOIN dispatch_files f ON f.id = i.file_id
              WHERE i.defines AND t.mentions > i.mentions;",
         )?;
         Ok(())
