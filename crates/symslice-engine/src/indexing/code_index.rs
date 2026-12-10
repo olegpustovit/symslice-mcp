@@ -64,7 +64,14 @@ pub fn index_workspace(
     root: &Path,
     indexer: &Arc<Indexer>,
 ) -> anyhow::Result<CodeIndexOutcome> {
-    reconcile(config, root, indexer, None, &[], false)
+    reconcile(
+        config,
+        root,
+        indexer,
+        None,
+        None,
+        &crate::rpc::check_cancelled,
+    )
 }
 
 #[derive(Debug, Clone)]
@@ -84,7 +91,14 @@ pub fn reindex_files(
     changed_paths: &[PathBuf],
 ) -> anyhow::Result<DeltaReindexStats> {
     static MODEL: EmbedderSlot = EmbedderSlot::new();
-    let outcome = reconcile(config, root, indexer, Some(&MODEL), changed_paths, true)?;
+    let outcome = reconcile(
+        config,
+        root,
+        indexer,
+        Some(&MODEL),
+        Some(changed_paths),
+        &crate::rpc::check_cancelled,
+    )?;
     Ok(DeltaReindexStats {
         files_processed: outcome.delta.files_reindexed,
         files_removed: outcome.delta.files_removed,
@@ -105,15 +119,77 @@ pub fn index_workspace_with_symbol_vectors<F>(
 where
     F: FnMut(&str, &[IndexedFileUpdate]) -> anyhow::Result<Vec<OwnedVectorRow>>,
 {
+    let checkpoint = crate::rpc::check_cancelled;
+    let target = IndexTarget::claim(config, root, &checkpoint)?;
     reconcile_with(
         config,
-        root,
+        target,
         indexer,
         None,
         Some(&mut build_symbol_vectors),
-        &[],
-        false,
+        None,
+        &checkpoint,
     )
+}
+
+/// The lock is acquired before checking whether an initial build is needed,
+/// so several processes sharing an index publish one initial generation.
+pub(crate) fn build_if_missing(
+    config: &AppConfig,
+    root: &Path,
+    indexer: &Indexer,
+    embedder: &EmbedderSlot,
+) -> anyhow::Result<()> {
+    let checkpoint = crate::rpc::check_cancelled;
+    let target = IndexTarget::claim(config, root, &checkpoint)?;
+    if IndexStore::open_existing(target.db_path.clone())?.is_none() {
+        reconcile_with(
+            config,
+            target,
+            indexer,
+            Some(embedder),
+            None,
+            None,
+            &checkpoint,
+        )?;
+    }
+    Ok(())
+}
+
+struct IndexTarget {
+    db_path: PathBuf,
+    root: PathBuf,
+    repo: String,
+    _guard: std::fs::File,
+}
+
+impl IndexTarget {
+    fn claim(
+        config: &AppConfig,
+        root: &Path,
+        checkpoint: &dyn Fn() -> anyhow::Result<()>,
+    ) -> anyhow::Result<Self> {
+        checkpoint()?;
+        let root = root.canonicalize().context("canonicalize workspace root")?;
+        anyhow::ensure!(
+            root.is_dir() && root.to_str().is_some(),
+            "workspace root must be a UTF-8 directory: {}",
+            root.display()
+        );
+        let repo = normalize_repo_id(&root);
+        let db_path = config.repo_db_path(&repo);
+        let guard = IndexStore::lock_writer(&db_path, checkpoint)?;
+        anyhow::ensure!(
+            root.canonicalize()? == root && root.is_dir(),
+            "workspace changed identity while waiting to index"
+        );
+        Ok(Self {
+            db_path,
+            root,
+            repo,
+            _guard: guard,
+        })
+    }
 }
 
 #[tracing::instrument(level = "info", name = "ingest", skip_all, fields(root = %root.display()))]
@@ -122,30 +198,28 @@ pub(crate) fn reconcile(
     root: &Path,
     indexer: &Indexer,
     embedder: Option<&EmbedderSlot>,
-    changed: &[PathBuf],
-    event_only: bool,
+    changed: Option<&[PathBuf]>,
+    checkpoint: &dyn Fn() -> anyhow::Result<()>,
 ) -> anyhow::Result<CodeIndexOutcome> {
-    reconcile_with(config, root, indexer, embedder, None, changed, event_only)
+    let target = IndexTarget::claim(config, root, checkpoint)?;
+    reconcile_with(config, target, indexer, embedder, None, changed, checkpoint)
 }
 
 fn reconcile_with(
     config: &AppConfig,
-    root: &Path,
+    target: IndexTarget,
     indexer: &Indexer,
     embedder: Option<&EmbedderSlot>,
     mut builder: Option<&mut VectorBuilder<'_>>,
-    changed: &[PathBuf],
-    event_only: bool,
+    changed: Option<&[PathBuf]>,
+    checkpoint: &dyn Fn() -> anyhow::Result<()>,
 ) -> anyhow::Result<CodeIndexOutcome> {
-    let root = root.canonicalize().context("canonicalize workspace root")?;
-    anyhow::ensure!(
-        root.is_dir(),
-        "workspace root is not a directory: {}",
-        root.display()
-    );
-    let repo = normalize_repo_id(&root);
-    let db_path = config.repo_db_path(&repo);
-    let _writer = IndexStore::lock_writer(&db_path)?;
+    let IndexTarget {
+        db_path,
+        root,
+        repo,
+        _guard,
+    } = target;
     let store = IndexStore::open(db_path)?;
     let registry = indexer.registry_for(&root);
     let stamp = indexer.version_stamp();
@@ -156,7 +230,7 @@ fn reconcile_with(
     } else {
         FxHashSet::default()
     };
-    let inventory = walk_candidates(&root, config, &registry)?;
+    let inventory = walk_candidates(&root, config, &registry, checkpoint)?;
     let mut warnings = inventory.warnings;
     let known: FxHashSet<_> = inventory
         .files
@@ -170,14 +244,19 @@ fn reconcile_with(
         .filter(|path| !known.contains(*path))
         .cloned()
         .collect();
-    let resolve_all = !event_only
-        || changed.iter().any(|path| requires_full_reconcile(path))
+    let resolve_all = changed.is_none()
+        || changed
+            .unwrap_or_default()
+            .iter()
+            .any(|path| requires_full_reconcile(path))
         || store
             .get_meta("index_failures")?
             .is_some_and(|failures| !failures.is_empty())
         || !removed.is_empty()
         || known.iter().any(|path| !existing.contains_key(path));
+    let diagnostics = IngestDiagnostics::from_env();
     let graph = ImportContext {
+        diagnostics,
         known,
         known_vec,
         aliases: symslice_language_support::builtin_registry()
@@ -194,11 +273,11 @@ fn reconcile_with(
                 || invalidate
                 || missing.contains(&file.relative)
                 || changed
+                    .unwrap_or_default()
                     .iter()
                     .any(|path| root.join(&file.relative).starts_with(path))
         })
         .collect();
-    let diagnostics = IngestDiagnostics::from_env();
     let mut counts = PayloadCounts {
         candidate_files: candidates.len(),
         input_bytes: candidates.iter().map(|file| file.size).sum(),
@@ -210,41 +289,46 @@ fn reconcile_with(
     let mut files_reindexed = 0;
     let mut failures = Vec::new();
     let mut embedding_failure = None;
+    diagnostics.record("store_start", None, counts);
     store.write_index(&repo, &root, &indexed_at, 0, &stamp, &mut |writer| {
         writer.remove_files(&removed)?;
         writer.allow_future_import_targets()?;
         std::thread::scope(|scope| -> anyhow::Result<()> {
             let (send, receive) = mpsc::sync_channel(1);
-            let worker = scope.spawn(|| {
-                for batch in candidates.chunks(BATCH_FILES) {
-                    let parsed: Vec<_> = batch
-                        .par_iter()
-                        .map(|file| {
-                            let previous = (!invalidate)
-                                .then(|| existing.get(&file.relative))
-                                .flatten();
-                            process_file(
-                                &root,
-                                file,
-                                previous,
-                                missing.contains(&file.relative),
-                                resolve_all,
-                                &registry,
-                                &graph,
-                            )
-                        })
-                        .collect();
-                    if send.send(parsed).is_err() {
-                        break;
+            let worker = std::thread::Builder::new()
+                .name("symslice-extract".into())
+                .spawn_scoped(scope, || {
+                    for batch in candidates.chunks(BATCH_FILES) {
+                        let parsed: Vec<_> = batch
+                            .par_iter()
+                            .map(|file| {
+                                let previous = (!invalidate)
+                                    .then(|| existing.get(&file.relative))
+                                    .flatten();
+                                process_file(
+                                    &root,
+                                    file,
+                                    previous,
+                                    missing.contains(&file.relative),
+                                    resolve_all,
+                                    &registry,
+                                    &graph,
+                                )
+                            })
+                            .collect();
+                        if send.send(parsed).is_err() {
+                            break;
+                        }
                     }
-                }
-                drop(send);
-            });
+                    drop(send);
+                })?;
             // Drop the receiver before joining even if a SQLite write fails.
             let written = (|| -> anyhow::Result<()> {
                 for batch in receive {
+                    checkpoint()?;
                     let mut embeds = Vec::new();
                     for entry in batch {
+                        checkpoint()?;
                         let entry = match entry {
                             Ok(file) => file,
                             Err(error) => {
@@ -253,32 +337,34 @@ fn reconcile_with(
                             }
                         };
                         let path = &entry.fingerprint.file_path;
+                        if entry.touched && !entry.changed {
+                            writer.touch_file(&entry.fingerprint)?;
+                        }
                         if let Some(update) = entry.update {
                             if entry.changed {
                                 writer.update_file(&update, &entry.reachability)?;
                                 files_reindexed += 1;
-                            }
-                            if entry.changed {
                                 counts.symbols += update.symbols.len();
                                 if diagnostics.0 {
                                     counts.add(update.size_bytes as usize, &update.symbols);
                                 }
                             }
                             embeds.push(update);
-                        } else if entry.touched {
-                            writer.touch_file(&entry.fingerprint)?;
                         }
                         if let Some(edges) = entry.imports {
                             writer.replace_imports(path, &edges)?;
                         }
                     }
                     if !embeds.is_empty() {
+                        diagnostics.record("vectors_start", None, counts);
                         if let Some(builder) = builder.as_deref_mut() {
                             writer.add_vectors(&builder(&repo, &embeds)?)?;
                         } else if let Some(embedder) = embedder {
-                            embedding_failure = write_symbol_vectors(writer, embedder, &embeds)?
-                                .or(embedding_failure.take());
+                            embedding_failure =
+                                write_symbol_vectors(writer, embedder, &embeds, checkpoint)?
+                                    .or(embedding_failure.take());
                         }
+                        diagnostics.record("vectors_end", None, counts);
                     }
                 }
                 Ok(())
@@ -288,6 +374,7 @@ fn reconcile_with(
                 .map_err(|_| anyhow::anyhow!("index extraction worker panicked"))?;
             written
         })?;
+        diagnostics.record("extraction_end", None, counts);
         if files_reindexed > 0 || !removed.is_empty() || invalidate {
             writer.invalidate_dispatch_roots()?;
         }
@@ -296,6 +383,7 @@ fn reconcile_with(
                 symslice_language_support::packages::extract_package_names(&root.to_string_lossy());
             writer.set_package_names(&names)?;
         }
+        checkpoint()?;
         writer.record_incomplete_files(&failures.join("\n"))?;
         Ok(failures.is_empty())
     })?;
@@ -330,10 +418,12 @@ fn reconcile_with(
             message,
         });
     }
-    if (files_reindexed > 0 || !removed.is_empty() || invalidate)
-        && let Err(error) = super::dispatch_cache::populate(&store)
-    {
-        tracing::debug!(?error, "dispatch roots cache population failed");
+    if files_reindexed > 0 || !removed.is_empty() || invalidate {
+        diagnostics.record("dispatch_roots_start", None, counts);
+        if let Err(error) = super::dispatch_cache::populate(&store) {
+            tracing::debug!(?error, "dispatch roots cache population failed");
+        }
+        diagnostics.record("dispatch_roots_end", None, counts);
     }
     let languages_without_import_extractor = metadata
         .languages
@@ -399,6 +489,7 @@ fn walk_candidates(
     root: &Path,
     config: &AppConfig,
     registry: &LanguageRegistry,
+    checkpoint: &dyn Fn() -> anyhow::Result<()>,
 ) -> anyhow::Result<Inventory> {
     let storage = config
         .index_root()
@@ -413,6 +504,7 @@ fn walk_candidates(
     let mut files = Vec::new();
     let mut skipped = BTreeSet::new();
     for result in walker {
+        checkpoint()?;
         let entry = result.context("incomplete code index walk")?;
         if let Some(error) = entry.error() {
             anyhow::bail!(
@@ -491,6 +583,7 @@ fn skip_source(path: &Path, name: &str, size: u64) -> bool {
 }
 
 struct ImportContext {
+    diagnostics: IngestDiagnostics,
     known: FxHashSet<String>,
     known_vec: Vec<String>,
     aliases: FxHashMap<String, Vec<String>>,
@@ -537,12 +630,23 @@ fn process_file(
     let touched = previous.is_some_and(|old| {
         old.modified_ns != fingerprint.modified_ns || old.size_bytes != fingerprint.size_bytes
     });
+    let mut measured = PayloadCounts {
+        source_bytes: source.len(),
+        ..Default::default()
+    };
     let mut update = None;
     let mut reachability = Vec::new();
     if changed || missing_vectors {
+        graph
+            .diagnostics
+            .record("extract_file_start", Some(path), measured);
         let symbols = language
             .extract_symbols(path, &source)
             .with_context(|| format!("extract {path}"))?;
+        measured.symbols = symbols.len();
+        graph
+            .diagnostics
+            .record("extract_file_end", Some(path), measured);
         let payload = symbols
             .iter()
             .map(|symbol| {
@@ -565,7 +669,13 @@ fn process_file(
             .with_context(|| format!("extract {path}"));
         }
         if changed {
+            graph
+                .diagnostics
+                .record("reachability_start", Some(path), measured);
             reachability = language.reachability_edges(&source, path);
+            graph
+                .diagnostics
+                .record("reachability_end", Some(path), measured);
         }
         update = Some(IndexedFileUpdate {
             file_path: path.clone(),
@@ -577,14 +687,21 @@ fn process_file(
         });
     }
     let imports = (changed || resolve_all).then(|| {
-        dep_graph::resolve_file_imports(
+        graph
+            .diagnostics
+            .record("dependency_graph_start", Some(path), measured);
+        let edges = dep_graph::resolve_file_imports(
             path,
             &source,
             &graph.known,
             &graph.known_vec,
             (!graph.aliases.is_empty()).then_some(&graph.aliases),
             (!graph.workspace_crates.is_empty()).then_some(&graph.workspace_crates),
-        )
+        );
+        graph
+            .diagnostics
+            .record("dependency_graph_end", Some(path), measured);
+        edges
     });
     let edge_bytes = imports
         .iter()
@@ -617,9 +734,10 @@ fn process_file(
 }
 
 fn write_symbol_vectors(
-    writer: &IndexWrite<'_>,
+    writer: &IndexWrite,
     embedder: &EmbedderSlot,
     files: &[IndexedFileUpdate],
+    checkpoint: &dyn Fn() -> anyhow::Result<()>,
 ) -> anyhow::Result<Option<String>> {
     let symbols: Vec<_> = files.iter().flat_map(|file| &file.symbols).collect();
     if symbols.is_empty() {
@@ -630,6 +748,7 @@ fn write_symbol_vectors(
         Err(error) => return Ok(Some(error.to_owned())),
     };
     for batch in symbols.chunks(128) {
+        checkpoint()?;
         let texts: Vec<_> = batch
             .iter()
             .map(|symbol| {

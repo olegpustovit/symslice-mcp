@@ -36,7 +36,7 @@ where
     let root = canonical.as_path();
     anyhow::ensure!(root.is_dir(), "workspace root is not a directory");
     let repo = normalize_repo_id(root);
-    let _writer = IndexStore::lock_writer(&db_path)?;
+    let _writer = IndexStore::lock_writer(&db_path, &crate::rpc::check_cancelled)?;
     let store = DocStore::open(db_path)?;
     let existing = store.file_fingerprints()?;
 
@@ -61,6 +61,7 @@ where
         .build();
 
     for entry in walker {
+        crate::rpc::check_cancelled()?;
         let entry = entry?;
         if let Some(error) = entry.error() {
             anyhow::bail!("incomplete documentation walk: {error}");
@@ -142,6 +143,7 @@ where
     let indexed_at = chrono::Utc::now().to_rfc3339();
     let file_count = seen_files.len();
     let section_vectors = build_section_vectors(&repo, &updated_files)?;
+    crate::rpc::check_cancelled()?;
     store.apply_doc_index(
         &repo,
         root,

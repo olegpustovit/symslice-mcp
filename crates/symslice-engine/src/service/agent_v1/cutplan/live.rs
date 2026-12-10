@@ -1,7 +1,7 @@
 //! Answers from the current files while the workspace index is building.
 //! search walks the tree; outline and read parse only the files they touch.
 
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path};
 
 use serde_json::{Value, json};
 
@@ -97,26 +97,28 @@ fn read(svc: &CodeService, root: &Path, args: ReadArgs) -> anyhow::Result<Value>
 }
 
 fn file_slice(root: &Path, rel: &str, start: Option<u64>, end: Option<u64>) -> Result<Value, ToolError> {
-    let text = std::fs::read_to_string(inside(root, rel)?).map_err(|e| not_found(format!("cannot read '{rel}': {e}")))?;
+    let text = current_source(root, rel)?;
     let start = start.unwrap_or(1).max(1) as usize;
-    let end = (end.map_or(usize::MAX, |e| e as usize)).min(start + MAX_LIVE_LINES - 1);
-    let lines: Vec<&str> = text.lines().skip(start - 1).take(end + 1 - start).collect();
+    let end = end.map_or(usize::MAX, |e| e as usize).min(start.saturating_add(MAX_LIVE_LINES - 1));
+    let lines: Vec<&str> = text.lines().skip(start - 1).take(end.saturating_add(1).saturating_sub(start)).collect();
     let last = start + lines.len().saturating_sub(1);
     Ok(json!({"ref": {"path": rel, "start_line": start, "end_line": last}, "text": lines.join("\n")}))
 }
 
 fn symbols(svc: &CodeService, root: &Path, rel: &str) -> Result<Vec<StoredSymbol>, ToolError> {
-    let path = inside(root, rel)?;
-    let source = std::fs::read_to_string(&path).map_err(|e| not_found(format!("cannot read '{rel}': {e}")))?;
-    Ok(svc.indexer().extract_symbols(root, &path, &source))
+    let source = current_source(root, rel)?;
+    let registry = svc.indexer().registry_for(root);
+    let Some(language) = registry.for_path(Path::new(rel)) else { return Ok(Vec::new()); };
+    language.extract_symbols(rel, &source).map_err(crate::service::helpers::index_error)
 }
 
-fn inside(root: &Path, rel: &str) -> Result<PathBuf, ToolError> {
-    let path = root.join(rel).canonicalize().map_err(|e| not_found(format!("cannot open '{rel}': {e}")))?;
-    if !path.starts_with(root) {
+fn current_source(root: &Path, rel: &str) -> Result<String, ToolError> {
+    if Path::new(rel).components().any(|component| matches!(component, Component::ParentDir | Component::Prefix(_) | Component::RootDir)) {
         return Err(ToolError::new(ToolErrorCategory::InvalidArgument, "PATH_OUTSIDE_WORKSPACE", format!("'{rel}' is outside the workspace"), json!({"path": rel})));
     }
-    Ok(path)
+    symslice_storage::source_file::read_source(root, rel)
+        .map(|(source, _)| source)
+        .map_err(|error| crate::service::code_tools::source_read_error(rel, error))
 }
 
 fn not_found(message: String) -> ToolError {

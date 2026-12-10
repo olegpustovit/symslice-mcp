@@ -1,5 +1,7 @@
 //! Opening the index, applying writes, and repo-level metadata.
 
+use std::cell::Cell;
+
 use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
 use std::path::{Path, PathBuf};
@@ -75,16 +77,44 @@ impl IndexStore {
             ro_conn: Default::default(),
             cached_all_symbols: Default::default(),
         };
-        {
+        let ready = (|| -> anyhow::Result<bool> {
             let conn = store.open_read_only()?;
-            let indexed: bool = conn
-                .query_row("SELECT EXISTS(SELECT 1 FROM repo_info)", [], |row| {
+            let has_schema: bool = conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name = 'repo_info')",
+                [],
+                |row| row.get(0),
+            )?;
+            if !has_schema {
+                return Ok(false);
+            }
+            // A schema alone is not an index. The first generation publishes
+            // repo_info in the same commit as its files, symbols and vectors.
+            Ok(
+                conn.query_row("SELECT EXISTS(SELECT 1 FROM repo_info)", [], |row| {
                     row.get(0)
-                })
-                .context("repo_info missing from existing index")?;
-            if !indexed {
+                })?,
+            )
+        })();
+        match ready {
+            Ok(true) => {}
+            Ok(false) => return Ok(None),
+            Err(error)
+                if error.chain().any(|cause| {
+                    cause
+                        .downcast_ref::<rusqlite::Error>()
+                        .and_then(rusqlite::Error::sqlite_error_code)
+                        .is_some_and(|code| {
+                            matches!(
+                                code,
+                                rusqlite::ErrorCode::DatabaseBusy
+                                    | rusqlite::ErrorCode::DatabaseLocked
+                            )
+                        })
+                }) =>
+            {
                 return Ok(None);
             }
+            Err(error) => return Err(error),
         }
         Ok(Some(store))
     }
@@ -186,15 +216,15 @@ impl IndexStore {
             extractor_version,
             &mut |writer| {
                 writer.remove_files(removed_files)?;
-                Self::touch_files(&writer.tx, touched_files)?;
+                Self::touch_files(&writer.conn, touched_files)?;
                 for file in updated_files {
-                    Self::replace_file(&writer.tx, file)?;
+                    Self::replace_file(&writer.conn, file)?;
                     writer.replace_imports(&file.file_path, &[])?;
                 }
                 writer.add_imports(dep_edges)?;
                 writer.add_vectors(symbol_vectors)?;
                 for (file, edges) in reachability_edges {
-                    super::reachability_edges::replace_edges_for_file(&writer.tx, file, edges)?;
+                    super::reachability_edges::replace_edges_for_file(&writer.conn, file, edges)?;
                 }
                 Ok(true)
             },
@@ -203,7 +233,10 @@ impl IndexStore {
 
     /// Hold from inventory read through commit. Wiping the index directory
     /// leaves the sibling lock file in place, including its inode.
-    pub fn lock_writer(db_path: &Path) -> anyhow::Result<File> {
+    pub fn lock_writer(
+        db_path: &Path,
+        checkpoint: &dyn Fn() -> anyhow::Result<()>,
+    ) -> anyhow::Result<File> {
         let folder = db_path.parent().context("missing index directory")?;
         let mut name = folder
             .file_name()
@@ -220,9 +253,18 @@ impl IndexStore {
             .read(true)
             .write(true)
             .open(&path)?;
-        file.lock()
-            .with_context(|| format!("lock {}", path.display()))?;
-        Ok(file)
+        loop {
+            checkpoint()?;
+            match file.try_lock() {
+                Ok(()) => return Ok(file),
+                Err(fs::TryLockError::WouldBlock) => {
+                    std::thread::sleep(std::time::Duration::from_millis(20))
+                }
+                Err(fs::TryLockError::Error(error)) => {
+                    return Err(error).with_context(|| format!("lock {}", path.display()));
+                }
+            }
+        }
     }
 
     /// Publish all batches and their generation in one transaction.
@@ -234,21 +276,20 @@ impl IndexStore {
         indexed_at: &str,
         minimum_version: u32,
         extractor_version: &str,
-        write: &mut dyn FnMut(&mut IndexWrite<'_>) -> anyhow::Result<bool>,
+        write: &mut dyn FnMut(&IndexWrite) -> anyhow::Result<bool>,
     ) -> anyhow::Result<()> {
-        let mut conn = self.open_connection()?;
-        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let mut writer = IndexWrite {
-            tx,
-            has_futures: false,
+        let writer = IndexWrite {
+            conn: self.open_connection()?,
+            has_futures: Cell::new(false),
         };
-        let extraction_complete = write(&mut writer)?;
-        if writer.has_futures {
+        let tx = Transaction::new_unchecked(&writer.conn, TransactionBehavior::Immediate)?;
+        let extraction_complete = write(&writer)?;
+        if writer.has_futures.get() {
             // New files which could not be read or parsed never acquire rows.
-            writer.tx.execute("DELETE FROM dependency_edges WHERE target_file NOT IN (SELECT file_path FROM files)", [])?;
+            writer.conn.execute("DELETE FROM dependency_edges WHERE target_file NOT IN (SELECT file_path FROM files)", [])?;
         }
         let (previous, previous_stamp): (u32, String) = writer
-            .tx
+            .conn
             .query_row(
                 "SELECT index_version, extractor_version FROM repo_info LIMIT 1",
                 [],
@@ -265,8 +306,8 @@ impl IndexStore {
         } else {
             &previous_stamp
         };
-        Self::reset_repo_info(&writer.tx, repo, root, indexed_at, version, stamp)?;
-        writer.tx.commit()?;
+        Self::reset_repo_info(&writer.conn, repo, root, indexed_at, version, stamp)?;
+        tx.commit()?;
         if let Ok(mut guard) = self.cached_all_symbols.lock() {
             *guard = None;
         }
@@ -325,7 +366,7 @@ impl IndexStore {
     }
 
     fn upsert_symbol_vectors(
-        tx: &Transaction<'_>,
+        tx: &Connection,
         symbol_vectors: &[super::vector_index::OwnedVectorRow],
     ) -> anyhow::Result<()> {
         if symbol_vectors.is_empty() {
@@ -340,7 +381,7 @@ impl IndexStore {
     }
 
     fn reset_repo_info(
-        tx: &Transaction<'_>,
+        tx: &Connection,
         repo: &str,
         root_path: &std::path::Path,
         indexed_at: &str,
@@ -448,7 +489,7 @@ impl IndexStore {
     }
 
     pub(crate) fn delete_removed_files(
-        tx: &Transaction<'_>,
+        tx: &Connection,
         removed_files: &[String],
     ) -> anyhow::Result<()> {
         if removed_files.is_empty() {
@@ -472,7 +513,7 @@ impl IndexStore {
     }
 
     pub(crate) fn touch_files(
-        tx: &Transaction<'_>,
+        tx: &Connection,
         touched_files: &[FileFingerprint],
     ) -> anyhow::Result<()> {
         if touched_files.is_empty() {
@@ -493,10 +534,7 @@ impl IndexStore {
         Ok(())
     }
 
-    pub(crate) fn replace_file(
-        tx: &Transaction<'_>,
-        file: &IndexedFileUpdate,
-    ) -> anyhow::Result<()> {
+    pub(crate) fn replace_file(tx: &Connection, file: &IndexedFileUpdate) -> anyhow::Result<()> {
         Self::delete_symbol_vectors_for_file(tx, &file.file_path)?;
         tx.prepare_cached("DELETE FROM symbols WHERE file_path = ?1")?
             .execute([&file.file_path])?;
@@ -522,7 +560,7 @@ impl IndexStore {
         Ok(())
     }
 
-    fn delete_symbol_vectors_for_file(tx: &Transaction<'_>, file_path: &str) -> anyhow::Result<()> {
+    fn delete_symbol_vectors_for_file(tx: &Connection, file_path: &str) -> anyhow::Result<()> {
         tx.execute(
             "DELETE FROM vec_symbol_embeddings
              WHERE symbol_rowid IN (SELECT row_id FROM symbols WHERE file_path = ?1)",
@@ -531,7 +569,7 @@ impl IndexStore {
         Ok(())
     }
 
-    pub(crate) fn insert_symbol(tx: &Transaction<'_>, symbol: &StoredSymbol) -> anyhow::Result<()> {
+    pub(crate) fn insert_symbol(tx: &Connection, symbol: &StoredSymbol) -> anyhow::Result<()> {
         tx.prepare_cached(
             r#"
             INSERT INTO symbols (
@@ -594,18 +632,18 @@ impl IndexStore {
 }
 
 /// The transaction-bound sink for reconciled files.
-pub struct IndexWrite<'a> {
-    tx: Transaction<'a>,
-    has_futures: bool,
+pub struct IndexWrite {
+    conn: Connection,
+    has_futures: Cell<bool>,
 }
 
-impl IndexWrite<'_> {
+impl IndexWrite {
     pub fn remove_files(&self, files: &[String]) -> anyhow::Result<()> {
-        IndexStore::delete_removed_files(&self.tx, files)
+        IndexStore::delete_removed_files(&self.conn, files)
     }
 
     pub fn touch_file(&self, file: &FileFingerprint) -> anyhow::Result<()> {
-        IndexStore::touch_files(&self.tx, std::slice::from_ref(file))
+        IndexStore::touch_files(&self.conn, std::slice::from_ref(file))
     }
 
     pub fn update_file(
@@ -613,8 +651,12 @@ impl IndexWrite<'_> {
         file: &IndexedFileUpdate,
         reachability: &[StructuralEdge],
     ) -> anyhow::Result<()> {
-        IndexStore::replace_file(&self.tx, file)?;
-        super::reachability_edges::replace_edges_for_file(&self.tx, &file.file_path, reachability)?;
+        IndexStore::replace_file(&self.conn, file)?;
+        super::reachability_edges::replace_edges_for_file(
+            &self.conn,
+            &file.file_path,
+            reachability,
+        )?;
         Ok(())
     }
 
@@ -622,7 +664,7 @@ impl IndexWrite<'_> {
         &self,
         vectors: &[super::vector_index::OwnedVectorRow],
     ) -> anyhow::Result<()> {
-        IndexStore::upsert_symbol_vectors(&self.tx, vectors)
+        IndexStore::upsert_symbol_vectors(&self.conn, vectors)
     }
 
     pub fn replace_imports(
@@ -630,25 +672,25 @@ impl IndexWrite<'_> {
         path: &str,
         edges: &[(String, String, FactQuality)],
     ) -> anyhow::Result<()> {
-        self.tx
+        self.conn
             .prepare_cached("DELETE FROM dependency_edges WHERE source_file = ?1")?
             .execute([path])?;
         self.add_imports(edges)
     }
 
-    pub fn allow_future_import_targets(&mut self) -> anyhow::Result<()> {
-        self.tx.pragma_update(None, "defer_foreign_keys", true)?;
-        self.has_futures = true;
+    pub fn allow_future_import_targets(&self) -> anyhow::Result<()> {
+        self.conn.pragma_update(None, "defer_foreign_keys", true)?;
+        self.has_futures.set(true);
         Ok(())
     }
 
     pub fn invalidate_dispatch_roots(&self) -> anyhow::Result<()> {
-        self.tx.execute("DELETE FROM dispatch_roots", [])?;
+        self.conn.execute("DELETE FROM dispatch_roots", [])?;
         Ok(())
     }
 
     pub fn set_package_names(&self, names: &[String]) -> anyhow::Result<()> {
-        self.tx.execute(
+        self.conn.execute(
             "INSERT OR REPLACE INTO meta (key, value) VALUES ('package_names', ?1)",
             [serde_json::to_string(names)?],
         )?;
@@ -656,7 +698,7 @@ impl IndexWrite<'_> {
     }
 
     pub fn record_incomplete_files(&self, failures: &str) -> anyhow::Result<()> {
-        self.tx.execute(
+        self.conn.execute(
             "INSERT OR REPLACE INTO meta (key, value) VALUES ('index_failures', ?1)",
             [failures],
         )?;
@@ -664,7 +706,7 @@ impl IndexWrite<'_> {
     }
 
     fn add_imports(&self, dep_edges: &[(String, String, FactQuality)]) -> anyhow::Result<()> {
-        let mut ins = self.tx.prepare_cached(
+        let mut ins = self.conn.prepare_cached(
             "INSERT INTO dependency_edges (source_file, target_file, import_fact_quality) VALUES (?1, ?2, ?3)
              ON CONFLICT(source_file, target_file) DO UPDATE SET import_fact_quality = excluded.import_fact_quality",
         )?;
@@ -680,10 +722,51 @@ mod writer_tests {
     use super::*;
 
     #[test]
+    fn initial_schema_does_not_make_an_index_ready() {
+        let folder = tempfile::tempdir().unwrap();
+        let db_path = folder.path().join("project/index.sqlite3");
+        fs::create_dir_all(db_path.parent().unwrap()).unwrap();
+        let blank = db::open_rw(&db_path).unwrap();
+        assert!(
+            IndexStore::open_existing(db_path.clone())
+                .unwrap()
+                .is_none()
+        );
+        drop(blank);
+        let store = IndexStore::open(db_path.clone()).unwrap();
+        assert!(
+            IndexStore::open_existing(db_path.clone())
+                .unwrap()
+                .is_none()
+        );
+        store
+            .apply_code_index("project", folder.path(), "test", 0, &[], &[], &[], &[])
+            .unwrap();
+        assert!(IndexStore::open_existing(db_path).unwrap().is_some());
+    }
+
+    #[test]
+    fn contention_can_cancel_before_opening_database() {
+        let parent = tempfile::tempdir().unwrap();
+        let db_path = parent.path().join("project/index.sqlite3");
+        let guard = IndexStore::lock_writer(&db_path, &|| Ok(())).unwrap();
+        let attempts = Cell::new(0);
+        let error = IndexStore::lock_writer(&db_path, &|| {
+            attempts.set(attempts.get() + 1);
+            anyhow::ensure!(attempts.get() == 1, "injected cancellation");
+            Ok(())
+        })
+        .unwrap_err();
+        assert_eq!(error.to_string(), "injected cancellation");
+        assert!(!db_path.exists());
+        drop(guard);
+    }
+
+    #[test]
     fn competing_writers_commit_distinct_generations_and_keep_lock_inode() {
         let scope = tempfile::tempdir().unwrap();
         let db_path = scope.path().join("project/index.sqlite3");
-        let guard = IndexStore::lock_writer(&db_path).unwrap();
+        let guard = IndexStore::lock_writer(&db_path, &|| Ok(())).unwrap();
         let other = OpenOptions::new()
             .read(true)
             .write(true)

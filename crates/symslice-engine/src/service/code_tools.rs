@@ -17,15 +17,9 @@ use crate::{indexing::code_index, repo_id::normalize_repo_id, savings::MetaBuild
 
 impl CodeService {
     pub(super) fn warm_workspace(&self, root: &std::path::Path) -> Result<(), ToolError> {
-        self.ensure_repo_store(&normalize_repo_id(root), Some(&root.to_string_lossy())).map(drop)
+        self.ensure_repo_store(&normalize_repo_id(root), Some(&root.to_string_lossy()))
+            .map(drop)
     }
-    /// Index a local folder, returning the result plus any warnings generated
-    /// during crawl (e.g. gitignore absence warnings).
-    pub(crate) fn do_index_folder(&self, root: &std::path::Path) -> anyhow::Result<IndexResult> {
-        let (result, _warnings) = self.do_index_folder_with_warnings(root)?;
-        Ok(result)
-    }
-
     /// Index a local folder, returning warnings alongside the index result.
     pub(crate) fn do_index_folder_with_warnings(
         &self,
@@ -36,8 +30,8 @@ impl CodeService {
             root,
             self.indexer(),
             Some(&self.embedder),
-            &[],
-            false,
+            None,
+            &crate::rpc::check_cancelled,
         )?;
         let warnings = outcome
             .warnings
@@ -296,12 +290,12 @@ impl CodeService {
         // `rmdir`, surfacing as `Directory not empty` (Linux ENOTEMPTY).
         self.watchers.stop_watching(repo);
         let code_db = self.config.repo_db_path(repo);
-        let _writer = IndexStore::lock_writer(&code_db)?;
+        let _writer = IndexStore::lock_writer(&code_db, &crate::rpc::check_cancelled)?;
         if code_db.exists() {
             let _ = symslice_storage::db::wal_checkpoint_passive(&code_db);
         }
         let doc_db = self.config.doc_db_path(repo);
-        let _docs_writer = IndexStore::lock_writer(&doc_db)?;
+        let _docs_writer = IndexStore::lock_writer(&doc_db, &crate::rpc::check_cancelled)?;
         if doc_db.exists() {
             let _ = symslice_storage::db::wal_checkpoint_passive(&doc_db);
         }
@@ -355,7 +349,13 @@ impl CodeService {
                         root = %root.display(),
                         "auto-indexing code repo from path"
                     );
-                    self.do_index_folder(&root).map_err(|e| ToolError {
+                    code_index::build_if_missing(
+                        &self.config,
+                        &root,
+                        self.indexer(),
+                        &self.embedder,
+                    )
+                    .map_err(|e| ToolError {
                         category: ToolErrorCategory::Internal,
                         code: "INDEX_ERROR",
                         message: format!("Auto-indexing failed: {e:#}"),

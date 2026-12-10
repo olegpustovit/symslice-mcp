@@ -153,7 +153,8 @@ fn run_watcher(
             Err(mpsc::RecvTimeoutError::Disconnected) => anyhow::bail!("file watcher disconnected"),
             Err(mpsc::RecvTimeoutError::Timeout) => {}
         }
-        if overflow.swap(false, Ordering::AcqRel) {
+        if overflow.swap(false, Ordering::AcqRel) || pending.len() >= 4096 {
+            pending.clear();
             error = Some("file watcher queue overflowed".to_owned());
         }
         let now = Instant::now();
@@ -165,7 +166,8 @@ fn run_watcher(
         if now >= periodic || !pending.is_empty() {
             deadline.get_or_insert(now + DEBOUNCE);
             if !claim {
-                claim = states.try_mark_reindex_start(repo, &[]).is_ok();
+                states.mark_watcher_start(repo);
+                claim = true;
             }
         }
         if !claim || deadline.is_none_or(|deadline| now < deadline) || stop.load(Ordering::Acquire)
@@ -177,8 +179,20 @@ fn run_watcher(
         if root.canonicalize().as_deref().ok() != Some(root) {
             anyhow::bail!("watched workspace root moved or changed identity");
         }
-        let result =
-            code_index::reconcile(config, root, indexer, Some(&model), &changed, selective);
+        let result = code_index::reconcile(
+            config,
+            root,
+            indexer,
+            Some(&model),
+            selective.then_some(changed.as_slice()),
+            &|| {
+                anyhow::ensure!(!stop.load(Ordering::Acquire), "watcher stopped");
+                Ok(())
+            },
+        );
+        if stop.load(Ordering::Acquire) {
+            break;
+        }
         let result = result.and_then(|outcome| {
             for warning in &outcome.warnings {
                 tracing::debug!(code = warning.code, %repo, message = %warning.message, "watcher indexing warning");
@@ -193,7 +207,7 @@ fn run_watcher(
         });
         match result {
             Ok(()) => {
-                states.mark_reindex_done(repo);
+                states.mark_watcher_done(repo);
                 if !selective {
                     periodic = Instant::now() + RECONCILE_EVERY;
                 }
@@ -208,7 +222,7 @@ fn run_watcher(
         deadline = None;
     }
     if claim {
-        states.mark_reindex_done(repo);
+        states.mark_watcher_done(repo);
     }
     Ok(())
 }

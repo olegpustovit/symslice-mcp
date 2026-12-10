@@ -271,3 +271,28 @@ fn parser_error_does_not_publish_new_hash_or_empty_symbols() {
     index_workspace(&config, &root, &indexer).unwrap();
     assert_ne!(store.file_content_hash("a.ts").unwrap(), old_hash);
 }
+
+#[test]
+fn two_cold_builders_publish_only_one_ready_generation() {
+    let (_folder, root, config, indexer) = fixture();
+    fs::write(root.join("a.ts"), "export function cold() {}\n").unwrap();
+    let model = EmbedderSlot::new();
+    let barrier = std::sync::Barrier::new(2);
+    std::thread::scope(|threads| {
+        for _ in 0..2 {
+            threads.spawn(|| {
+                barrier.wait();
+                build_if_missing(&config, &root, &indexer, &model).unwrap();
+            });
+        }
+    });
+    let db_path = config.repo_db_path(&normalize_repo_id(&root));
+    let store = IndexStore::open_existing(db_path).unwrap().unwrap();
+    assert_eq!(store.current_index_version().unwrap(), 1);
+    assert!(
+        store
+            .symbol_record("a.ts::cold#function")
+            .unwrap()
+            .is_some()
+    );
+}

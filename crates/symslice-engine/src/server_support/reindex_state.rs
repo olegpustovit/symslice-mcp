@@ -68,8 +68,8 @@ struct RepoInner {
     deferred_generation: u64,
     last_error: Option<String>,
     watcher_error: Option<String>,
-    /// `true` when the repo is "fresh" (event is set).
-    event_set: bool,
+    watcher_since: Option<Instant>,
+    watcher_reindexing: bool,
 }
 
 impl RepoReindexState {
@@ -82,7 +82,6 @@ impl RepoReindexState {
             return Err(());
         }
         inner.reindexing = true;
-        inner.event_set = false;
         inner.files_in_flight = files_in_flight.to_vec();
         if inner.stale_since.is_none() {
             inner.stale_since = Some(Instant::now());
@@ -101,7 +100,8 @@ impl RepoReindexState {
                 deferred_generation: 0,
                 last_error: None,
                 watcher_error: None,
-                event_set: true, // fresh by default
+                watcher_since: None,
+                watcher_reindexing: false,
             }),
             cvar: Condvar::new(),
         }
@@ -141,7 +141,6 @@ impl ReindexStateManager {
         let state = self.get_state(repo);
         let mut inner = state.inner.lock();
         inner.reindexing = true;
-        inner.event_set = false;
         inner.files_in_flight = files_in_flight.to_vec();
         if inner.stale_since.is_none() {
             inner.stale_since = Some(Instant::now());
@@ -178,8 +177,6 @@ impl ReindexStateManager {
         inner.files_in_flight.clear();
         inner.consecutive_failures = 0;
         inner.last_error = None;
-        inner.watcher_error = None;
-        inner.event_set = true;
         state.cvar.notify_all();
     }
 
@@ -195,18 +192,33 @@ impl ReindexStateManager {
         inner.reindexing = false;
         inner.consecutive_failures += 1;
         inner.last_error = Some(error.to_string());
-        inner.event_set = true;
         state.cvar.notify_all();
     }
 
-    /// An unhealthy watcher makes the inventory uncertain immediately.
+    /// Watcher work shares the disk writer lock but does not reserve the
+    /// explicit-ingest slot while collecting filesystem events.
+    pub(crate) fn mark_watcher_start(&self, repo: &str) {
+        let state = self.get_state(repo);
+        let mut inner = state.inner.lock();
+        inner.watcher_since.get_or_insert_with(Instant::now);
+        inner.watcher_reindexing = true;
+    }
+
+    pub(crate) fn mark_watcher_done(&self, repo: &str) {
+        let state = self.get_state(repo);
+        let mut inner = state.inner.lock();
+        inner.watcher_since = None;
+        inner.watcher_error = None;
+        inner.watcher_reindexing = false;
+        state.cvar.notify_all();
+    }
+
     pub(crate) fn mark_watcher_error(&self, repo: &str, error: &str) {
         let state = self.get_state(repo);
         let mut inner = state.inner.lock();
-        inner.stale_since.get_or_insert_with(Instant::now);
+        inner.watcher_since.get_or_insert_with(Instant::now);
         inner.watcher_error = Some(error.to_owned());
-        inner.reindexing = false;
-        inner.event_set = true;
+        inner.watcher_reindexing = false;
         state.cvar.notify_all();
     }
 
@@ -219,7 +231,10 @@ impl ReindexStateManager {
 
         let stale_since_ms = inner
             .stale_since
-            .map(|t| Instant::now().duration_since(t).as_millis() as u64);
+            .into_iter()
+            .chain(inner.watcher_since)
+            .min()
+            .map(|time| time.elapsed().as_millis() as u64);
 
         let (reindex_error, reindex_failures) = if inner.consecutive_failures >= 2 {
             (inner.last_error.clone(), Some(inner.consecutive_failures))
@@ -228,10 +243,14 @@ impl ReindexStateManager {
         };
 
         ReindexStatus {
-            reindex_in_progress: inner.reindexing,
-            index_stale: inner.stale_since.is_some(),
+            reindex_in_progress: inner.reindexing || inner.watcher_reindexing,
+            index_stale: stale_since_ms.is_some(),
             stale_since_ms,
-            files_in_flight: inner.files_in_flight.clone(),
+            files_in_flight: if inner.watcher_since.is_some() {
+                Vec::new()
+            } else {
+                inner.files_in_flight.clone()
+            },
             reindex_error,
             reindex_failures,
         }
@@ -248,7 +267,7 @@ impl ReindexStateManager {
         let mut out = Vec::new();
         for (repo, state) in map.iter() {
             let inner = state.inner.lock();
-            if inner.reindexing {
+            if inner.reindexing || inner.watcher_reindexing {
                 out.push(repo.clone());
             }
         }
@@ -280,9 +299,11 @@ impl ReindexStateManager {
         let timeout = Duration::from_millis(timeout_ms.unwrap_or(30_000));
 
         let mut inner = state.inner.lock();
-        let result = state
-            .cvar
-            .wait_while_for(&mut inner, |i| !i.event_set, timeout);
+        let result = state.cvar.wait_while_for(
+            &mut inner,
+            |i| i.reindexing || i.watcher_reindexing,
+            timeout,
+        );
 
         if result.timed_out() {
             return WaitResult {
