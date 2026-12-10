@@ -1,6 +1,5 @@
 mod hotspots;
 mod repo_health;
-pub(in crate::service) use repo_health::warm_repo_health;
 mod test_gaps;
 
 use rustc_hash::FxHashMap;

@@ -25,7 +25,7 @@ pub(super) struct OpenCodeStore {
 impl CodeService {
     pub(super) fn warm_workspace(&self, root: &std::path::Path) -> Result<(), ToolError> {
         self.ensure_repo_store(&normalize_repo_id(root), Some(&root.to_string_lossy()))
-            .map(drop)
+            .map(|_| ())
     }
     /// Index a local folder, returning warnings alongside the index result.
     pub(crate) fn do_index_folder_with_warnings(
@@ -340,10 +340,6 @@ impl CodeService {
                         self.indexer().clone(),
                         self.reindex_states.clone(),
                     );
-                }
-                // Each published generation's health is computed off the request path.
-                if let Some(svc) = self.shared_handle() {
-                    super::agent_v1::quality::warm_repo_health(svc, repo, &store);
                 }
                 Ok(store)
             }

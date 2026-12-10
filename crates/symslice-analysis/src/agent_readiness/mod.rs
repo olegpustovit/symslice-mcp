@@ -112,6 +112,10 @@ pub struct AgentReadinessInputs<'a> {
 }
 
 impl<'a> AgentReadinessInputs<'a> {
+    pub fn churn(&self) -> &FxHashMap<String, u64> {
+        &self.churn
+    }
+
     pub fn build(
         all_symbols: &'a [AnalysisSymbol],
         adj: &'a FxHashMap<String, Vec<String>>,

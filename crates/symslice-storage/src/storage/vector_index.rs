@@ -48,7 +48,7 @@ impl Domain {
     }
 }
 
-fn vec_blob(embedding: &[f32]) -> StorageResult<Vec<u8>> {
+pub(super) fn vec_blob(embedding: &[f32]) -> StorageResult<Vec<u8>> {
     if embedding.len() != EMBEDDING_DIM {
         return Err(rusqlite::Error::InvalidParameterName(format!(
             "embedding dim {} != expected {EMBEDDING_DIM}",
@@ -100,6 +100,84 @@ pub fn upsert_vectors(
         written += 1;
     }
     Ok(written)
+}
+
+// sqlite-vec 0.1.9 default vec0 layout for our single float vector column.
+// This reduces three blob opens per vector to three writes per 1,024 vectors.
+const SYMBOL_CHUNK: usize = 1024;
+
+#[derive(Default)]
+pub(super) struct ColdSymbolVectors {
+    ids: Vec<i64>,
+    vectors: Vec<u8>,
+}
+
+impl ColdSymbolVectors {
+    pub(super) fn supported(conn: &Connection) -> anyhow::Result<bool> {
+        let version: String = conn.query_row("SELECT vec_version()", [], |row| row.get(0))?;
+        Ok(cfg!(target_endian = "little") && version.trim_start_matches('v') == "0.1.9")
+    }
+
+    pub(super) fn append(
+        &mut self,
+        conn: &Connection,
+        rows: &[OwnedVectorRow],
+    ) -> anyhow::Result<()> {
+        let mut lookup = conn.prepare_cached("SELECT row_id FROM symbols WHERE id=?1")?;
+        for row in rows {
+            let Some(id) = lookup
+                .query_row([&row.stable_id], |r| r.get(0))
+                .optional()?
+            else {
+                continue;
+            };
+            anyhow::ensure!(
+                row.embedding.len() == EMBEDDING_DIM,
+                "unexpected embedding dimension"
+            );
+            self.ids.push(id);
+            self.vectors
+                .extend(row.embedding.iter().flat_map(|value| value.to_le_bytes()));
+            if self.ids.len() == SYMBOL_CHUNK {
+                self.flush(conn)?;
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn flush(&mut self, conn: &Connection) -> anyhow::Result<()> {
+        if self.ids.is_empty() {
+            return Ok(());
+        }
+        let mut validity = [0u8; SYMBOL_CHUNK / 8];
+        let mut rowids = [0u8; SYMBOL_CHUNK * 8];
+        for (i, id) in self.ids.iter().enumerate() {
+            validity[i / 8] |= 1 << (i % 8);
+            rowids[i * 8..i * 8 + 8].copy_from_slice(&id.to_le_bytes());
+        }
+        self.vectors.resize(SYMBOL_CHUNK * EMBEDDING_DIM * 4, 0);
+        let chunk = conn
+            .prepare_cached(
+                "INSERT INTO vec_symbol_embeddings_chunks(size, validity, rowids) VALUES(?1,?2,?3)",
+            )?
+            .insert(params![
+                SYMBOL_CHUNK as i64,
+                validity.as_slice(),
+                rowids.as_slice()
+            ])?;
+        conn.prepare_cached(
+            "INSERT INTO vec_symbol_embeddings_vector_chunks00(_rowid_,rowid,vectors) VALUES(?1,?1,?2)",
+        )?.execute(params![chunk, self.vectors])?;
+        let mut positions = conn.prepare_cached(
+            "INSERT INTO vec_symbol_embeddings_rowids(rowid,chunk_id,chunk_offset) VALUES(?1,?2,?3)",
+        )?;
+        for (offset, id) in self.ids.iter().enumerate() {
+            positions.execute(params![id, chunk, offset as i64])?;
+        }
+        self.ids.clear();
+        self.vectors.clear();
+        Ok(())
+    }
 }
 
 /// Delete vec rows by stable id. Unknown IDs are silently ignored.
@@ -157,6 +235,56 @@ pub fn query_knn(
 mod tests {
     use super::*;
     use crate::db;
+
+    #[test]
+    fn cold_chunks_are_readable_and_mutable_via_vec0() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let path = tmp.path().join("vectors.sqlite3");
+        let conn = db::open_rw(&path).unwrap();
+        if !ColdSymbolVectors::supported(&conn).unwrap() {
+            return;
+        }
+        conn.execute_batch(
+            "CREATE TABLE symbols (row_id INTEGER PRIMARY KEY, id TEXT UNIQUE);
+             CREATE VIRTUAL TABLE vec_symbol_embeddings USING vec0(symbol_rowid INTEGER PRIMARY KEY, embedding FLOAT[256]);
+             WITH RECURSIVE seq(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM seq WHERE i<1025)
+             INSERT INTO symbols SELECT i, 's'||i FROM seq;",
+        ).unwrap();
+        let rows: Vec<_> = (1..=SYMBOL_CHUNK + 1)
+            .map(|id| {
+                let mut embedding = vec![0.0; EMBEDDING_DIM];
+                embedding[0] = id as f32;
+                OwnedVectorRow {
+                    stable_id: format!("s{id}"),
+                    embedding,
+                }
+            })
+            .collect();
+        let mut bulk = ColdSymbolVectors::default();
+        let tx = conn.unchecked_transaction().unwrap();
+        bulk.append(&tx, &rows).unwrap();
+        bulk.flush(&tx).unwrap();
+        tx.commit().unwrap();
+        drop(conn);
+
+        let conn = db::open_rw(&path).unwrap();
+        let query = &rows[SYMBOL_CHUNK].embedding;
+        let before = query_knn(&conn, Domain::Symbol, query, 2).unwrap();
+        assert_eq!(
+            before,
+            [("s1025".to_owned(), 0.0), ("s1024".to_owned(), 1.0)]
+        );
+        assert_eq!(
+            delete_vectors(&conn, Domain::Symbol, &["s1025"]).unwrap(),
+            1
+        );
+        assert_eq!(
+            query_knn(&conn, Domain::Symbol, query, 1).unwrap(),
+            &before[1..]
+        );
+        upsert_vectors(&conn, Domain::Symbol, &[rows[SYMBOL_CHUNK].borrowed()]).unwrap();
+        assert_eq!(query_knn(&conn, Domain::Symbol, query, 2).unwrap(), before);
+    }
 
     #[test]
     fn sqlite_vec_available_and_roundtrips() {

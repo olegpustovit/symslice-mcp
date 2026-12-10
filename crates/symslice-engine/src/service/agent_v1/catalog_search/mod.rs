@@ -363,7 +363,16 @@ impl CodeService {
         };
 
         let doc_store = if need_doc {
-            match self.ensure_doc_store(&args.source_id, args.repo_path.as_deref()) {
+            let route = if args.domain.is_none()
+                && code_store
+                    .as_ref()
+                    .is_some_and(|store| store.has_large_symbol_index().unwrap_or(false))
+            {
+                None
+            } else {
+                args.repo_path.as_deref()
+            };
+            match self.ensure_doc_store(&args.source_id, route) {
                 Ok(s) => Some(s),
                 // ROADMAP P2.2: replace the bare DOC_INDEX_MISSING noise
                 // with a concrete PROMOTE_TO_HYBRID hint carrying the next
@@ -419,6 +428,7 @@ impl CodeService {
         items: &mut Vec<Value>,
         fuzzy_items: &mut Vec<Value>,
         counts: &mut SearchCounts,
+        bounded: bool,
     ) -> Result<CodeSideStats, ToolError> {
         let ctx_lines = args.context_lines.unwrap_or(0).min(50);
         let want_body = args.include_body.unwrap_or(false);
@@ -464,19 +474,31 @@ impl CodeService {
             } else {
                 args.query.clone()
             };
-            let mut symbols = self.run_search_ex(
-                store,
-                prepared_query,
-                scope.cloned(),
-                exclude,
-                args.kind.clone(),
-                per_kind_cap,
-                name_only,
-            )?;
+            let mut symbols = if bounded {
+                store
+                    .search_symbols_bounded(
+                        &ranking::query_terms(&args.query, true).join(" "),
+                        args.kind.as_deref(),
+                        scope.map(String::as_str),
+                        exclude,
+                        per_kind_cap,
+                    )
+                    .map_err(index_error)?
+            } else {
+                self.run_search_ex(
+                    store,
+                    prepared_query,
+                    scope.cloned(),
+                    exclude,
+                    args.kind.clone(),
+                    per_kind_cap,
+                    name_only,
+                )?
+            };
             let fuzzy_explicit = args.fuzzy == Some(true);
             // Auto-fuzzy: BM25 produced nothing → try the fuzzy lane so
             // typo'd identifier searches still surface the nearest name.
-            let auto_fuzzy = !fuzzy_explicit && symbols.is_empty();
+            let auto_fuzzy = !bounded && !fuzzy_explicit && symbols.is_empty();
             if fuzzy_explicit && !symbols.is_empty() {
                 // Tier 1.2: BM25 returns hits for any token overlap, not
                 // just literal-equal names. Only label `exact` when the
@@ -680,14 +702,22 @@ impl CodeService {
         // populated alongside (not inside) the exact `items` lane.
         let mut fuzzy_items: Vec<Value> = Vec::new();
         let mut counts = SearchCounts::default();
+        let bounded = plan.query_mode_effective == "natural_language"
+            && plan.output_mode == "items"
+            && args.fuzzy != Some(true)
+            && code_store
+                .as_ref()
+                .is_some_and(|store| store.has_large_symbol_index().unwrap_or(false));
+        let count = tracing::debug_span!("query_count_pass").entered();
         self.run_count_pass(
             &args,
             &plan,
-            code_store.as_ref(),
+            (!bounded).then_some(code_store.as_ref()).flatten(),
             doc_store.as_ref(),
             &mut counts,
         );
-
+        drop(count);
+        let lexical = tracing::debug_span!("query_lexical_pass").entered();
         let stats = match self.run_lexical_pass(
             &args,
             &plan,
@@ -696,11 +726,14 @@ impl CodeService {
             &mut items,
             &mut fuzzy_items,
             &mut counts,
+            bounded,
         ) {
             Ok(s) => s,
             Err(e) => return self.error_response(&MetaBuilder::new(1), e),
         };
 
+        drop(lexical);
+        let semantic = tracing::debug_span!("query_semantic_pass").entered();
         let semantic_requested = match self.run_semantic_pass(
             &args,
             &plan,
@@ -712,6 +745,12 @@ impl CodeService {
             Ok(b) => b,
             Err(e) => return self.error_response(&MetaBuilder::new(1), e),
         };
+
+        drop(semantic);
+        if bounded {
+            warnings.push(json!({"code":"SEARCH_CANDIDATES_BOUNDED",
+                "message":"NL ranked a capped lexical candidate set. Match totals are lower bounds."}));
+        }
 
         // NL-only directory prior: partition items by file class so
         // production `src/` code outranks keyword-dense test / fixture /
@@ -777,6 +816,7 @@ impl CodeService {
         }
 
         if nl
+            && !bounded
             && args.literal_text
             && plan.flags.want_symbol
             && plan.output_mode == "items"
@@ -894,6 +934,14 @@ impl CodeService {
             regex_files_scanned: stats.regex_files_scanned,
         });
 
+        if bounded {
+            let files: rustc_hash::FxHashSet<_> = items
+                .iter()
+                .filter_map(|hit| hit.pointer("/ref/path").and_then(Value::as_str))
+                .collect();
+            counts.total_matches = counts.total_matches.max(items.len());
+            counts.total_files_with_matches = counts.total_files_with_matches.max(files.len());
+        }
         let fmt_ctx = FormatCtx {
             store: code_store.as_ref(),
             output_mode: &plan.output_mode,
@@ -962,6 +1010,7 @@ impl CodeService {
         items: &mut Vec<Value>,
         fuzzy_items: &mut Vec<Value>,
         counts: &mut SearchCounts,
+        bounded: bool,
     ) -> Result<LexicalStats, ToolError> {
         let mut more_file_hits_exist = false;
         let mut fuzzy_applied = false;
@@ -978,6 +1027,7 @@ impl CodeService {
                 items,
                 fuzzy_items,
                 counts,
+                bounded,
             )?;
             more_file_hits_exist = stats.more_file_hits;
             fuzzy_applied = stats.fuzzy_applied;

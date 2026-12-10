@@ -12,6 +12,44 @@ fn repo_health_suite() {
     run_all();
 }
 
+#[test]
+fn repo_health_serves_pending_then_cached_results() {
+    use std::{
+        sync::Arc,
+        thread,
+        time::{Duration, Instant},
+    };
+
+    let workspace = tempdir().unwrap();
+    let root = build_demo_repo(workspace.path());
+    let service = Arc::new(
+        symslice_mcp::test_support::make_service_from_config(AppConfig::new(
+            workspace.path().join("idx"),
+        ))
+        .unwrap(),
+    );
+    service.install_arc_handle();
+    let source = ingest(&service, &root);
+    let args = json!({"source_id":source,"analysis":"repo_health"});
+    let first = service.dispatch("evaluate_quality", args.clone()).unwrap();
+    assert_eq!(first["data"]["status"], "computing");
+    let deadline = Instant::now() + Duration::from_secs(3);
+    loop {
+        let reply = service.dispatch("evaluate_quality", args.clone()).unwrap();
+        if reply["data"]["status"] != "computing" {
+            assert_eq!(reply["data"]["total_files"], 2);
+            let cached = service.dispatch("evaluate_quality", args).unwrap();
+            assert_eq!(cached["data"], reply["data"]);
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "health computation did not complete"
+        );
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
 fn run_all() {
     run_returns_required_fields();
     run_summary_non_empty_string();

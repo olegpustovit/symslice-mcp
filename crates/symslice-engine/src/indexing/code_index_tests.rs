@@ -11,6 +11,35 @@ fn fixture() -> (tempfile::TempDir, PathBuf, AppConfig, Arc<Indexer>) {
 }
 
 #[test]
+fn append_after_symbols_keeps_existing_embeddings() {
+    let (_folder, root, config, indexer) = fixture();
+    let path = root.join("a.py");
+    let original = "def handler():\n    return 'needle'\n";
+    fs::write(&path, original).unwrap();
+    let model = EmbedderSlot::new();
+    build_if_missing(&config, &root, &indexer, &model).unwrap();
+    let repo = normalize_repo_id(&root);
+    let store = IndexStore::open_existing(config.repo_db_path(&repo))
+        .unwrap()
+        .unwrap();
+    let query = model.get().unwrap().encode_query("needle").unwrap();
+    let initial = store.query_symbol_knn(&query, 1).unwrap();
+    assert_eq!(initial.len(), 1);
+    fs::write(&path, format!("{original}\n# Appended comment\n")).unwrap();
+    reconcile(
+        &config,
+        &root,
+        &indexer,
+        None,
+        false,
+        Some(&[path]),
+        &|| Ok(()),
+    )
+    .unwrap();
+    assert_eq!(store.query_symbol_knn(&query, 1).unwrap(), initial);
+}
+
+#[test]
 fn changing_one_file_updates_cross_file_dispatch_strength() {
     let (_folder, root, config, indexer) = fixture();
     let first = root.join("first.ts");
@@ -369,6 +398,45 @@ fn parser_error_does_not_publish_new_hash_or_empty_symbols() {
     indexer.set_test_registry(root.clone(), LanguageRegistry::builtin());
     index_workspace(&config, &root, &indexer).unwrap();
     assert_ne!(store.file_content_hash("a.ts").unwrap(), old_hash);
+}
+
+#[test]
+fn abandoned_cold_batch_is_discarded_before_restart() {
+    let (_folder, root, config, indexer) = fixture();
+    let repo = normalize_repo_id(&root);
+    let path = config.repo_db_path(&repo);
+    let _guard = IndexStore::lock_writer(&path, &|| Ok(())).unwrap();
+    let (crashed, staged) = ColdIndex::start(path.clone()).unwrap();
+    let partial = staged.db_path().to_owned();
+    let failed = staged.write_cold_index(&repo, &root, "interrupted", "", &mut |writer| {
+        writer.set_meta("staged_marker", "partial")?;
+        writer.flush_cold_batch()?;
+        anyhow::bail!("interrupted")
+    });
+    assert!(failed.is_err());
+    drop(staged);
+    std::mem::forget(crashed); // A killed process leaves the staging file behind.
+    assert!(partial.exists());
+    assert!(IndexStore::open_existing(path.clone()).unwrap().is_none());
+    drop(_guard);
+
+    fs::write(
+        root.join("a.ts"),
+        "export function restarted() { return 'needle'; }\n",
+    )
+    .unwrap();
+    index_workspace(&config, &root, &indexer).unwrap();
+    let store = IndexStore::open_existing(path).unwrap().unwrap();
+    assert_eq!(store.current_index_version().unwrap(), 1);
+    assert!(store.get_meta("staged_marker").unwrap().is_none());
+    assert!(!partial.exists());
+    assert_eq!(
+        store
+            .search_symbols("needle", None, None, &[], 10)
+            .unwrap()
+            .len(),
+        1
+    );
 }
 
 #[test]

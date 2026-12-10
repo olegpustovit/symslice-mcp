@@ -1,6 +1,6 @@
 //! Opening the index, applying writes, and repo-level metadata.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 
 use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
@@ -24,6 +24,56 @@ use super::IndexStore;
 use super::convert::{to_i64_u64, to_i64_usize};
 use super::migrations;
 use crate::core::symbols::FactQuality;
+
+/// The first generation is built privately and published with an atomic rename.
+pub struct ColdIndex {
+    path: PathBuf,
+    target: PathBuf,
+}
+
+impl ColdIndex {
+    /// Call with the repository writer lock held. An abandoned build is disposable.
+    pub fn start(target: PathBuf) -> anyhow::Result<(Self, IndexStore)> {
+        let path = target.with_extension("sqlite3.building");
+        let build = Self { path, target };
+        build.discard()?;
+        let store = IndexStore::open(build.path.clone())?;
+        Ok((build, store))
+    }
+
+    fn discard(&self) -> anyhow::Result<()> {
+        for path in [
+            self.path.clone(),
+            self.path.with_extension("building-wal"),
+            self.path.with_extension("building-shm"),
+            self.path.with_extension("building-journal"),
+        ] {
+            match fs::remove_file(path) {
+                Ok(()) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error.into()),
+            }
+        }
+        Ok(())
+    }
+
+    pub fn publish(self, store: IndexStore) -> anyhow::Result<()> {
+        drop(store);
+        File::open(&self.path)?.sync_all()?;
+        fs::rename(&self.path, &self.target)?;
+        #[cfg(unix)]
+        if let Some(parent) = self.target.parent() {
+            File::open(parent)?.sync_all()?;
+        }
+        Ok(())
+    }
+}
+
+impl Drop for ColdIndex {
+    fn drop(&mut self) {
+        let _ = self.discard();
+    }
+}
 
 impl IndexStore {
     #[instrument(level = "debug", name = "index_open", skip_all, fields(path = %db_path.display(), kind = "code_index_open"))]
@@ -57,6 +107,7 @@ impl IndexStore {
         }
         let store = Self {
             db_path,
+            dense_cache: Default::default(),
             cached_total_bytes: Default::default(),
             cached_root_path: Default::default(),
             ro_conn: Default::default(),
@@ -73,6 +124,7 @@ impl IndexStore {
         }
         let store = Self {
             db_path,
+            dense_cache: Default::default(),
             cached_total_bytes: Default::default(),
             cached_root_path: Default::default(),
             ro_conn: Default::default(),
@@ -124,10 +176,19 @@ impl IndexStore {
     pub fn query_handle(&self) -> Self {
         Self {
             db_path: self.db_path.clone(),
+            dense_cache: self.dense_cache.clone(),
             cached_root_path: self.cached_root_path.clone(),
             ro_conn: self.ro_conn.clone(),
             cached_total_bytes: Default::default(),
             cached_all_symbols: Default::default(),
+        }
+    }
+
+    /// Long-running background reads must never hold the request connection.
+    pub fn background_reader(&self) -> Self {
+        Self {
+            ro_conn: Default::default(),
+            ..self.query_handle()
         }
     }
 
@@ -161,20 +222,18 @@ impl IndexStore {
             .unwrap_or_default())
     }
 
+    pub fn file_fingerprint(&self, path: &str) -> anyhow::Result<Option<FileFingerprint>> {
+        let conn = self.open_read_only()?;
+        let mut stmt = conn.prepare_cached("SELECT file_path,language,size_bytes,modified_ns,content_hash FROM files WHERE file_path=?1")?;
+        Ok(stmt.query_row([path], read_fingerprint).optional()?)
+    }
+
     pub fn file_fingerprints(&self) -> anyhow::Result<FxHashMap<String, FileFingerprint>> {
         let conn = self.open_read_only()?;
         let mut stmt = conn.prepare_cached(
             "SELECT file_path, language, size_bytes, modified_ns, content_hash FROM files",
         )?;
-        let rows = stmt.query_map([], |row| {
-            Ok(FileFingerprint {
-                file_path: row.get(0)?,
-                language: symslice_core::LanguageId::intern(&row.get::<_, String>(1)?),
-                size_bytes: row.get::<_, i64>(2)? as u64,
-                modified_ns: row.get::<_, i64>(3)? as u64,
-                content_hash: row.get(4)?,
-            })
-        })?;
+        let rows = stmt.query_map([], read_fingerprint)?;
 
         let mut items = FxHashMap::default();
         for row in rows {
@@ -296,16 +355,66 @@ impl IndexStore {
         extractor_version: &str,
         write: &mut dyn FnMut(&IndexWrite) -> anyhow::Result<bool>,
     ) -> anyhow::Result<()> {
-        // A retained reader can leave a cold index's entire WAL on disk.
+        self.write_generation(
+            repo,
+            root,
+            indexed_at,
+            minimum_version,
+            extractor_version,
+            false,
+            write,
+        )
+    }
+
+    pub fn write_cold_index(
+        &self,
+        repo: &str,
+        root: &Path,
+        indexed_at: &str,
+        extractor_version: &str,
+        write: &mut dyn FnMut(&IndexWrite) -> anyhow::Result<bool>,
+    ) -> anyhow::Result<()> {
+        anyhow::ensure!(
+            self.db_path
+                .extension()
+                .is_some_and(|ext| ext == "building")
+        );
+        self.write_generation(repo, root, indexed_at, 0, extractor_version, true, write)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn write_generation(
+        &self,
+        repo: &str,
+        root: &Path,
+        indexed_at: &str,
+        minimum_version: u32,
+        extractor_version: &str,
+        cold: bool,
+        write: &mut dyn FnMut(&IndexWrite) -> anyhow::Result<bool>,
+    ) -> anyhow::Result<()> {
+        // A retained reader can leave an index WAL on disk.
         if let Ok(mut reader) = self.ro_conn.try_lock() {
             reader.take();
         }
+        let conn = self.open_connection()?;
+        let bulk = cold.then(|| ColdSchema::prepare(&conn)).transpose()?;
+        let bulk_vectors = cold && super::vector_index::ColdSymbolVectors::supported(&conn)?;
         let writer = IndexWrite {
-            conn: self.open_connection()?,
+            conn,
+            cold,
+            bulk_vectors: RefCell::new(bulk_vectors.then(Default::default)),
             has_futures: Cell::new(false),
+            keep_generation: Cell::new(false),
         };
         let tx = Transaction::new_unchecked(&writer.conn, TransactionBehavior::Immediate)?;
         let extraction_complete = write(&writer)?;
+        if let Some(vectors) = writer.bulk_vectors.borrow_mut().as_mut() {
+            vectors.flush(&writer.conn)?;
+        }
+        if let Some(bulk) = bulk {
+            bulk.restore(&writer.conn)?;
+        }
         if writer.has_futures.get() {
             // New files which could not be read or parsed never acquire rows.
             writer.conn.execute("DELETE FROM dependency_edges WHERE target_file NOT IN (SELECT file_path FROM files)", [])?;
@@ -332,9 +441,13 @@ impl IndexStore {
         } else {
             &previous_stamp
         };
-        Self::reset_repo_info(&writer.conn, repo, root, indexed_at, version, stamp)?;
+        if !writer.keep_generation.get() || previous == 0 {
+            Self::reset_repo_info(&writer.conn, repo, root, indexed_at, version, stamp)?;
+        }
         tx.commit()?;
-        if let Ok(mut guard) = self.cached_all_symbols.lock() {
+        if !writer.keep_generation.get()
+            && let Ok(mut guard) = self.cached_all_symbols.lock()
+        {
             *guard = None;
         }
         Ok(())
@@ -577,9 +690,30 @@ impl IndexStore {
     }
 
     pub(crate) fn replace_file(tx: &Connection, file: &IndexedFileUpdate) -> anyhow::Result<()> {
-        Self::delete_symbol_vectors_for_file(tx, &file.file_path)?;
-        tx.prepare_cached("DELETE FROM symbols WHERE file_path = ?1")?
-            .execute([&file.file_path])?;
+        Self::replace_file_with_mode(tx, file, false)
+    }
+
+    fn replace_file_with_mode(
+        tx: &Connection,
+        file: &IndexedFileUpdate,
+        cold: bool,
+    ) -> anyhow::Result<()> {
+        if !cold {
+            Self::delete_symbol_vectors_for_file(tx, &file.file_path)?;
+            tx.prepare_cached("DELETE FROM symbols WHERE file_path = ?1")?
+                .execute([&file.file_path])?;
+        }
+        Self::write_file_fingerprint(tx, file)?;
+        let mut seen_ids = FxHashSet::default();
+        for symbol in &file.symbols {
+            if seen_ids.insert(&symbol.id) {
+                Self::insert_symbol(tx, symbol, cold)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn write_file_fingerprint(tx: &Connection, file: &IndexedFileUpdate) -> anyhow::Result<()> {
         tx.prepare_cached(
             "INSERT INTO files (file_path, language, size_bytes, modified_ns, content_hash) VALUES (?1, ?2, ?3, ?4, ?5)
              ON CONFLICT(file_path) DO UPDATE SET language=excluded.language, size_bytes=excluded.size_bytes, modified_ns=excluded.modified_ns, content_hash=excluded.content_hash",
@@ -591,15 +725,45 @@ impl IndexStore {
             to_i64_u64(file.modified_ns)?,
             file.content_hash
         ])?;
-        // Deduplicate IDs: if two symbols share an ID (e.g., inner class
-        // re-defines __init__), keep the first one seen.
-        let mut seen_ids = FxHashSet::default();
-        for symbol in &file.symbols {
-            if seen_ids.insert(symbol.id.clone()) {
-                Self::insert_symbol(tx, symbol)?;
+        Ok(())
+    }
+
+    fn file_symbols_equal(tx: &Connection, file: &IndexedFileUpdate) -> anyhow::Result<bool> {
+        let mut stmt = tx.prepare_cached(
+            "SELECT id, language, extraction_tier, kind, qualified_name, name, signature, summary,
+                    start_line, end_line, start_byte, end_byte, source_hash
+               FROM symbols WHERE file_path=?1 ORDER BY row_id",
+        )?;
+        let mut rows = stmt.query([&file.file_path])?;
+        let mut seen = FxHashSet::default();
+        for symbol in file.symbols.iter().filter(|symbol| seen.insert(&symbol.id)) {
+            let Some(row) = rows.next()? else {
+                return Ok(false);
+            };
+            for (column, expected) in [
+                (0, symbol.id.as_str()),
+                (1, symbol.language.as_str()),
+                (2, symbol.extraction_tier.as_str()),
+                (3, symbol.kind.as_str()),
+                (4, &symbol.qualified_name),
+                (5, &symbol.name),
+                (6, &symbol.signature),
+                (7, &symbol.summary),
+                (12, &symbol.source_hash),
+            ] {
+                if row.get_ref(column)?.as_str()? != expected {
+                    return Ok(false);
+                }
+            }
+            if row.get::<_, u32>(8)? != symbol.start_line
+                || row.get::<_, u32>(9)? != symbol.end_line
+                || row.get::<_, i64>(10)? != to_i64_usize(symbol.start_byte)?
+                || row.get::<_, i64>(11)? != to_i64_usize(symbol.end_byte)?
+            {
+                return Ok(false);
             }
         }
-        Ok(())
+        Ok(rows.next()?.is_none())
     }
 
     fn delete_symbol_vectors_for_file(tx: &Connection, file_path: &str) -> anyhow::Result<()> {
@@ -612,7 +776,7 @@ impl IndexStore {
         Ok(())
     }
 
-    pub(crate) fn insert_symbol(tx: &Connection, symbol: &StoredSymbol) -> anyhow::Result<()> {
+    fn insert_symbol(tx: &Connection, symbol: &StoredSymbol, cold: bool) -> anyhow::Result<()> {
         tx.prepare_cached(
             r#"
             INSERT INTO symbols (
@@ -638,6 +802,15 @@ impl IndexStore {
             symbol.source_hash,
             to_i64_u64(symbol.file_size_bytes)?
         ])?;
+        if cold {
+            tx.prepare_cached("INSERT INTO cold_fts VALUES(last_insert_rowid(), ?1, ?2, ?3)")?
+                .execute(params![
+                    fts_name_terms(&symbol.name).as_ref(),
+                    fts_name_terms(&symbol.qualified_name).as_ref(),
+                    symbol.source_text
+                ])?;
+            return Ok(());
+        }
         tx.prepare_cached(
             "INSERT INTO symbol_fts(rowid, name, qualified_name, signature, summary, file_path, source_text)
              VALUES (last_insert_rowid(), ?1, ?2, ?3, ?4, ?5, ?6)",
@@ -684,6 +857,16 @@ impl IndexStore {
     }
 }
 
+fn read_fingerprint(row: &rusqlite::Row<'_>) -> rusqlite::Result<FileFingerprint> {
+    Ok(FileFingerprint {
+        file_path: row.get(0)?,
+        language: symslice_core::LanguageId::intern(&row.get::<_, String>(1)?),
+        size_bytes: row.get::<_, i64>(2)? as u64,
+        modified_ns: row.get::<_, i64>(3)? as u64,
+        content_hash: row.get(4)?,
+    })
+}
+
 fn fts_name_terms(name: &str) -> std::borrow::Cow<'_, str> {
     let mut expanded = None;
     for word in name.split(|ch: char| !ch.is_alphanumeric()) {
@@ -713,13 +896,98 @@ fn fts_name_terms(name: &str) -> std::borrow::Cow<'_, str> {
     expanded.map_or_else(|| std::borrow::Cow::Borrowed(name), std::borrow::Cow::Owned)
 }
 
+struct ColdSchema {
+    indexes: Vec<String>,
+    fts: String,
+    trigger: String,
+}
+
+impl ColdSchema {
+    fn prepare(conn: &Connection) -> anyhow::Result<Self> {
+        conn.execute_batch(
+            "PRAGMA synchronous=OFF;
+             PRAGMA journal_mode=OFF;
+             PRAGMA foreign_keys=OFF;
+             PRAGMA cache_size=-131072;
+             PRAGMA temp_store=FILE;
+             PRAGMA temp.cache_size=-8192;
+             CREATE TEMP TABLE cold_fts(row_id INTEGER PRIMARY KEY, name TEXT, qualified_name TEXT, source_text TEXT);",
+        )?;
+        let fts = conn.query_row(
+            "SELECT sql FROM sqlite_schema WHERE name='symbol_fts'",
+            [],
+            |row| row.get(0),
+        )?;
+        let trigger = conn.query_row(
+            "SELECT sql FROM sqlite_schema WHERE name='symbols_ad'",
+            [],
+            |row| row.get(0),
+        )?;
+        let definitions = conn
+            .prepare(
+                "SELECT name,sql FROM sqlite_schema WHERE type='index' AND name GLOB 'idx_*'
+             AND name != 'idx_reachability_edges_source' ORDER BY name",
+            )?
+            .query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        conn.execute_batch("DROP TRIGGER symbols_ad; DROP TABLE symbol_fts;")?;
+        let mut indexes = Vec::new();
+        for (name, ddl) in definitions {
+            conn.execute_batch(&format!("DROP INDEX \"{name}\""))?;
+            if name != "idx_dispatch_inputs_name" {
+                indexes.push(ddl);
+            }
+        }
+        Ok(Self {
+            indexes,
+            fts,
+            trigger,
+        })
+    }
+
+    fn restore(self, conn: &Connection) -> anyhow::Result<()> {
+        tracing::debug_span!("index_build_secondary").in_scope(|| -> anyhow::Result<()> {
+            for ddl in self.indexes {
+                conn.execute_batch(&ddl)?;
+            }
+            Ok(())
+        })?;
+        tracing::debug_span!("index_build_fts").in_scope(|| -> anyhow::Result<()> {
+            conn.execute_batch(&self.fts)?;
+            conn.execute_batch(
+                "INSERT INTO symbol_fts(rowid, name, qualified_name, signature, summary, file_path, source_text)
+                 SELECT c.row_id,c.name,c.qualified_name,s.signature,s.summary,s.file_path,c.source_text
+                 FROM cold_fts c JOIN symbols s USING(row_id) ORDER BY c.row_id;",
+            )?;
+            conn.execute_batch(&self.trigger)?;
+            Ok(())
+        })
+    }
+}
+
 /// The transaction-bound sink for reconciled files.
 pub struct IndexWrite {
     conn: Connection,
     has_futures: Cell<bool>,
+    keep_generation: Cell<bool>,
+    cold: bool,
+    bulk_vectors: RefCell<Option<super::vector_index::ColdSymbolVectors>>,
 }
 
 impl IndexWrite {
+    pub fn flush_cold_batch(&self) -> anyhow::Result<()> {
+        if self.cold {
+            self.conn.execute_batch("COMMIT; BEGIN IMMEDIATE")?;
+        }
+        Ok(())
+    }
+
+    pub fn keep_generation(&self) {
+        self.keep_generation.set(true);
+    }
+
     pub fn remove_files(&self, files: &[String]) -> anyhow::Result<()> {
         IndexStore::delete_removed_files(&self.conn, files)
     }
@@ -734,14 +1002,33 @@ impl IndexWrite {
         reachability: &[StructuralEdge],
         references: &[StoredReference],
     ) -> anyhow::Result<()> {
-        IndexStore::replace_file(&self.conn, file)?;
+        self.update_file_with_reuse(file, reachability, references, false)?;
+        Ok(())
+    }
+
+    /// Keep row IDs, body postings and embeddings when the symbol facts are identical.
+    pub fn update_file_with_reuse(
+        &self,
+        file: &IndexedFileUpdate,
+        reachability: &[StructuralEdge],
+        references: &[StoredReference],
+        reuse: bool,
+    ) -> anyhow::Result<bool> {
+        let preserved = !self.cold && reuse && IndexStore::file_symbols_equal(&self.conn, file)?;
+        if preserved {
+            IndexStore::write_file_fingerprint(&self.conn, file)?;
+            self.conn.prepare_cached("UPDATE symbols SET file_size_bytes=?1 WHERE file_path=?2 AND file_size_bytes!=?1")?
+                .execute(params![to_i64_u64(file.size_bytes)?, file.file_path])?;
+        } else {
+            IndexStore::replace_file_with_mode(&self.conn, file, self.cold)?;
+        }
         super::symbol_refs::replace_for_file(&self.conn, &file.file_path, references)?;
         super::reachability_edges::replace_edges_for_file(
             &self.conn,
             &file.file_path,
             reachability,
         )?;
-        Ok(())
+        Ok(preserved)
     }
 
     pub fn reset_symbol_embeddings(&self, model: &str) -> anyhow::Result<()> {
@@ -754,6 +1041,17 @@ impl IndexWrite {
         vectors: &[super::vector_index::OwnedVectorRow],
     ) -> anyhow::Result<()> {
         IndexStore::upsert_symbol_vectors(&self.conn, vectors)
+    }
+
+    /// Generated vectors for freshly inserted symbols, in one pass per file.
+    pub fn add_new_vectors(
+        &self,
+        vectors: &[super::vector_index::OwnedVectorRow],
+    ) -> anyhow::Result<()> {
+        if let Some(bulk) = self.bulk_vectors.borrow_mut().as_mut() {
+            return bulk.append(&self.conn, vectors);
+        }
+        self.add_vectors(vectors)
     }
 
     pub fn replace_imports(
@@ -800,36 +1098,88 @@ impl IndexWrite {
         Ok(())
     }
 
-    pub fn replace_dispatch_inputs(&self, path: &str, mentions: &[String]) -> anyhow::Result<()> {
-        self.mark_dispatch_changes(path)?;
-        self.conn
-            .prepare_cached("INSERT OR IGNORE INTO dispatch_files(file_path) VALUES (?1)")?
-            .execute([path])?;
-        let id: i64 = self
-            .conn
-            .prepare_cached("SELECT id FROM dispatch_files WHERE file_path = ?1")?
-            .query_row([path], |row| row.get(0))?;
-        self.conn
-            .prepare_cached("DELETE FROM dispatch_inputs WHERE file_id = ?1")?
-            .execute([id])?;
-        self.conn
-            .prepare_cached(
-                "INSERT OR IGNORE INTO dispatch_inputs(file_id,name,defines,mentions)
-             SELECT ?1,name,1,0 FROM symbols WHERE file_path = ?2 AND length(name) >= 3
-                 AND kind IN ('function','method','class','struct','trait','enum')",
-            )?
-            .execute(params![id, path])?;
-        let mut stmt = self.conn.prepare_cached(
-            "INSERT INTO dispatch_inputs(file_id,name,defines,mentions) VALUES (?1,?2,0,1)
-             ON CONFLICT(file_id,name) DO UPDATE SET mentions = 1",
-        )?;
-        for name in mentions {
-            stmt.execute(params![id, name])?;
+    pub fn replace_dispatch_inputs(
+        &self,
+        file: &IndexedFileUpdate,
+        mentions: &[String],
+    ) -> anyhow::Result<()> {
+        let mut incoming = FxHashMap::<&str, (bool, bool)>::default();
+        let mut ids = FxHashSet::default();
+        for symbol in &file.symbols {
+            if ids.insert(&symbol.id)
+                && matches!(
+                    symbol.kind.as_str(),
+                    "function" | "method" | "class" | "struct" | "trait" | "enum"
+                )
+                && symbol.name.chars().nth(2).is_some()
+            {
+                incoming.entry(&symbol.name).or_default().0 = true;
+            }
         }
-        self.mark_dispatch_changes(path)
+        for name in mentions {
+            incoming.entry(name).or_default().1 = true;
+        }
+        let created: Option<i64> = self
+            .conn
+            .prepare_cached(
+                "INSERT OR IGNORE INTO dispatch_files(file_path) VALUES (?1) RETURNING id",
+            )?
+            .query_row([&file.file_path], |row| row.get(0))
+            .optional()?;
+        let mut dirty = self
+            .conn
+            .prepare_cached("INSERT OR IGNORE INTO changed_dispatch_names VALUES (?1)")?;
+        let mut upsert = self.conn.prepare_cached(
+            "INSERT INTO dispatch_inputs(file_id,name,defines,mentions) VALUES (?1,?2,?3,?4)
+             ON CONFLICT(file_id,name) DO UPDATE SET defines=excluded.defines, mentions=excluded.mentions",
+        )?;
+        let id = if let Some(id) = created {
+            id
+        } else {
+            let id: i64 = self
+                .conn
+                .prepare_cached("SELECT id FROM dispatch_files WHERE file_path=?1")?
+                .query_row([&file.file_path], |row| row.get(0))?;
+            let mut select = self.conn.prepare_cached(
+                "SELECT name,defines,mentions FROM dispatch_inputs WHERE file_id=?1",
+            )?;
+            let previous = select
+                .query_map([id], |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        (row.get::<_, bool>(1)?, row.get::<_, bool>(2)?),
+                    ))
+                })?
+                .collect::<Result<Vec<_>, _>>()?;
+            let mut delete = self
+                .conn
+                .prepare_cached("DELETE FROM dispatch_inputs WHERE file_id=?1 AND name=?2")?;
+            for (name, old) in previous {
+                match incoming.remove(name.as_str()) {
+                    Some(new) if new == old => continue,
+                    Some((defines, mentions)) => {
+                        upsert.execute(params![id, name, defines, mentions])?;
+                    }
+                    None => {
+                        delete.execute(params![id, name])?;
+                    }
+                }
+                dirty.execute([name])?;
+            }
+            id
+        };
+        for (name, (defines, mentions)) in incoming {
+            upsert.execute(params![id, name, defines, mentions])?;
+            dirty.execute([name])?;
+        }
+        Ok(())
     }
 
     pub fn finish_dispatch_updates(&self) -> anyhow::Result<()> {
+        if self.cold {
+            self.conn
+                .execute_batch("CREATE INDEX idx_dispatch_inputs_name ON dispatch_inputs(name)")?;
+        }
         self.conn.execute_batch(
             "DELETE FROM dispatch_roots WHERE symbol_name IN (SELECT name FROM changed_dispatch_names);
              WITH totals AS (

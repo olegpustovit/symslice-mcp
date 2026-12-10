@@ -2,7 +2,7 @@
 //! edits and events the backend never delivers.
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
@@ -14,8 +14,8 @@ use crate::indexing::{Indexer, code_index};
 use crate::server_support::reindex_state::ReindexStateManager;
 use symslice_retrieval::embedder::EmbedderSlot;
 
-const DEBOUNCE: Duration = Duration::from_millis(30);
-const POLL: Duration = Duration::from_millis(20);
+const DEBOUNCE: Duration = Duration::from_millis(20);
+const POLL: Duration = Duration::from_millis(10);
 const RECONCILE_EVERY: Duration = Duration::from_secs(60);
 const RETRY_AFTER: Duration = Duration::from_secs(2);
 
@@ -124,10 +124,28 @@ fn run_watcher(
     let (send, receive) = mpsc::sync_channel(256);
     let overflow = Arc::new(AtomicBool::new(false));
     let callback_overflow = overflow.clone();
-    let mut watcher = notify::recommended_watcher(move |event: notify::Result<Event>| {
-        if event.as_ref().is_ok_and(|event| !should_enqueue(event)) {
-            return;
+    let revision = Arc::new(AtomicU64::new(0));
+    let callback_revision = revision.clone();
+    let workspace = root.to_path_buf();
+    let storage = config
+        .index_root()
+        .canonicalize()
+        .unwrap_or_else(|_| config.index_root().to_owned());
+    let mut watcher = notify::recommended_watcher(move |mut event: notify::Result<Event>| {
+        if let Ok(event) = &mut event
+            && !event.need_rescan()
+        {
+            if !should_enqueue(event) {
+                return;
+            }
+            event
+                .paths
+                .retain(|path| code_index::is_workspace_path(&workspace, path, &storage));
+            if event.paths.is_empty() {
+                return;
+            }
         }
+        callback_revision.fetch_add(1, Ordering::Release);
         if send.try_send(event).is_err() {
             callback_overflow.store(true, Ordering::Release);
         }
@@ -137,11 +155,6 @@ fn run_watcher(
     }
     watcher.watch(root, RecursiveMode::Recursive)?;
     let model = EmbedderSlot::new();
-    let _ = model.get();
-    let storage = config
-        .index_root()
-        .canonicalize()
-        .unwrap_or_else(|_| config.index_root().to_owned());
     let mut periodic = Instant::now() + RETRY_AFTER;
     let mut pending = FxHashSet::default();
     let mut deadline = None;
@@ -152,7 +165,7 @@ fn run_watcher(
             Ok(Ok(event)) if event.need_rescan() => {
                 error = Some("file watcher requested a rescan".to_owned())
             }
-            Ok(Ok(event)) => collect_paths(event, root, &storage, &mut pending),
+            Ok(Ok(event)) => pending.extend(event.paths),
             Ok(Err(failure)) => return Err(failure.into()),
             Err(mpsc::RecvTimeoutError::Disconnected) => anyhow::bail!("file watcher disconnected"),
             Err(mpsc::RecvTimeoutError::Timeout) => {}
@@ -180,24 +193,33 @@ fn run_watcher(
             continue;
         }
         let changed: Vec<_> = pending.drain().collect();
-        let selective = now < periodic;
+        let selective = !changed.is_empty();
+        let scan_revision = revision.load(Ordering::Acquire);
+        let yielded = || !selective && revision.load(Ordering::Acquire) != scan_revision;
         if root.canonicalize().as_deref().ok() != Some(root) {
             anyhow::bail!("watched workspace root moved or changed identity");
         }
-        let result = code_index::reconcile(
+        let result = code_index::reconcile_watched(
             config,
             root,
             indexer,
-            Some(&model),
-            false,
+            &model,
             selective.then_some(changed.as_slice()),
             &|| {
                 anyhow::ensure!(!stop.load(Ordering::Acquire), "watcher stopped");
+                anyhow::ensure!(!yielded(), "periodic sweep yielded to a file edit");
                 Ok(())
             },
         );
         if stop.load(Ordering::Acquire) {
             break;
+        }
+        if result.is_err() && yielded() {
+            tracing::debug!(%repo, "watcher interrupted periodic sweep for an edit");
+            periodic = Instant::now() + RETRY_AFTER;
+            claim = false;
+            deadline = None;
+            continue;
         }
         let result = result.and_then(|outcome| {
             for warning in &outcome.warnings {
@@ -236,15 +258,6 @@ fn should_enqueue(event: &Event) -> bool {
             event.kind,
             EventKind::Create(_) | EventKind::Modify(_) | EventKind::Remove(_) | EventKind::Any
         )
-}
-
-fn collect_paths(event: Event, root: &Path, storage: &Path, pending: &mut FxHashSet<PathBuf>) {
-    pending.extend(
-        event
-            .paths
-            .into_iter()
-            .filter(|path| code_index::is_workspace_path(root, path, storage)),
-    );
 }
 
 #[cfg(test)]

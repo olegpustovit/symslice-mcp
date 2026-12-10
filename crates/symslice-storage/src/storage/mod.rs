@@ -3,6 +3,7 @@
 mod analysis_reads;
 mod batch_reads;
 mod convert;
+mod dense_cache;
 pub mod dispatch_roots;
 pub mod doc_index;
 pub mod doc_schema;
@@ -25,7 +26,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 pub use batch_reads::SymbolEnriched;
-pub use index_store::IndexWrite;
+pub use index_store::{ColdIndex, IndexWrite};
 pub use repo_summary::RepoMetadata;
 pub use schema::EMBEDDING_DIM;
 pub use snapshot_store::QualitySnapshot;
@@ -37,6 +38,7 @@ pub use types::{AnalysisSymbol, RetrievedSymbol, SearchSymbol, SymbolSourceRecor
 #[derive(Clone)]
 pub struct IndexStore {
     pub(crate) db_path: PathBuf,
+    dense_cache: std::sync::Arc<dense_cache::DenseCache>,
     pub(crate) cached_total_bytes: std::sync::Arc<std::sync::OnceLock<u64>>,
     pub(crate) cached_root_path: std::sync::Arc<std::sync::OnceLock<PathBuf>>,
     pub(crate) ro_conn: std::sync::Arc<crate::db::RoConnCache>,

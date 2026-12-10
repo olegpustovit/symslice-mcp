@@ -92,6 +92,29 @@ def ready_outline(mcp, path):
         sleep(0.05)
 
 
+def warm_query(mcp, label, tool, args):
+    start = perf_counter()
+    deadline = start + 120
+    first_ms = None
+    while True:
+        response, elapsed = mcp.call(tool, args)
+        if first_ms is None:
+            first_ms = elapsed
+        if label == "health":
+            pending = response["data"].get("status") == "computing"
+        elif label == "search_nl":
+            warnings = response.get("warnings", [])
+            pending = any(w == "NL_DEGRADED" or isinstance(w, dict) and w.get("code") == "NL_DEGRADED"
+                          for w in warnings)
+        else:
+            pending = False
+        if not pending:
+            return {"first_ms": first_ms, "ready_seconds": perf_counter() - start} if label in ("health", "search_nl") else {}
+        if perf_counter() > deadline:
+            raise RuntimeError(f"{label} remained pending after 120 seconds")
+        sleep(0.25)
+
+
 def index_components(database):
     groups = {}
     with sqlite3.connect(f"file:{database}?mode=ro", uri=True) as db:
@@ -151,7 +174,7 @@ def measure(binary, source, name, cold_timeout):
             for label, (tool, args) in calls.items():
                 samples = []
                 try:
-                    mcp.call(tool, args)
+                    warm = warm_query(mcp, label, tool, args)
                     for _ in range(SAMPLES):
                         samples.append(mcp.call(tool, args)[1])
                 except (RuntimeError, Empty) as error:
@@ -160,7 +183,7 @@ def measure(binary, source, name, cold_timeout):
                 else:
                     samples.sort()
                     row["tools"][label] = {"median_ms": median(samples),
-                                           "p95_ms": samples[ceil(0.95 * len(samples)) - 1]}
+                                           "p95_ms": samples[ceil(0.95 * len(samples)) - 1], **warm}
             try:
                 row["one_file_seconds"] = wait_for_edit(repo, path, db)
             except RuntimeError as error:

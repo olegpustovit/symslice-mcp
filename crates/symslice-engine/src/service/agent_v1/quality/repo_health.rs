@@ -1,3 +1,4 @@
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -9,7 +10,7 @@ use crate::service::CodeService;
 use crate::service::agent_v1::args::EvaluateQualityArgs;
 use crate::service::require_store;
 use crate::service::savings::{Confidence, MetaBuilder};
-use symslice_analysis::{quality, quality_signal};
+use symslice_analysis::{agent_readiness::AgentReadinessInputs, quality, quality_signal};
 
 use super::cached_default_dead_code_count;
 
@@ -22,53 +23,36 @@ struct HealthSlot {
 
 type Body = Arc<OnceLock<Result<Value, String>>>;
 
-fn health_slots() -> &'static Mutex<FxHashMap<String, HealthSlot>> {
-    static SLOTS: OnceLock<Mutex<FxHashMap<String, HealthSlot>>> = OnceLock::new();
+fn health_slots() -> &'static Mutex<FxHashMap<PathBuf, HealthSlot>> {
+    static SLOTS: OnceLock<Mutex<FxHashMap<PathBuf, HealthSlot>>> = OnceLock::new();
     SLOTS.get_or_init(Default::default)
 }
 
 /// The slot for the store's current generation, replacing an older one.
-fn health_slot(source_id: &str, store: &IndexStore) -> anyhow::Result<(Body, Arc<AtomicBool>)> {
+fn health_slot(
+    path: PathBuf,
+    store: &IndexStore,
+) -> anyhow::Result<Option<(Body, Arc<AtomicBool>)>> {
     let generation = store.index_generation()?;
     let mut slots = health_slots()
         .lock()
         .map_err(|_| anyhow::anyhow!("health cache poisoned"))?;
-    let slot = slots
-        .entry(source_id.to_owned())
-        .or_insert_with(|| HealthSlot {
-            generation: generation.clone(),
-            body: Default::default(),
-            started: Default::default(),
-        });
+    let slot = slots.entry(path).or_insert_with(|| HealthSlot {
+        generation: generation.clone(),
+        body: Default::default(),
+        started: Default::default(),
+    });
     if slot.generation != generation {
+        if slot.started.load(Ordering::Acquire) && slot.body.get().is_none() {
+            return Ok(None);
+        }
         *slot = HealthSlot {
             generation,
             body: Default::default(),
             started: Default::default(),
         };
     }
-    Ok((slot.body.clone(), slot.started.clone()))
-}
-
-/// Start computing `repo_health` for the store's current generation in the
-/// background unless it is cached or already running.
-pub(in crate::service) fn warm_repo_health(
-    svc: Arc<CodeService>,
-    source_id: &str,
-    store: &IndexStore,
-) {
-    let Ok((body, started)) = health_slot(source_id, store) else {
-        return;
-    };
-    if body.get().is_some() || started.swap(true, Ordering::AcqRel) {
-        return;
-    }
-    let source_id = source_id.to_owned();
-    std::thread::spawn(move || {
-        if let Ok(store) = svc.open_repo_store(&source_id) {
-            body.get_or_init(|| svc.repo_health_body(&store).map_err(|e| format!("{e:#}")));
-        }
-    });
+    Ok(Some((slot.body.clone(), slot.started.clone())))
 }
 
 impl CodeService {
@@ -78,11 +62,37 @@ impl CodeService {
         timer: &MetaBuilder,
     ) -> anyhow::Result<Value> {
         let store = require_store!(repo: self, &args.source_id, args.repo_path.as_deref(), timer);
-        let (body, _) = health_slot(&args.source_id, &store)?;
-        let mut data = body
-            .get_or_init(|| self.repo_health_body(&store).map_err(|e| format!("{e:#}")))
-            .clone()
-            .map_err(anyhow::Error::msg)?;
+        let Some((body, started)) = health_slot(store.db_path().to_path_buf(), &store)? else {
+            return self.repo_health_pending(&args.source_id);
+        };
+        let ready = if let Some(service) = self.shared_handle() {
+            if body.get().is_none() && !started.swap(true, Ordering::AcqRel) {
+                let reader = store.background_reader();
+                let destination = body.clone();
+                let worker = std::thread::Builder::new()
+                    .name("symslice-health".into())
+                    .spawn(move || {
+                        destination.get_or_init(|| {
+                            service
+                                .repo_health_body(&reader)
+                                .map_err(|e| format!("{e:#}"))
+                        });
+                    });
+                match worker {
+                    Ok(_) => return self.repo_health_pending(&args.source_id),
+                    Err(error) => {
+                        let _ = body.set(Err(error.to_string()));
+                    }
+                }
+            }
+            let Some(ready) = body.get() else {
+                return self.repo_health_pending(&args.source_id);
+            };
+            ready
+        } else {
+            body.get_or_init(|| self.repo_health_body(&store).map_err(|e| format!("{e:#}")))
+        };
+        let mut data = ready.clone().map_err(anyhow::Error::msg)?;
         // The dead-code count has its own cache and may arrive later.
         let file_count = data["total_files"].as_u64().unwrap_or(0);
         let cached_dead = cached_default_dead_code_count(self, &args.source_id);
@@ -138,6 +148,13 @@ impl CodeService {
         )
     }
 
+    fn repo_health_pending(&self, source_id: &str) -> anyhow::Result<Value> {
+        self.success_response(
+            &MetaBuilder::new(0).with_confidence(Confidence::Partial),
+            json!({"analysis":"repo_health", "repo":source_id, "status":"computing"}),
+        )
+    }
+
     /// Generation-dependent part of `repo_health`: everything except the
     /// separately cached dead-code count.
     fn repo_health_body(&self, store: &IndexStore) -> anyhow::Result<Value> {
@@ -157,7 +174,17 @@ impl CodeService {
         let cycle_count = cycles.len();
         let cycles_sample: Vec<_> = cycles.iter().take(5).cloned().collect();
 
-        let hotspots_data = quality::hotspots_payload(store, 1, 5, false)?;
+        let symbols = store.all_symbols_for_analysis()?;
+        let root = store.root_path().ok();
+        let inputs = AgentReadinessInputs::build(&symbols, &adj, root.as_deref());
+        let hotspots_data = quality::hotspots_payload_from_cached(
+            &symbols,
+            inputs.churn(),
+            root.is_some_and(|p| p.join(".git").exists()),
+            1,
+            5,
+            false,
+        );
         let top_hotspots = hotspots_data
             .get("hotspots")
             .cloned()
@@ -182,7 +209,9 @@ impl CodeService {
         // FIXUP T2.6: gov.{score,structural_score,agent_readiness_score} are
         // already normalized to `[0.0, 1.0]` — render them as percents and
         // drop the fabricated `/10000` composite that was never meaningful.
-        if let Ok(gov) = quality_signal::compute_governance_signal(store) {
+        if let Ok(gov) =
+            quality_signal::compute_governance_signal_precomputed(store, &cycles, &inputs)
+        {
             let suggestion =
                 quality_signal::suggestion_for_bottleneck(gov.bottleneck, &gov.structural.coverage);
             let evidence = quality_signal::governance_signal_json(&gov, &suggestion);

@@ -14,6 +14,26 @@ use super::row_utils::{
 use super::types::SearchCandidate;
 
 impl IndexStore {
+    pub fn has_large_symbol_index(&self) -> anyhow::Result<bool> {
+        let conn = self.open_read_only()?;
+        let row: i64 = conn.query_row("SELECT COALESCE(MAX(row_id),0) FROM symbols", [], |r| {
+            r.get(0)
+        })?;
+        Ok(row >= super::dense_cache::MIN_ROWS)
+    }
+
+    /// Use exact, conjunctive FTS terms and rank a bounded posting sample for NL.
+    pub fn search_symbols_bounded(
+        &self,
+        query: &str,
+        kind: Option<&str>,
+        scope: Option<&str>,
+        exclude: &[String],
+        limit: usize,
+    ) -> anyhow::Result<Vec<SearchSymbol>> {
+        self.search_symbols_ranked(query, kind, scope, exclude, limit, false, true)
+    }
+
     /// Look up the literal name or qualified name in the generation's symbol indexes.
     #[tracing::instrument(level = "debug", name = "query_sql_exact", skip_all)]
     pub fn search_exact_symbols(
@@ -125,16 +145,39 @@ impl IndexStore {
         max_results: usize,
         name_only: bool,
     ) -> anyhow::Result<Vec<SearchSymbol>> {
+        self.search_symbols_ranked(query, kind, scope, exclude, max_results, name_only, false)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn search_symbols_ranked(
+        &self,
+        query: &str,
+        kind: Option<&str>,
+        scope: Option<&str>,
+        exclude: &[String],
+        max_results: usize,
+        name_only: bool,
+        bounded: bool,
+    ) -> anyhow::Result<Vec<SearchSymbol>> {
         let query_tokens = db::tokenize(query);
         if query_tokens.is_empty() {
             return Ok(Vec::new());
         }
 
-        let token_expr = query_tokens
-            .iter()
-            .map(|token| format!("{token}*"))
-            .collect::<Vec<_>>()
-            .join(" OR ");
+        let token_expr = if bounded {
+            query_tokens
+                .iter()
+                .take(6)
+                .map(|token| format!("\"{token}\""))
+                .collect::<Vec<_>>()
+                .join(" AND ")
+        } else {
+            query_tokens
+                .iter()
+                .map(|token| format!("{token}*"))
+                .collect::<Vec<_>>()
+                .join(" OR ")
+        };
         let fts_query = if name_only {
             // FTS5 column-filter: restrict the match to the two name columns.
             format!("{{name qualified_name}}: ({token_expr})")
@@ -169,7 +212,11 @@ impl IndexStore {
         }
         push_scope_clause(&mut sql, &mut params, "s.file_path", scope);
         push_exclude_clause(&mut sql, &mut params, "s.file_path", exclude);
-        sql.push_str(" ORDER BY rank ASC LIMIT ?");
+        sql.push_str(if bounded {
+            " ORDER BY symbol_fts.rowid LIMIT ?"
+        } else {
+            " ORDER BY rank ASC LIMIT ?"
+        });
         params.push(SqlValue::Integer(row_limit));
         let mut stmt = conn.prepare_cached(&sql)?;
 

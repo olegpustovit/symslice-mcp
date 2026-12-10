@@ -15,7 +15,7 @@ use symslice_core::{StoredReference, StructuralEdge, symbols::FactQuality};
 use symslice_language_support::{LanguageRegistry, dep_graph};
 use symslice_retrieval::embedder::{EmbedderSlot, symbol_chunk_text};
 use symslice_storage::source_file::{MAX_SOURCE_BYTES, read_source, relative_path};
-use symslice_storage::storage::{IndexStore, IndexWrite, vector_index::OwnedVectorRow};
+use symslice_storage::storage::{ColdIndex, IndexStore, IndexWrite, vector_index::OwnedVectorRow};
 
 use super::ingest_diagnostics::{IngestDiagnostics, PayloadCounts};
 use crate::{
@@ -165,6 +165,7 @@ struct IndexTarget {
     repo: String,
     _guard: std::fs::File,
     reextract: bool,
+    watching: bool,
 }
 
 impl IndexTarget {
@@ -193,6 +194,7 @@ impl IndexTarget {
             repo,
             _guard: guard,
             reextract: false,
+            watching: false,
         })
     }
 }
@@ -212,6 +214,27 @@ pub(crate) fn reconcile(
     reconcile_with(config, target, indexer, embedder, None, changed, checkpoint)
 }
 
+pub(crate) fn reconcile_watched(
+    config: &AppConfig,
+    root: &Path,
+    indexer: &Indexer,
+    embedder: &EmbedderSlot,
+    changed: Option<&[PathBuf]>,
+    checkpoint: &dyn Fn() -> anyhow::Result<()>,
+) -> anyhow::Result<CodeIndexOutcome> {
+    let mut target = IndexTarget::claim(config, root, checkpoint)?;
+    target.watching = true;
+    reconcile_with(
+        config,
+        target,
+        indexer,
+        Some(embedder),
+        None,
+        changed,
+        checkpoint,
+    )
+}
+
 #[tracing::instrument(level = "debug", name = "index_reconcile", skip_all)]
 fn reconcile_with(
     config: &AppConfig,
@@ -228,42 +251,68 @@ fn reconcile_with(
         repo,
         _guard,
         reextract,
+        watching,
     } = target;
-    let store = IndexStore::open(db_path)?;
+    let (cold, store) = if db_path.exists() {
+        (None, IndexStore::open(db_path)?)
+    } else {
+        let (build, store) = ColdIndex::start(db_path)?;
+        (Some(build), store)
+    };
     let registry = indexer.registry_for(&root);
     let stamp = indexer.version_stamp();
-    let existing = store.file_fingerprints()?;
     let model = symslice_retrieval::embedder::EMBEDDING_MODEL;
     let model_changed = store.get_meta("embedding_model")?.as_deref() != Some(model);
     let invalidate = reextract || model_changed || store.stored_extractor_version()? != stamp;
-    let aliases = symslice_language_support::builtin_registry()
-        .get(symslice_language_support::TYPESCRIPT)
-        .map(|language| language.path_aliases(&root))
-        .unwrap_or_default();
-    let workspace_crates = symslice_language_support::packages::workspace_crates_from_root(&root);
-    let resolution_hash = blake3::hash(&serde_json::to_vec(&(
-        aliases.iter().collect::<BTreeMap<_, _>>(),
-        workspace_crates.iter().collect::<BTreeMap<_, _>>(),
-    ))?)
-    .to_hex()
-    .to_string();
-    let configuration_changed =
-        store.get_meta("import_resolution_hash")?.as_deref() != Some(&resolution_hash);
     let retry = store
         .get_meta("index_failures")?
         .is_some_and(|failures| !failures.is_empty());
-    let edits = changed
-        .filter(|_| !invalidate && !configuration_changed && !retry)
-        .and_then(|paths| indexed_edits(&root, paths, &existing));
+    let saved_resolution = store.get_meta("import_resolution_inputs")?;
+    let candidate_edits = changed
+        .filter(|_| !invalidate && !retry)
+        .and_then(|paths| indexed_edits(&root, paths, &store));
+    let mut resolution = None;
+    let edits = if let Some(edits) = candidate_edits {
+        let info = if watching {
+            saved_resolution
+                .as_deref()
+                .and_then(|saved| serde_json::from_str(saved).ok())
+        } else {
+            None
+        };
+        let info = info.unwrap_or_else(|| {
+            resolution_inputs(&root, &|| {
+                store
+                    .all_file_paths()
+                    .is_ok_and(|paths| paths.iter().any(|path| path.ends_with(".rs")))
+            })
+        });
+        let same =
+            store.get_meta("import_resolution_hash")?.as_deref() == Some(&resolution_hash(&info)?);
+        resolution = same.then_some(info);
+        same.then_some(edits)
+    } else {
+        None
+    };
     let selective = edits.is_some();
     let mut unsupported_encoding = Vec::new();
-    let (inventory, known) = if let Some(files) = edits {
+    let (inventory, known, existing) = if let Some(files) = edits {
+        let mut existing = FxHashMap::default();
+        for file in &files {
+            if let Some(previous) = store.file_fingerprint(&file.relative)? {
+                existing.insert(file.relative.clone(), previous);
+            }
+        }
         (
             Inventory {
                 files,
                 warnings: Vec::new(),
             },
-            existing.keys().cloned().collect::<FxHashSet<_>>(),
+            store
+                .all_file_paths()?
+                .into_iter()
+                .collect::<FxHashSet<_>>(),
+            existing,
         )
     } else {
         let mut inventory = walk_candidates(&root, config, &registry, checkpoint)?;
@@ -287,8 +336,24 @@ fn reconcile_with(
             .iter()
             .map(|file| file.relative.clone())
             .collect();
-        (inventory, known)
+        (inventory, known, store.file_fingerprints()?)
     };
+    checkpoint()?;
+    let resolution = resolution.unwrap_or_else(|| {
+        resolution_inputs(&root, &|| {
+            inventory
+                .files
+                .iter()
+                .any(|file| file.relative.ends_with(".rs"))
+        })
+    });
+    let resolution_json = serde_json::to_string(&resolution)?;
+    let resolution_hash = blake3::hash(resolution_json.as_bytes())
+        .to_hex()
+        .to_string();
+    let configuration_changed =
+        store.get_meta("import_resolution_hash")?.as_deref() != Some(&resolution_hash);
+    let (aliases, workspace_crates) = resolution;
     let mut warnings = inventory.warnings;
     let mut known_vec: Vec<_> = known.iter().cloned().collect();
     known_vec.sort_unstable();
@@ -301,7 +366,7 @@ fn reconcile_with(
     let resolve_all = invalidate
         || configuration_changed
         || !removed.is_empty()
-        || known.iter().any(|path| !existing.contains_key(path));
+        || (!selective && known.iter().any(|path| !existing.contains_key(path)));
     let scan_all = changed.is_none()
         || resolve_all
         || retry
@@ -313,8 +378,8 @@ fn reconcile_with(
         diagnostics,
         known,
         known_vec,
-        aliases,
-        workspace_crates,
+        aliases: aliases.into_iter().collect(),
+        workspace_crates: workspace_crates.into_iter().collect(),
     };
     let mut candidates = inventory.files;
     let missing = if embedder.is_some() || builder.is_some() {
@@ -352,7 +417,7 @@ fn reconcile_with(
     let mut embedding_failure = None;
     diagnostics.record("store_start", None, counts);
     let transaction = tracing::debug_span!("index_transaction").entered();
-    store.write_index(&repo, &root, &indexed_at, 0, &stamp, &mut |writer| {
+    let mut write = |writer: &IndexWrite| {
         if model_changed {
             writer.reset_symbol_embeddings(model)?;
         }
@@ -361,7 +426,9 @@ fn reconcile_with(
             writer.mark_dispatch_changes(path)?;
         }
         writer.remove_files(&removed)?;
-        writer.allow_future_import_targets()?;
+        if !selective {
+            writer.allow_future_import_targets()?;
+        }
         std::thread::scope(|scope| -> anyhow::Result<()> {
             let (send, receive) = mpsc::sync_channel(1);
             let worker = std::thread::Builder::new()
@@ -407,7 +474,7 @@ fn reconcile_with(
                 })?;
             // Drop the receiver before joining even if a SQLite write fails.
             let written = (|| -> anyhow::Result<()> {
-                for batch in receive {
+                for (n, batch) in receive.into_iter().enumerate() {
                     checkpoint()?;
                     let mut embeds = Vec::new();
                     let write = tracing::debug_span!("index_write").entered();
@@ -434,14 +501,16 @@ fn reconcile_with(
                             writer.touch_file(&entry.fingerprint)?;
                         }
                         if let Some(update) = entry.update {
+                            let mut preserved = false;
                             if entry.changed {
-                                writer.update_file(
+                                preserved = writer.update_file_with_reuse(
                                     &update,
                                     &entry.reachability,
                                     &entry.references,
+                                    !invalidate && existing.contains_key(path),
                                 )?;
                                 if let Some(mentions) = entry.dispatch_mentions {
-                                    writer.replace_dispatch_inputs(path, &mentions)?;
+                                    writer.replace_dispatch_inputs(&update, &mentions)?;
                                 }
                                 files_reindexed += 1;
                                 counts.symbols += update.symbols.len();
@@ -449,7 +518,9 @@ fn reconcile_with(
                                     counts.add(update.size_bytes as usize, &update.symbols);
                                 }
                             }
-                            embeds.push(update);
+                            if !preserved || builder.is_some() || missing.contains(path) {
+                                embeds.push(update);
+                            }
                         }
                         if let Some(edges) = entry.imports {
                             writer.replace_imports(path, &edges)?;
@@ -467,6 +538,9 @@ fn reconcile_with(
                                     .or(embedding_failure.take());
                         }
                         diagnostics.record("vectors_end", None, counts);
+                    }
+                    if (n + 1) % 128 == 0 {
+                        writer.flush_cold_batch()?;
                     }
                 }
                 Ok(())
@@ -494,15 +568,38 @@ fn reconcile_with(
         }
         if failures.is_empty() {
             writer.set_meta("import_resolution_hash", &resolution_hash)?;
+            if saved_resolution.as_deref() != Some(&resolution_json) {
+                writer.set_meta("import_resolution_inputs", &resolution_json)?;
+            }
         }
         checkpoint()?;
         writer.set_meta("index_failures", &failures.join("\n"))?;
+        if watching
+            && files_reindexed == 0
+            && removed.is_empty()
+            && !invalidate
+            && !configuration_changed
+            && !retry
+            && failures.is_empty()
+            && missing.is_empty()
+        {
+            writer.keep_generation();
+        }
         Ok(failures.is_empty())
-    })?;
+    };
+    if cold.is_some() {
+        store.write_cold_index(&repo, &root, &indexed_at, &stamp, &mut write)?;
+    } else {
+        store.write_index(&repo, &root, &indexed_at, 0, &stamp, &mut write)?;
+    }
     drop(transaction);
     diagnostics.record("store_end", None, counts);
 
     let metadata = store.repo_metadata()?;
+    if let Some(build) = cold {
+        checkpoint()?;
+        build.publish(store)?;
+    }
     if metadata.file_count >= GITIGNORE_WARNING_FILE_THRESHOLD && !root.join(".gitignore").exists()
     {
         warnings.push(IndexWarning {
@@ -615,16 +712,12 @@ fn requires_full_reconcile(path: &Path) -> bool {
         || path.file_name().is_some_and(|name| name == "setup.cfg")
 }
 
-fn indexed_edits(
-    root: &Path,
-    paths: &[PathBuf],
-    existing: &FxHashMap<String, FileFingerprint>,
-) -> Option<Vec<Candidate>> {
+fn indexed_edits(root: &Path, paths: &[PathBuf], store: &IndexStore) -> Option<Vec<Candidate>> {
     paths
         .iter()
         .map(|path| {
             let relative = relative_path(root, path).ok()?;
-            if requires_full_reconcile(path) || !existing.contains_key(&relative) {
+            if requires_full_reconcile(path) || !store.file_exists(&relative).ok()? {
                 return None;
             }
             let metadata = path.symlink_metadata().ok()?;
@@ -738,6 +831,30 @@ fn skip_source(root: &Path, relative: &str, path: &Path, name: &str, size: u64) 
                     line.starts_with("// Code generated ") && line.ends_with(" DO NOT EDIT.")
                 })
             })
+}
+
+type ResolutionInputs = (BTreeMap<String, Vec<String>>, BTreeMap<String, String>);
+
+fn resolution_inputs(root: &Path, has_rust: &dyn Fn() -> bool) -> ResolutionInputs {
+    let aliases = symslice_language_support::builtin_registry()
+        .get(symslice_language_support::TYPESCRIPT)
+        .map(|language| language.path_aliases(root))
+        .unwrap_or_default();
+    let workspace_crates = if has_rust() {
+        symslice_language_support::packages::workspace_crates_from_root(root)
+    } else {
+        FxHashMap::default()
+    };
+    (
+        aliases.into_iter().collect(),
+        workspace_crates.into_iter().collect(),
+    )
+}
+
+fn resolution_hash(inputs: &ResolutionInputs) -> anyhow::Result<String> {
+    Ok(blake3::hash(&serde_json::to_vec(inputs)?)
+        .to_hex()
+        .to_string())
 }
 
 struct ImportContext {
@@ -940,7 +1057,12 @@ fn write_symbol_vectors(
     files: &[IndexedFileUpdate],
     checkpoint: &dyn Fn() -> anyhow::Result<()>,
 ) -> anyhow::Result<Option<String>> {
-    let symbols: Vec<_> = files.iter().flat_map(|file| &file.symbols).collect();
+    let mut ids = FxHashSet::default();
+    let symbols: Vec<_> = files
+        .iter()
+        .flat_map(|file| &file.symbols)
+        .filter(|symbol| ids.insert(&symbol.id))
+        .collect();
     if symbols.is_empty() {
         return Ok(None);
     }
@@ -977,7 +1099,7 @@ fn write_symbol_vectors(
             })
             .collect();
         drop(embedding);
-        tracing::debug_span!("index_write_vectors").in_scope(|| writer.add_vectors(&rows))?;
+        tracing::debug_span!("index_write_vectors").in_scope(|| writer.add_new_vectors(&rows))?;
     }
     Ok(None)
 }

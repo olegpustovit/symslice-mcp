@@ -80,14 +80,24 @@ pub(super) fn run_dense_lane(
                 stamp.as_deref() == Some(symslice_retrieval::embedder::EMBEDDING_MODEL),
                 "symbol embeddings are awaiting refresh"
             );
-            store.query_symbol_knn(&qvec, k)
+            store.query_symbol_knn_ready(&qvec, k)
         });
         match result {
-            Ok(hits) => {
+            Ok(Some(hits)) => {
                 symbol_hits = hits
                     .into_iter()
                     .map(|(id, distance)| DenseRankedHit { id, distance })
                     .collect()
+            }
+            Ok(None) => {
+                return DenseHits {
+                    symbol_hits: Vec::new(),
+                    section_hits: Vec::new(),
+                    warning: Some(semantic_fallback_warning(
+                        "vector_cache_building",
+                        "semantic index is warming for this generation".to_owned(),
+                    )),
+                };
             }
             Err(e) => {
                 let msg = e.to_string();
