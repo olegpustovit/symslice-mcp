@@ -228,7 +228,7 @@ fn read(svc: &CodeService, root: &Path, args: ReadArgs) -> anyhow::Result<Value>
                 let by_name = parsed["symbol_name"].is_string();
                 found.into_iter()
                     .filter(|s| if by_name { s.qualified_name == want || s.name == want } else { s.id == want || want.ends_with(&format!("::{}#{}", s.qualified_name, <&str>::from(s.kind))) })
-                    .max_by_key(|s| (s.end_line - s.start_line, std::cmp::Reverse(s.start_line)))
+                    .max_by_key(|s| (s.qualified_name == want, s.end_line - s.start_line, s.start_line))
                     .map(|s| json!({"ref": {"path": path, "start_line": s.start_line, "end_line": s.end_line, "stable_id": s.id}, "text": s.source_text}))
                     .ok_or_else(|| not_found(format!("symbol '{want}' not found in current file")))
             }),
@@ -313,7 +313,7 @@ mod tests {
         std::fs::create_dir_all(&root).unwrap();
         std::fs::write(
             root.join("m.py"),
-            "class C:\n    def run(self):\n        return 1\n\ndef run():\n    return 2\n",
+            "from typing import overload\n\nclass C:\n    @overload\n    def run(self, x: int) -> int: ...\n    def run(self, x):\n        return 1\n\ndef run():\n    return 2\n",
         )
         .unwrap();
         let svc = CodeService::new(AppConfig::new(dir.path().join("index"))).unwrap();

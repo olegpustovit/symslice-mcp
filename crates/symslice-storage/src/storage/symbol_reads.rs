@@ -173,17 +173,19 @@ impl IndexStore {
     /// Resolve a `(file_path, name)` pair to an indexed symbol id.
     ///
     /// Agents often know where a symbol lives and what it's called but
-    /// don't have the stable id or its start line. Prefers the outermost
-    /// match (smallest depth, largest span) so overloaded / nested symbols
-    /// surface the top-level one. `name` may be qualified (`Class.method`).
+    /// don't have the stable id or its start line. Prefers a qualified-name
+    /// match, then the largest span, then the last definition, so nested
+    /// symbols surface the top-level one and overloads their implementation. `name` may be qualified (`Class.method`).
     pub fn symbol_id_at_name(&self, file_path: &str, name: &str) -> anyhow::Result<Option<String>> {
         let conn = self.open_read_only()?;
-        let prefix = format!("{file_path}::{name}#");
+        // Overloads carry `~N` before the kind: `f.py::C.run~2#method`.
+        let prefix = format!("{file_path}::{name}");
         let picked: Option<String> = conn
             .query_row(
                 "SELECT id FROM symbols
-                 WHERE file_path = ?1 AND (name = ?2 OR substr(id, 1, length(?3)) = ?3)
-                 ORDER BY (end_line - start_line) DESC, start_line ASC LIMIT 1",
+                 WHERE file_path = ?1 AND (name = ?2 OR substr(id, 1, length(?3) + 1) IN (?3 || '#', ?3 || '~'))
+                 ORDER BY substr(id, 1, length(?3) + 1) IN (?3 || '#', ?3 || '~') DESC,
+                          (end_line - start_line) DESC, start_line DESC LIMIT 1",
                 params![file_path, name, prefix],
                 |row| row.get(0),
             )
