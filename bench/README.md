@@ -11,7 +11,15 @@ The one-file timing runs from writing an edit until its fingerprint appears in
 SQLite, including the watcher debounce and up to 10 ms of observation lag.
 Tool timing covers 20 sequential stdio MCP round trips after one warm-up per tool.
 The p95 is the nearest-rank sample. Comparisons require matching fixture commits.
-A killed run has no completed performance sample.
+A killed run has no completed performance sample. Tool errors report their
+sample count and reason. A comparison fails if a previously measured metric
+is missing.
+
+Set `RUST_LOG=warn,symslice_engine=debug,symslice_storage=debug`,
+`SYMSLICE_TIMINGS=1`, and `SYMSLICE_LOG_FORMAT=json` when serving or ingesting
+to emit stage timings on stderr. Parse and read spans run concurrently, so
+their per-file elapsed times overlap and should stand apart from the wall-time
+share spent in sequential writer stages.
 
 Run `bench/search-set/score --binary target/release/symslice-mcp --output scores.json`
 against the pinned checkouts. The scorer uses the full question for NL and the same

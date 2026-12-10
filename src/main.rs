@@ -296,7 +296,12 @@ fn init_tracing(log_format: LogFormat) {
         LogFormat::Json => {
             tracing_subscriber::registry()
                 .with(filter)
-                .with(fmt::layer().json().with_writer(stderr).with_span_events(timings))
+                .with(
+                    fmt::layer()
+                        .json()
+                        .with_writer(stderr)
+                        .with_span_events(timings),
+                )
                 .init();
         }
     }

@@ -15,6 +15,7 @@ import platform
 import re
 import sqlite3
 from statistics import median
+from queue import Empty
 import subprocess
 from tempfile import TemporaryDirectory
 from time import perf_counter, sleep
@@ -113,11 +114,22 @@ def measure(binary, source, name):
         row["tools"] = {}
         with Session(command, repo, env) as mcp:
             for label, (tool, args) in calls.items():
-                mcp.call(tool, args)
-                samples = sorted(mcp.call(tool, args)[1] for _ in range(SAMPLES))
-                row["tools"][label] = {"median_ms": median(samples),
-                                       "p95_ms": samples[ceil(0.95 * len(samples)) - 1]}
-            row["one_file_seconds"] = wait_for_edit(repo, path, db)
+                samples = []
+                try:
+                    mcp.call(tool, args)
+                    for _ in range(SAMPLES):
+                        samples.append(mcp.call(tool, args)[1])
+                except (RuntimeError, Empty) as error:
+                    row["tools"][label] = {"status": "error", "samples": len(samples),
+                                           "reason": str(error)[:1000] or "MCP read timed out"}
+                else:
+                    samples.sort()
+                    row["tools"][label] = {"median_ms": median(samples),
+                                           "p95_ms": samples[ceil(0.95 * len(samples)) - 1]}
+            try:
+                row["one_file_seconds"] = wait_for_edit(repo, path, db)
+            except RuntimeError as error:
+                row["one_file_status"] = str(error)
         return row
 
 
