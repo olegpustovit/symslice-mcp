@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v0.3.0
 
 ### Changed
 
@@ -14,6 +14,18 @@
 - `install.sh` registers the binary with Claude Code and Codex by absolute path (`SYMSLICE_NO_REGISTER=1` skips it).
 - Tool argument checks are hand-written against `tools.json`; legacy internal tools no longer expand shorthand
   ref strings into objects. All CLI subcommands and flags are kept.
+
+- Exact search uses indexed symbol names. Natural-language search uses bundled Potion code embeddings and can blend source-text matches for short questions.
+- Tool replies group paths and use compact rows. Repeat reads and file outlines can point to an earlier reply on the same connection. Pass `fresh=true` for a complete reply or `diagnostics=true` for detailed metadata.
+- Symbol references and impact use indexed syntax and import evidence. Ambiguous and lexical matches remain distinguishable from resolved references.
+- Initial builds stage their writes before publication. Watcher edits reconcile through the same writer, and processes sharing an index coordinate creation and updates.
+- The index schema changed. Symslice refreshes existing indexes from the workspace automatically.
+
+### Fixed
+
+- Reads and outlines check indexed source against current files.
+- MCP only dispatches the six advertised tools and keeps the connection open after malformed UTF-8 input.
+- Cancelled or timed-out replies cannot seed unchanged-content stubs.
 
 ## v0.2.0 — 2026-10-23
 

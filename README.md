@@ -29,7 +29,7 @@ symslice-mcp --version
 
 There is no indexing step. The server indexes the workspace (the agent's project root, or the git root it starts in) in the background when the agent connects; until the index is ready, answers come from the current files and carry `"index": "building"`.
 
-**3. Connect your coding agent.** The installer already did this for Claude Code and Codex. The easiest way is agentpack, which sets Symslice up for every agent at once. Or pick your agent below.
+**3. Open your coding agent in a checkout.** Claude Code and Codex can start in a subfolder. Try “Use Symslice to outline the main source file.” For clients that need registration, use agentpack or the setup below.
 
 ### With agentpack (all agents at once)
 

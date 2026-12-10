@@ -37,7 +37,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.100.0
       - uses: astral-sh/setup-uv@18d369b23da25a81e9458561248e1aafff6a70fa # v10.3.1
       - name: Release metadata
         shell: bash
@@ -117,7 +119,7 @@ jobs:
 
               curl -fsSL https://github.com/olegpustovit/symslice-mcp/releases/latest/download/install.sh | sh
 
-          Then index your repository with `symslice-mcp ingest .` and connect your agent: with agentpack, `agentpack add olegpustovit/symslice-mcp/plugins/symslice-mcp` sets it up for Claude Code, Codex, Cursor, OpenCode, Grok and Antigravity. Step-by-step setup for each agent is in the README. The installer checks the archive's SHA-256 checksum, defaults to ~/.local/bin and accepts an explicit version (`| sh -s -- vX.Y.Z`). Linux requires the standard C/C++ runtime libraries. macOS binaries are not signed or notarized.
+          Open Claude Code or Codex from a checkout. The installer registers Symslice with either client when present, and the server indexes the repository in the background. See the README for other clients. The installer checks the archive's SHA-256 checksum, defaults to ~/.local/bin and accepts an explicit version (`| sh -s -- vX.Y.Z`). Linux requires the standard C/C++ runtime libraries. macOS binaries are not signed or notarized.
 
           Paper, measured source and reproduction package: https://github.com/olegpustovit/symslice-mcp/releases/tag/saner-2027-artifact-v2. That study evaluates an earlier revision; later fixes and this release have not been reevaluated in the paper.
           NOTES
