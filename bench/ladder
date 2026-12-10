@@ -200,11 +200,12 @@ def runtime_build_stamp(binary):
         scratch = Path(scratch)
         repo = scratch / "fixture"
         repo.mkdir()
-        (repo / "stamp.py").write_text("def stamp(): pass\n")
         env = {key: value for key, value in os.environ.items() if not key.startswith("SYMSLICE_")}
-        env.update(SYMSLICE_INDEX_DIR=str(scratch / "index"), RUST_LOG="warn")
+        env.update(SYMSLICE_INDEX_DIR=str(scratch / "index"), RUST_LOG="error")
         with Session([str(binary)], repo, env) as mcp:
-            reply = ready_outline(mcp, "stamp.py")
+            # This error takes the envelope path before tool-specific compaction.
+            result, _ = mcp.rpc("tools/call", {"name": "__bench_build_stamp", "arguments": {"_meta_verbose": True}})
+    reply = json.loads(result["content"][0]["text"])
     return reply.get("_meta", {}).get("build_sha")
 
 
