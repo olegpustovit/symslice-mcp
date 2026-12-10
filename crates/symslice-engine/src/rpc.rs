@@ -20,6 +20,7 @@ use crate::config::{BUILD_VERSION, defaults::DISPATCH_CONCURRENCY};
 use crate::service::{
     CodeService,
     agent_v1::{registry, validate::tool_definitions},
+    session_memory::SessionMemory,
 };
 
 const PROTOCOLS: &[&str] = &["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
@@ -80,6 +81,7 @@ struct Job {
     tool: String,
     args: Value,
     cancel: Arc<Cancellation>,
+    memory: Arc<SessionMemory>,
 }
 
 struct Active {
@@ -199,6 +201,7 @@ pub fn serve(
         wants_roots: false,
         initialized: false,
         warm: None,
+        memory: SessionMemory::from_env(),
     };
     let io_result = session.run(&events_rx);
     for request in session.active.values() {
@@ -242,6 +245,8 @@ struct Session<'a> {
     wants_roots: bool,
     initialized: bool,
     warm: Option<(Arc<Cancellation>, JoinHandle<()>)>,
+    /// What this connection already received, for unchanged-content stubs.
+    memory: Arc<SessionMemory>,
 }
 
 impl Session<'_> {
@@ -443,6 +448,7 @@ impl Session<'_> {
             tool: tool.into(),
             args,
             cancel,
+            memory: self.memory.clone(),
         };
         if self.roots_by.is_some() {
             self.waiting.push(job);

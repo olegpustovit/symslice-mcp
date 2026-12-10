@@ -1,0 +1,96 @@
+use serde_json::json;
+
+use super::*;
+
+#[test]
+fn outline_rows_carry_ref_tail_and_drop_repeated_keys() {
+    let mut answer = json!({"ok": true, "_meta": {"confidence": "safe", "timing_ms": 0.5, "tokens_saved": 4134}, "warnings": [], "data": {
+        "view": "file_outline", "path": "src/main.rs", "language": "rust", "symbol_count": 2, "items": [
+            {"id": "src/main.rs::main#function", "kind": "function", "name": "main", "signature": "fn main() -> ExitCode {", "line": 43, "end_line": 66},
+            {"id": "src/main.rs::Args.new#function", "kind": "function", "name": "new", "signature": "pub fn new() -> Args", "line": 70, "end_line": 72},
+        ]}});
+    compact_tool("outline", &json!({"view": "file"}), &mut answer);
+    compact_envelope(&mut answer, false);
+    assert_eq!(answer, json!({"ok": true, "data": {"path": "src/main.rs", "language": "rust", "symbols": [
+        [43, 66, "main#function", "fn main() -> ExitCode"],
+        [70, 72, "Args.new#function", "pub fn new() -> Args"],
+    ]}}));
+}
+
+#[test]
+fn live_and_batch_outlines_share_the_file_shape() {
+    let mut live = json!({"ok": true, "data": {"items": [
+        {"path": "a.py", "symbols": [{"id": "a.py::f#function", "name": "f", "kind": "function", "start_line": 1, "end_line": 2, "signature": "def f():"}]},
+        {"path": "b.py", "error": "missing"},
+    ]}});
+    compact_tool("outline", &json!({"view": "file"}), &mut live);
+    assert_eq!(live["data"], json!({"files": [
+        {"path": "a.py", "symbols": [[1, 2, "f#function", "def f():"]]},
+        {"path": "b.py", "error": "missing"},
+    ]}));
+}
+
+#[test]
+fn read_items_keep_id_lines_and_text_only() {
+    let mut answer = json!({"ok": true, "data": {"items": [
+        {"id": "src/a.rs::f#function", "file": "src/a.rs", "kind": "function", "line": 3, "end_line": 5, "read_scope": "symbol",
+         "ref": {"domain": "code", "id": "src/a.rs::f#function", "kind": "symbol", "path": "src/a.rs", "source_id": "x", "stable_id": "src/a.rs::f#function"}, "source": "fn f() {}"},
+        {"content": "line", "start_line": 1, "end_line": 1, "file": "src/a.rs", "line_count": 9, "language": "rust", "read_scope": "file_range",
+         "ref": {"kind": "file", "path": "src/a.rs"}, "size_bytes": 99, "source_drift": false, "warnings": []},
+    ], "errors": [{"error": {"code": "NOT_FOUND", "message": "no such symbol"}, "ref_id": "src/a.rs::g#function", "ref_path": "src/a.rs"}]}});
+    compact_tool("read", &json!({}), &mut answer);
+    assert_eq!(answer["data"], json!({
+        "items": [
+            {"id": "src/a.rs::f#function", "lines": [3, 5], "text": "fn f() {}"},
+            {"path": "src/a.rs", "lines": [1, 1], "line_count": 9, "text": "line"},
+        ],
+        "errors": [{"ref": "src/a.rs::g#function", "code": "NOT_FOUND", "message": "no such symbol"}],
+    }));
+}
+
+#[test]
+fn references_group_by_file_with_enclosing_refs() {
+    let mut answer = json!({"ok": true, "data": {"identifier": "build", "items": [
+        {"body_match_kind": "identifier_syntax", "call_chain": ["AhoCorasick", "new"], "column": 35, "enclosing_kind": "function",
+         "enclosing_symbol": "new", "file": "src/a.rs", "identifier": "build", "kind": "symbol_body_match", "line": 248},
+        {"call_chain": ["Builder"], "column": 8, "file": "src/a.rs", "identifier": "build", "kind": "definition", "line": 2171},
+        {"body_match_kind": "identifier_syntax", "call_chain": ["main"], "column": 5, "enclosing_kind": "function", "file": "b.rs", "kind": "symbol_body_match", "line": 9},
+    ]}});
+    compact_tool("references", &json!({"kind": "symbol"}), &mut answer);
+    assert_eq!(answer["data"], json!({"identifier": "build", "files": {
+        "src/a.rs": [[248, 35, "use", "AhoCorasick.new#function"], [2171, 8, "def"]],
+        "b.rs": [[9, 5, "use", "main#function"]],
+    }}));
+}
+
+#[test]
+fn import_lists_and_impact_files_group_by_directory() {
+    let mut imports = json!({"ok": true, "data": {"graph": "importers", "file_path": "src/a.rs", "importers": ["src/b.rs", "src/c.rs", "main.rs"],
+        "candidate_usage_importers": [], "total_importers": 3, "truncated": false, "complete": false, "has_importers": true}});
+    compact_tool("references", &json!({"kind": "importers"}), &mut imports);
+    assert_eq!(imports["data"], json!({"importers": {"src": ["b.rs", "c.rs"], "": ["main.rs"]}}));
+
+    let mut impact = json!({"ok": true, "data": {"analysis": "blast_radius", "status": "incomplete", "complete": false, "identifier": "f",
+        "symbol_scoped_files": ["src/a.rs"], "symbol_scoped_file_count": 1}});
+    compact_tool("impact", &json!({}), &mut impact);
+    assert_eq!(impact["data"], json!({"identifier": "f", "status": "incomplete", "files": {"src": ["a.rs"]}}));
+}
+
+#[test]
+fn health_drops_language_list_and_rounds_scores() {
+    let mut answer = json!({"ok": true, "data": {"analysis": "test_gaps", "coverage": {"builtin_languages": ["rust"], "index_file_count": 3, "omitted_file_count": null},
+        "gaps": [{"symbol_id": "a.rs::f#function", "file": "a.rs", "name": "f", "line": 1, "reason": "cc=60", "risk_score": 203.17766166719343}]}});
+    compact_tool("health", &json!({}), &mut answer);
+    assert_eq!(answer["data"], json!({"coverage": {"index_file_count": 3}, "gaps": [{"symbol_id": "a.rs::f#function", "line": 1, "risk_score": 203.178}]}));
+}
+
+#[test]
+fn envelope_keeps_partial_confidence_and_unique_warning_codes() {
+    let mut answer = json!({"ok": true, "_meta": {"confidence": "partial", "timing_ms": 1.0}, "data": {},
+        "warnings": [{"code": "PARTIAL_REFERENCES", "message": "x"}, {"code": "PARTIAL_REFERENCES", "message": "y"}, {"code": "TRUNCATED"}]});
+    compact_envelope(&mut answer, false);
+    assert_eq!(answer, json!({"ok": true, "_meta": {"confidence": "partial"}, "data": {}, "warnings": ["PARTIAL_REFERENCES", "TRUNCATED"]}));
+    let mut failed = json!({"ok": false, "_meta": {"error_category": "not_found", "timing_ms": 0.1}, "data": {"detail": {}}, "warnings": [], "error": {"code": "NOT_FOUND"}});
+    compact_envelope(&mut failed, false);
+    assert_eq!(failed, json!({"ok": false, "_meta": {"error_category": "not_found"}, "error": {"code": "NOT_FOUND"}}));
+}

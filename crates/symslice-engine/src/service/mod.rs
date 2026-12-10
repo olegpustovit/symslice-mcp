@@ -1,11 +1,13 @@
 pub mod agent_v1;
 mod args;
 mod code_tools;
+mod compact;
 mod doc_tools;
 mod envelope;
 pub(crate) mod file_watcher;
 pub(crate) mod helpers;
 pub mod savings;
+pub mod session_memory;
 mod workspace;
 
 use rustc_hash::FxHashMap;
@@ -589,6 +591,10 @@ impl CodeService {
         let impact_analysis = (tool_name == "impact")
             .then(|| non_empty_str("analysis"))
             .flatten();
+        // Public answers are reshaped after dispatch; keep the few arguments that steer it.
+        let shape = compact::compacts(tool_name).then(|| {
+            json!({"view": arguments.get("view"), "kind": arguments.get("kind"), "fresh": arguments.get("fresh")})
+        });
         let variant = match tool_name {
             // New surface.
             "search" => non_empty_str("mode"),
@@ -687,7 +693,15 @@ impl CodeService {
                     }
                 }
                 self.maybe_capture_session_start_snapshot(source_id.as_deref());
-                self.attach_session_and_compact_meta(tool_name, value, meta_verbose)
+                let mut value = self.attach_session_and_compact_meta(tool_name, value, meta_verbose)?;
+                if let Some(shape) = &shape {
+                    if value["ok"] == true {
+                        compact::compact_tool(tool_name, shape, &mut value);
+                    }
+                    compact::compact_envelope(&mut value, meta_verbose);
+                    session_memory::apply(tool_name, shape, &mut value);
+                }
+                Ok(value)
             }
             Err(err) => {
                 // Any leaked error becomes a categorized error response so the MCP
@@ -705,7 +719,11 @@ impl CodeService {
                 };
                 let timer = MetaBuilder::new(0);
                 let value = self.error_response(&timer, tool_error)?;
-                self.attach_session_and_compact_meta(tool_name, value, meta_verbose)
+                let mut value = self.attach_session_and_compact_meta(tool_name, value, meta_verbose)?;
+                if shape.is_some() {
+                    compact::compact_envelope(&mut value, meta_verbose);
+                }
+                Ok(value)
             }
         }
     }

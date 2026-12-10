@@ -1,0 +1,287 @@
+//! Compact public answers for outline, read, references, impact and health:
+//! paths once per group, rows instead of repeated keys, warnings as codes,
+//! timings and savings estimates only with `_meta_verbose`.
+//! Keys are inserted in a fixed order so identical answers serialize identically.
+
+use serde_json::{Map, Value, json};
+
+/// Tools whose answers this module reshapes. search owns its own rows.
+pub(super) fn compacts(tool: &str) -> bool {
+    matches!(tool, "outline" | "read" | "references" | "impact" | "health")
+}
+
+/// Trim the frozen envelope: confidence only when it is not `safe`, warnings as
+/// unique code strings, no echo of the error detail under data.
+pub(crate) fn compact_envelope(value: &mut Value, verbose: bool) {
+    let Value::Object(body) = value else { return };
+    if !verbose {
+        let keep = body.get("_meta").and_then(|m| m.get("confidence")).filter(|c| *c != "safe").cloned();
+        let category = body.get("_meta").and_then(|m| m.get("error_category")).cloned();
+        body.remove("_meta");
+        let mut meta = Map::new();
+        if let Some(c) = keep { meta.insert("confidence".into(), c); }
+        if let Some(c) = category { meta.insert("error_category".into(), c); }
+        if !meta.is_empty() { body.insert("_meta".into(), Value::Object(meta)); }
+    }
+    if body.contains_key("error") {
+        body.remove("data");
+    }
+    if let Some(Value::Array(warnings)) = body.remove("warnings") {
+        let mut codes: Vec<Value> = Vec::new();
+        for w in warnings {
+            let code = match &w {
+                Value::String(_) => w,
+                other => other.get("code").cloned().unwrap_or_else(|| other.clone()),
+            };
+            if !codes.contains(&code) { codes.push(code); }
+        }
+        if !codes.is_empty() { body.insert("warnings".into(), Value::Array(codes)); }
+    }
+}
+
+/// Reshape a successful answer's data for one public tool.
+pub(super) fn compact_tool(tool: &str, args: &Value, value: &mut Value) {
+    let Some(data) = value.get_mut("data") else { return };
+    match tool {
+        "outline" if args["view"] == "repo" => slim(data),
+        "outline" => outline(data),
+        "read" => read(data),
+        "references" if args["kind"] == "symbol" => references(data),
+        "references" => imports(data),
+        "impact" => impact(data),
+        _ => {
+            slim(data);
+            health(data);
+        }
+    }
+}
+
+// ── outline ─────────────────────────────────────────────────────────────────
+
+fn outline(data: &mut Value) {
+    // Indexed single file: {path, language, items}; batch: {results:[{file, language, items}]};
+    // live (index building): {items:[{path, symbols|error}]}.
+    let files: Vec<Value> = if let Some(Value::Array(results)) = data.get("results") {
+        results.iter().map(|f| outline_file(f, f.get("file"))).collect()
+    } else if data.get("path").is_some() {
+        vec![outline_file(data, data.get("path"))]
+    } else if let Some(Value::Array(items)) = data.get("items") {
+        items.iter().map(|f| outline_file(f, f.get("path"))).collect()
+    } else {
+        return;
+    };
+    *data = match <[Value; 1]>::try_from(files) {
+        Ok([single]) => single,
+        Err(many) => json!({ "files": many }),
+    };
+}
+
+fn outline_file(file: &Value, path: Option<&Value>) -> Value {
+    let path = path.and_then(Value::as_str).unwrap_or_default();
+    let mut out = Map::new();
+    out.insert("path".into(), json!(path));
+    if let Some(lang) = file.get("language").filter(|l| l.as_str().is_some_and(|s| !s.is_empty())) {
+        out.insert("language".into(), lang.clone());
+    }
+    if let Some(error) = file.get("error") {
+        out.insert("error".into(), error.clone());
+        return Value::Object(out);
+    }
+    let rows = file.get("items").or_else(|| file.get("symbols")).and_then(Value::as_array);
+    let rows: Vec<Value> = rows.into_iter().flatten().map(|s| {
+        let line = s.get("line").or_else(|| s.get("start_line")).cloned().unwrap_or(Value::Null);
+        let id = s["id"].as_str().unwrap_or_default();
+        let tail = id.strip_prefix(path).and_then(|t| t.strip_prefix("::")).unwrap_or(id);
+        json!([line, s["end_line"], tail, signature(s["signature"].as_str().unwrap_or_default())])
+    }).collect();
+    out.insert("symbols".into(), Value::Array(rows));
+    Value::Object(out)
+}
+
+/// Signatures without the opening brace that ends most of them.
+fn signature(sig: &str) -> &str {
+    let sig = sig.trim_end();
+    sig.strip_suffix('{').map_or(sig, str::trim_end)
+}
+
+// ── read ────────────────────────────────────────────────────────────────────
+
+fn read(data: &mut Value) {
+    let Value::Object(obj) = data else { return };
+    if let Some(Value::Array(items)) = obj.get_mut("items") {
+        for item in items.iter_mut() { *item = read_item(item); }
+    }
+    if let Some(Value::Array(errors)) = obj.get_mut("errors") {
+        for e in errors.iter_mut() {
+            let reference = e.get("ref_id").or_else(|| e.get("ref_path")).or_else(|| e.get("ref")).cloned().unwrap_or(Value::Null);
+            let err = e.get("error").cloned().unwrap_or(Value::Null);
+            *e = json!({ "ref": reference, "code": err["code"], "message": err["message"] });
+        }
+    }
+    obj.retain(|k, v| matches!(k.as_str(), "items" | "errors" | "structural_neighbors") && !v.as_array().is_some_and(Vec::is_empty));
+}
+
+fn read_item(item: &Value) -> Value {
+    if let Some(error) = item.get("error") {
+        return json!({ "ref": item.get("ref").cloned().unwrap_or(Value::Null), "code": error["code"], "message": error["message"] });
+    }
+    let r = &item["ref"];
+    let id = item.get("id").or_else(|| r.get("stable_id")).or_else(|| r.get("id")).and_then(Value::as_str);
+    let mut out = Map::new();
+    match id {
+        Some(id) if r["kind"] == "section" => { out.insert("id".into(), json!(format!("section:{id}"))); }
+        Some(id) => { out.insert("id".into(), json!(id)); }
+        None => {
+            let path = item.get("file").or_else(|| r.get("path")).cloned().unwrap_or(Value::Null);
+            out.insert("path".into(), path);
+        }
+    }
+    let start = item.get("line").or_else(|| item.get("start_line")).or_else(|| r.get("start_line"));
+    let end = item.get("end_line").or_else(|| r.get("end_line"));
+    if let (Some(s), Some(e)) = (start, end) {
+        out.insert("lines".into(), json!([s, e]));
+    }
+    if let Some(n) = item.get("line_count") {
+        out.insert("line_count".into(), n.clone());
+    }
+    for flag in ["source_drift", "truncated", "start_line_clamped", "end_line_clamped"] {
+        if item.get(flag) == Some(&Value::Bool(true)) {
+            out.insert(flag.into(), json!(true));
+        }
+    }
+    if let Some(hint) = item.get("next_step_hint").or_else(|| item.get("hint")) {
+        out.insert("hint".into(), hint.clone());
+    }
+    let text = item.get("source").or_else(|| item.get("content")).or_else(|| item.get("text"));
+    if let Some(text) = text {
+        out.insert("text".into(), text.clone());
+    }
+    Value::Object(out)
+}
+
+// ── references ──────────────────────────────────────────────────────────────
+
+/// Symbol references grouped by file: rows [line, column, kind, enclosing], where kind is
+/// def, use or the weak evidence label and enclosing is the caller's ref after `path::`.
+fn references(data: &mut Value) {
+    let Value::Object(obj) = data else { return };
+    let mut out = Map::new();
+    if let Some(id) = obj.get("identifier") { out.insert("identifier".into(), id.clone()); }
+    out.insert("files".into(), group_rows(obj.get("items")));
+    if obj.contains_key("weak_hits") { out.insert("weak".into(), group_rows(obj.get("weak_hits"))); }
+    for key in ["truncated", "total", "total_count"] {
+        if let Some(v) = obj.get(key).filter(|v| **v != Value::Bool(false)) { out.insert(key.into(), v.clone()); }
+    }
+    *data = Value::Object(out);
+}
+
+fn group_rows(rows: Option<&Value>) -> Value {
+    let mut groups: Vec<(String, Vec<Value>)> = Vec::new();
+    for row in rows.and_then(Value::as_array).into_iter().flatten() {
+        let file = row["file"].as_str().unwrap_or_default().to_string();
+        let kind = match (row["kind"].as_str(), row["body_match_kind"].as_str()) {
+            (Some("definition"), _) => "def",
+            (_, Some("identifier_syntax")) => "use",
+            (_, Some(other)) => other,
+            (Some(other), None) => other,
+            (None, None) => "text",
+        };
+        let mut cells = vec![row["line"].clone(), row.get("column").cloned().unwrap_or(Value::Null), json!(kind)];
+        if kind != "def" && let Some(kind_of) = row["enclosing_kind"].as_str() {
+            let chain: Vec<&str> = row["call_chain"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+            let name = if chain.is_empty() { row["enclosing_symbol"].as_str().unwrap_or_default().to_string() } else { chain.join(".") };
+            if !name.is_empty() { cells.push(json!(format!("{name}#{kind_of}"))); }
+        }
+        match groups.iter_mut().find(|(f, _)| *f == file) {
+            Some((_, list)) => list.push(Value::Array(cells)),
+            None => groups.push((file, vec![Value::Array(cells)])),
+        }
+    }
+    Value::Object(groups.into_iter().map(|(f, rows)| (f, Value::Array(rows))).collect())
+}
+
+/// Path lists grouped by directory: {"dir": ["a.rs", "b.rs"]}; root files under "".
+fn group_paths(paths: &Value) -> Value {
+    let mut groups: Map<String, Value> = Map::new();
+    for p in paths.as_array().into_iter().flatten().filter_map(Value::as_str) {
+        let (dir, name) = p.rsplit_once('/').unwrap_or(("", p));
+        if let Value::Array(list) = groups.entry(dir.to_string()).or_insert_with(|| json!([])) {
+            list.push(json!(name));
+        }
+    }
+    Value::Object(groups)
+}
+
+fn imports(data: &mut Value) {
+    let Value::Object(obj) = data else { return };
+    let mut out = Map::new();
+    for key in ["imports", "importers", "candidate_imports", "candidate_usage_importers"] {
+        let Some(list) = obj.get(key) else { continue };
+        if key.starts_with("candidate") && list.as_array().is_some_and(Vec::is_empty) { continue; }
+        out.insert(key.into(), group_paths(list));
+        let shown = list.as_array().map_or(0, Vec::len) as u64;
+        if let Some(total) = obj.get(&format!("total_{key}")).and_then(Value::as_u64).filter(|t| *t > shown) {
+            out.insert(format!("total_{key}"), json!(total));
+        }
+    }
+    if obj.get("truncated") == Some(&Value::Bool(true)) { out.insert("truncated".into(), json!(true)); }
+    *data = Value::Object(out);
+}
+
+// ── impact ──────────────────────────────────────────────────────────────────
+
+fn impact(data: &mut Value) {
+    let Value::Object(obj) = data else { return };
+    let mut out = Map::new();
+    for key in ["identifier", "new_name", "status", "safe"] {
+        if let Some(v) = obj.get(key) { out.insert(key.into(), v.clone()); }
+    }
+    if let Some(files) = obj.get("symbol_scoped_files") { out.insert("files".into(), group_paths(files)); }
+    if let Some(files) = obj.get("weak_files_text_mentions") { out.insert("weak_files".into(), group_paths(files)); }
+    for (from, to) in [("scanned_identifier_references", "references"), ("candidate_text_hits", "text_hits"), ("identifier_match_pct", "identifier_match_pct"), ("collision_count_with_new_name", "collisions")] {
+        if let Some(v) = obj.get(from) { out.insert(to.into(), v.clone()); }
+    }
+    *data = Value::Object(out);
+}
+
+// ── health and repo outline ─────────────────────────────────────────────────
+
+fn health(data: &mut Value) {
+    let Value::Object(obj) = data else { return };
+    obj.remove("analysis_notes");
+    if let Some(Value::Object(evidence)) = obj.get_mut("evidence") { evidence.remove("meaning"); }
+    if let Some(Value::Array(gaps)) = obj.get_mut("gaps") {
+        for gap in gaps.iter_mut().filter_map(Value::as_object_mut) {
+            gap.remove("reason");
+            if gap.contains_key("symbol_id") { gap.remove("name"); gap.remove("file"); }
+        }
+    }
+}
+
+/// Generic trims: no echoed analysis/view, no built-in language list, no nulls, floats to 3 places.
+fn slim(value: &mut Value) {
+    if let Value::Object(obj) = value {
+        obj.remove("analysis");
+        obj.remove("view");
+        if let Some(Value::Object(coverage)) = obj.get_mut("coverage") { coverage.remove("builtin_languages"); }
+    }
+    round(value);
+}
+
+fn round(value: &mut Value) {
+    match value {
+        Value::Number(n) if n.is_f64() => {
+            if let Some(f) = n.as_f64() { *value = json!((f * 1000.0).round() / 1000.0); }
+        }
+        Value::Array(items) => items.iter_mut().for_each(round),
+        Value::Object(map) => {
+            map.retain(|_, v| !v.is_null());
+            map.values_mut().for_each(round);
+        }
+        _ => {}
+    }
+}
+
+#[cfg(test)]
+#[path = "compact_tests.rs"]
+mod tests;
