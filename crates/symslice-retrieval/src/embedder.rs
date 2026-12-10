@@ -35,7 +35,10 @@ impl Embedder {
         if texts.is_empty() {
             return Ok(Vec::new());
         }
-        let out = self.inner.encode(texts);
+        let out: Vec<_> = texts
+            .iter()
+            .map(|text| self.inner.encode_single(text))
+            .collect();
         if let Some(first) = out.first()
             && first.len() != EMBEDDING_DIM
         {
@@ -50,7 +53,10 @@ impl Embedder {
     pub fn encode_query(&self, query: &str) -> anyhow::Result<Vec<f32>> {
         let one = self.inner.encode_single(query);
         if one.len() != EMBEDDING_DIM {
-            anyhow::bail!("embedder produced dim {}, expected {EMBEDDING_DIM}", one.len());
+            anyhow::bail!(
+                "embedder produced dim {}, expected {EMBEDDING_DIM}",
+                one.len()
+            );
         }
         Ok(one)
     }
@@ -126,6 +132,43 @@ mod tests {
     fn shared_embedder() -> &'static Embedder {
         static SHARED: OnceLock<Embedder> = OnceLock::new();
         SHARED.get_or_init(|| Embedder::load().unwrap())
+    }
+
+    #[derive(serde::Deserialize)]
+    struct PotionExample {
+        text: String,
+        ids: Vec<u32>,
+        vector: Vec<f32>,
+    }
+
+    #[test]
+    fn bundled_potion_matches_tokenizers_and_model2vec() {
+        let examples: Vec<PotionExample> =
+            serde_json::from_str(include_str!("../tests/data/potion_embed_1k.json")).unwrap();
+        assert!(examples.len() >= 1000);
+        let embedder = shared_embedder();
+        let texts: Vec<_> = examples
+            .iter()
+            .map(|example| example.text.clone())
+            .collect();
+        let vectors = embedder.encode(&texts).unwrap();
+        assert_eq!(vectors.len(), examples.len());
+        let mut worst = 0.0_f32;
+        for (example, got) in examples.into_iter().zip(vectors) {
+            assert_eq!(
+                embedder.inner.token_ids(&example.text),
+                example.ids,
+                "{:?}",
+                example.text
+            );
+            assert_eq!(got.len(), example.vector.len());
+            for (a, b) in got.into_iter().zip(example.vector) {
+                let error = (a - b).abs();
+                assert!(error < 1e-5, "vector error {error} for {:?}", example.text);
+                worst = worst.max(error);
+            }
+        }
+        eprintln!("maximum Potion vector error: {worst}");
     }
 
     #[test]
