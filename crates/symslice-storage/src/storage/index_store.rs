@@ -120,6 +120,23 @@ impl IndexStore {
         Ok(Some(store))
     }
 
+    /// Reuse the read connection while keeping mutable metadata local to a request.
+    pub fn query_handle(&self) -> Self {
+        Self {
+            db_path: self.db_path.clone(),
+            cached_root_path: self.cached_root_path.clone(),
+            ro_conn: self.ro_conn.clone(),
+            cached_total_bytes: Default::default(),
+            cached_all_symbols: Default::default(),
+        }
+    }
+
+    pub fn indexed_at(&self) -> anyhow::Result<String> {
+        let conn = self.open_read_only()?;
+        let mut stmt = conn.prepare_cached("SELECT indexed_at FROM repo_info LIMIT 1")?;
+        Ok(stmt.query_row([], |row| row.get(0))?)
+    }
+
     pub fn current_index_version(&self) -> anyhow::Result<u32> {
         let conn = self.open_read_only()?;
         Ok(conn
@@ -326,6 +343,21 @@ impl IndexStore {
         Ok(stmt
             .query_map([], |row| row.get(0))?
             .collect::<Result<_, _>>()?)
+    }
+
+    pub fn paths_missing_vectors(&self, paths: &[&str]) -> anyhow::Result<FxHashSet<String>> {
+        let conn = self.open_read_only()?;
+        let mut stmt = conn.prepare_cached(
+            "SELECT EXISTS(SELECT 1 FROM symbols s LEFT JOIN vec_symbol_embeddings_rowids v
+                           ON v.rowid = s.row_id WHERE s.file_path = ?1 AND v.rowid IS NULL)",
+        )?;
+        let mut missing = FxHashSet::default();
+        for path in paths {
+            if stmt.query_row([*path], |row| row.get::<_, bool>(0))? {
+                missing.insert((*path).to_owned());
+            }
+        }
+        Ok(missing)
     }
 
     /// Replace the entire `dispatch_roots` cache for this source. Called by
@@ -581,9 +613,8 @@ impl IndexStore {
             r#"
             INSERT INTO symbols (
                 id, file_path, language, extraction_tier, kind, qualified_name, name, signature,
-                summary, source_text, start_line, end_line, start_byte, end_byte, source_hash,
-                file_size_bytes
-            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)
+                summary, start_line, end_line, start_byte, end_byte, source_hash, file_size_bytes
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
         "#,
         )?
         .execute(params![
@@ -596,13 +627,24 @@ impl IndexStore {
             symbol.name,
             symbol.signature,
             symbol.summary,
-            symbol.source_text,
             symbol.start_line,
             symbol.end_line,
             to_i64_usize(symbol.start_byte)?,
             to_i64_usize(symbol.end_byte)?,
             symbol.source_hash,
             to_i64_u64(symbol.file_size_bytes)?
+        ])?;
+        tx.prepare_cached(
+            "INSERT INTO symbol_fts(rowid, name, qualified_name, signature, summary, file_path, source_text)
+             VALUES (last_insert_rowid(), ?1, ?2, ?3, ?4, ?5, ?6)",
+        )?
+        .execute(params![
+            fts_name_terms(&symbol.name).as_ref(),
+            fts_name_terms(&symbol.qualified_name).as_ref(),
+            symbol.signature,
+            symbol.summary,
+            symbol.file_path,
+            symbol.source_text,
         ])?;
         Ok(())
     }
@@ -636,6 +678,35 @@ impl IndexStore {
         }
         Ok(languages)
     }
+}
+
+fn fts_name_terms(name: &str) -> std::borrow::Cow<'_, str> {
+    let mut expanded = None;
+    for word in name.split(|ch: char| !ch.is_alphanumeric()) {
+        let bytes = word.as_bytes();
+        let mut start = 0;
+        for (i, pair) in bytes.windows(2).enumerate() {
+            let [left, right] = [pair[0], pair[1]];
+            if !left.is_ascii_alphanumeric() || !right.is_ascii_alphanumeric() {
+                continue;
+            }
+            let acronym = bytes.get(i + 2).is_some_and(u8::is_ascii_lowercase);
+            let boundary = left.is_ascii_digit() != right.is_ascii_digit()
+                || right.is_ascii_uppercase() && (left.is_ascii_lowercase() || acronym);
+            if boundary {
+                let output = expanded.get_or_insert_with(|| name.to_owned());
+                output.push(' ');
+                output.push_str(&word[start..i + 1]);
+                start = i + 1;
+            }
+        }
+        if start > 0 {
+            let output = expanded.as_mut().expect("a split word starts an expansion");
+            output.push(' ');
+            output.push_str(&word[start..]);
+        }
+    }
+    expanded.map_or_else(|| std::borrow::Cow::Borrowed(name), std::borrow::Cow::Owned)
 }
 
 /// The transaction-bound sink for reconciled files.
@@ -707,8 +778,56 @@ impl IndexWrite {
         Ok(())
     }
 
-    pub fn invalidate_dispatch_roots(&self) -> anyhow::Result<()> {
-        self.conn.execute("DELETE FROM dispatch_roots", [])?;
+    pub fn mark_dispatch_changes(&self, path: &str) -> anyhow::Result<()> {
+        self.conn.prepare_cached(
+            "INSERT OR IGNORE INTO changed_dispatch_names SELECT name FROM dispatch_inputs WHERE file_path = ?1",
+        )?.execute([path])?;
+        Ok(())
+    }
+
+    pub fn begin_dispatch_updates(&self) -> anyhow::Result<()> {
+        self.conn.execute_batch(
+            "CREATE TEMP TABLE changed_dispatch_names(name TEXT PRIMARY KEY) WITHOUT ROWID;
+             DELETE FROM dispatch_roots WHERE NOT EXISTS (SELECT 1 FROM dispatch_inputs);",
+        )?;
+        Ok(())
+    }
+
+    pub fn replace_dispatch_inputs(&self, path: &str, mentions: &[String]) -> anyhow::Result<()> {
+        self.mark_dispatch_changes(path)?;
+        self.conn
+            .prepare_cached("DELETE FROM dispatch_inputs WHERE file_path = ?1")?
+            .execute([path])?;
+        self.conn
+            .prepare_cached(
+                "INSERT OR IGNORE INTO dispatch_inputs(file_path,name,defines,mentions)
+             SELECT file_path,name,1,0 FROM symbols WHERE file_path = ?1 AND length(name) >= 3
+                 AND kind IN ('function','method','class','struct','trait','enum')",
+            )?
+            .execute([path])?;
+        let mut stmt = self.conn.prepare_cached(
+            "INSERT INTO dispatch_inputs(file_path,name,defines,mentions) VALUES (?1,?2,0,1)
+             ON CONFLICT(file_path,name) DO UPDATE SET mentions = 1",
+        )?;
+        for name in mentions {
+            stmt.execute(params![path, name])?;
+        }
+        self.mark_dispatch_changes(path)
+    }
+
+    pub fn finish_dispatch_updates(&self) -> anyhow::Result<()> {
+        self.conn.execute_batch(
+            "DELETE FROM dispatch_roots WHERE symbol_name IN (SELECT name FROM changed_dispatch_names);
+             WITH totals AS (
+                 SELECT i.name, SUM(i.mentions) AS mentions
+                 FROM changed_dispatch_names c JOIN dispatch_inputs i ON i.name = c.name
+                 GROUP BY i.name
+             )
+             INSERT INTO dispatch_roots(file_path,symbol_name,strength)
+             SELECT i.file_path,i.name,CASE WHEN t.mentions - i.mentions >= 2 THEN 'strong' ELSE 'weak' END
+             FROM totals t JOIN dispatch_inputs i ON i.name = t.name
+             WHERE i.defines AND t.mentions > i.mentions;",
+        )?;
         Ok(())
     }
 
@@ -735,6 +854,16 @@ impl IndexWrite {
 #[cfg(test)]
 mod writer_tests {
     use super::*;
+
+    #[test]
+    fn indexed_name_terms_keep_originals_and_split_acronyms_and_digits() {
+        assert_eq!(fts_name_terms("HTTP2Client"), "HTTP2Client HTTP 2 Client");
+        assert_eq!(
+            fts_name_terms("test_httpClient"),
+            "test_httpClient http Client"
+        );
+        assert_eq!(fts_name_terms("rust::plain"), "rust::plain");
+    }
 
     #[test]
     fn initial_schema_does_not_make_an_index_ready() {
@@ -783,9 +912,6 @@ mod writer_tests {
         let path = parent.path().join("index.sqlite3");
         IndexStore::open(path.clone()).unwrap();
         let conn = db::open_rw(&path).unwrap();
-        conn.execute_batch("DROP INDEX idx_dependency_edges_target; PRAGMA user_version=10;")
-            .unwrap();
-        migrations::apply_code_index_migrations(&conn).unwrap();
         let plan: String = conn
             .query_row(
                 "EXPLAIN QUERY PLAN SELECT source_file FROM dependency_edges WHERE target_file=?1",

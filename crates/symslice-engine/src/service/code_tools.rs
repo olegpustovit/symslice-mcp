@@ -15,6 +15,13 @@ use symslice_storage::storage::{
 
 use crate::{indexing::code_index, repo_id::normalize_repo_id, savings::MetaBuilder};
 
+#[cfg(unix)]
+pub(super) struct OpenCodeStore {
+    path: std::path::PathBuf,
+    identity: (u64, u64),
+    store: IndexStore,
+}
+
 impl CodeService {
     pub(super) fn warm_workspace(&self, root: &std::path::Path) -> Result<(), ToolError> {
         self.ensure_repo_store(&normalize_repo_id(root), Some(&root.to_string_lossy()))
@@ -294,6 +301,11 @@ impl CodeService {
         // create a fresh `-wal`/`-shm` between our `read_dir` and the final
         // `rmdir`, surfacing as `Directory not empty` (Linux ENOTEMPTY).
         self.watchers.stop_watching(repo);
+        #[cfg(unix)]
+        self.code_store
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
         let code_db = self.config.repo_db_path(repo);
         let _writer = IndexStore::lock_writer(&code_db, &crate::rpc::check_cancelled)?;
         if code_db.exists() {
@@ -382,7 +394,7 @@ impl CodeService {
 
     pub(super) fn open_repo_store(&self, repo: &str) -> Result<IndexStore, ToolError> {
         let db_path = self.config.repo_db_path(repo);
-        IndexStore::open_existing(db_path)
+        self.cached_open_code_store(db_path)
             .map_err(index_error)?
             .ok_or_else(|| ToolError {
                 category: ToolErrorCategory::InvalidArgument,
@@ -390,6 +402,40 @@ impl CodeService {
                 message: format!("Code source '{repo}' has not been indexed."),
                 detail: json!({ "source_id": repo }),
             })
+    }
+
+    fn cached_open_code_store(
+        &self,
+        path: std::path::PathBuf,
+    ) -> anyhow::Result<Option<IndexStore>> {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+
+            if let Ok(metadata) = fs::metadata(&path) {
+                let identity = (metadata.dev(), metadata.ino());
+                let mut cache = self
+                    .code_store
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if let Some(entry) = cache.as_ref()
+                    && entry.path == path
+                    && entry.identity == identity
+                {
+                    return Ok(Some(entry.store.query_handle()));
+                }
+                let Some(store) = IndexStore::open_existing(path.clone())? else {
+                    return Ok(None);
+                };
+                *cache = Some(OpenCodeStore {
+                    path,
+                    identity,
+                    store: store.query_handle(),
+                });
+                return Ok(Some(store));
+            }
+        }
+        IndexStore::open_existing(path)
     }
 
     /// Try to resolve a user-supplied source identifier to an indexed

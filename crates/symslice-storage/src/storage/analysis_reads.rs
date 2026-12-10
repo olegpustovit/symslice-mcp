@@ -83,20 +83,29 @@ impl IndexStore {
     /// Return all symbols with basic metadata needed for dead-code / hotspot analyses.
     pub fn all_symbols_for_analysis(&self) -> anyhow::Result<Vec<AnalysisSymbol>> {
         let conn = self.open_read_only()?;
+        let root = self.root_path()?;
+        let mut bodies = crate::source_file::LiveBodies::new(&root);
         let mut stmt = conn.prepare_cached(
-            r#"SELECT id, kind, name, file_path, start_line, end_line, source_text
-               FROM symbols
-               ORDER BY file_path, start_line"#,
+            "SELECT s.id, s.kind, s.name, s.file_path, s.start_line, s.end_line,
+                    s.start_byte, s.end_byte, f.content_hash
+             FROM symbols s JOIN files f ON f.file_path = s.file_path
+             ORDER BY s.file_path, s.start_line",
         )?;
         let rows = stmt.query_map([], |row| {
+            let file_path: String = row.get(3)?;
+            let hash: String = row.get(8)?;
+            let source_text = bodies
+                .get(&file_path, &hash, row.get(6)?, row.get(7)?)
+                .unwrap_or_default()
+                .to_owned();
             Ok(AnalysisSymbol {
                 id: row.get(0)?,
                 kind: row.get(1)?,
                 name: row.get(2)?,
-                file_path: row.get(3)?,
+                file_path,
                 start_line: row.get(4)?,
                 end_line: row.get(5)?,
-                source_text: row.get(6)?,
+                source_text,
             })
         })?;
         rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
@@ -119,42 +128,16 @@ impl IndexStore {
         Ok(loaded)
     }
 
-    /// Count how many *other* symbols reference the given `needle` in their source text.
-    /// Returns the count and the distinct set of files containing references.
-    pub fn reference_count_and_files(
-        &self,
-        needle: &str,
-        exclude_id: &str,
-    ) -> anyhow::Result<(usize, Vec<String>)> {
-        if needle.is_empty() || needle.len() < 2 {
-            return Ok((0, Vec::new()));
-        }
-        let conn = self.open_read_only()?;
-        let mut stmt = conn.prepare_cached(
-            r#"SELECT DISTINCT file_path
-               FROM symbols
-               WHERE id != ?1 AND instr(source_text, ?2) > 0"#,
-        )?;
-        let rows = stmt.query_map(rusqlite::params![exclude_id, needle], |row| {
-            row.get::<_, String>(0)
-        })?;
-        let files: Vec<String> = rows.collect::<Result<Vec<_>, _>>()?;
-        let count = files.len();
-        Ok((count, files))
-    }
-
     /// Count how many symbols in the repo reference the given needle.
     pub fn symbol_reference_count(&self, needle: &str, exclude_id: &str) -> anyhow::Result<usize> {
         if needle.is_empty() || needle.len() < 2 {
             return Ok(0);
         }
-        let conn = self.open_read_only()?;
-        let count: i64 = conn.query_row(
-            "SELECT COUNT(1) FROM symbols WHERE id != ?1 AND instr(source_text, ?2) > 0",
-            rusqlite::params![exclude_id, needle],
-            |row| row.get(0),
-        )?;
-        Ok(count as usize)
+        Ok(self
+            .all_symbols_for_analysis()?
+            .into_iter()
+            .filter(|symbol| symbol.id != exclude_id && symbol.source_text.contains(needle))
+            .count())
     }
 
     /// Bulk version of [`symbol_reference_count`] that scans every symbol's
@@ -186,15 +169,22 @@ impl IndexStore {
             return Ok(FxHashSet::default());
         }
         let conn = self.open_read_only()?;
+        let root = self.root_path()?;
+        let mut bodies = crate::source_file::LiveBodies::new(&root);
         let mut stmt = conn.prepare_cached(
-            "SELECT id, source_text FROM symbols WHERE source_text IS NOT NULL AND source_text != ''",
+            "SELECT s.id, s.file_path, s.start_byte, s.end_byte, f.content_hash
+             FROM symbols s JOIN files f ON f.file_path = s.file_path
+             ORDER BY s.file_path, s.start_line",
         )?;
-        let rows = stmt.query_map([], |row| {
-            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-        })?;
+        let mut rows = stmt.query([])?;
         let mut found: FxHashSet<String> = FxHashSet::default();
-        for row in rows {
-            let (sid, body) = row?;
+        while let Some(row) = rows.next()? {
+            let sid: String = row.get(0)?;
+            let path: String = row.get(1)?;
+            let hash: String = row.get(4)?;
+            let Some(body) = bodies.get(&path, &hash, row.get(2)?, row.get(3)?) else {
+                continue;
+            };
             if body.is_empty() {
                 continue;
             }

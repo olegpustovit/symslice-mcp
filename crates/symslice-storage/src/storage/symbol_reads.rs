@@ -85,7 +85,7 @@ impl IndexStore {
         let conn = self.open_read_only()?;
         let mut stmt = conn.prepare_cached(
             r#"
-            SELECT id, name, file_path, start_line, source_text
+            SELECT id, name, file_path, start_line, signature
             FROM symbols
             WHERE kind = 'class'
             ORDER BY file_path, start_line, id
@@ -121,7 +121,7 @@ impl IndexStore {
         let root_path = self.root_path()?;
         let mut stmt = conn.prepare_cached(
             r#"
-            SELECT id, kind, extraction_tier, file_path, start_line, end_line, start_byte, end_byte, source_hash, source_text, file_size_bytes,
+            SELECT id, kind, extraction_tier, file_path, start_line, end_line, start_byte, end_byte, source_hash, file_size_bytes,
                    (SELECT content_hash FROM files WHERE files.file_path = symbols.file_path)
             FROM symbols
             WHERE id = ?1
@@ -211,7 +211,7 @@ impl IndexStore {
         let conn = self.open_read_only()?;
         let mut stmt = conn.prepare_cached(
             r#"
-            SELECT id, file_path, file_size_bytes, LENGTH(source_text)
+            SELECT id, file_path, file_size_bytes, end_byte - start_byte
             FROM symbols
             WHERE id = ?1
         "#,
@@ -324,36 +324,6 @@ impl IndexStore {
         Ok(filter_function_local(rows))
     }
 
-    /// Heuristic reference search: symbols whose stored `source_text` contains `needle`.
-    pub fn symbols_source_substring(
-        &self,
-        needle: &str,
-        exclude_id: &str,
-        limit: usize,
-    ) -> anyhow::Result<Vec<Value>> {
-        if needle.is_empty() {
-            return Ok(Vec::new());
-        }
-        let conn = self.open_read_only()?;
-        let lim = limit.clamp(1, 50) as i64;
-        let mut stmt = conn.prepare_cached(
-            r#"SELECT id, kind, name, file_path, start_line
-                FROM symbols
-                WHERE id != ?1 AND instr(source_text, ?2) > 0
-                LIMIT ?3"#,
-        )?;
-        let rows = stmt.query_map(rusqlite::params![exclude_id, needle, lim], |row| {
-            Ok(serde_json::json!({
-                "id": row.get::<_, String>(0)?,
-                "kind": row.get::<_, String>(1)?,
-                "name": row.get::<_, String>(2)?,
-                "file": row.get::<_, String>(3)?,
-                "line": row.get::<_, u32>(4)?,
-            }))
-        })?;
-        rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
-    }
-
     pub fn symbol_names_by_id(&self, id: &str) -> anyhow::Result<Option<(String, String)>> {
         let conn = self.open_read_only()?;
         let mut stmt =
@@ -429,9 +399,9 @@ mod tests {
         ensure_file_row(&conn, file_path);
         conn.execute(
             "INSERT INTO symbols (id, file_path, language, extraction_tier, kind, \
-             qualified_name, name, signature, summary, source_text, start_line, end_line, \
+             qualified_name, name, signature, summary, start_line, end_line, \
              start_byte, end_byte, source_hash, file_size_bytes) \
-             VALUES (?1, ?2, 'rust', 'curated_query_pack', 'function', '', ?3, '', '', '', ?4, ?5, 0, 0, 'h', 0)",
+             VALUES (?1, ?2, 'rust', 'curated_query_pack', 'function', '', ?3, '', '', ?4, ?5, 0, 0, 'h', 0)",
             params![id, file_path, name, start_line as i64, end_line as i64],
         )
         .unwrap();

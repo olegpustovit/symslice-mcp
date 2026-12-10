@@ -54,6 +54,36 @@ pub fn read_source(root: &Path, relative: &str) -> io::Result<(String, Metadata)
     read_source_limited(root, relative, MAX_SOURCE_BYTES)
 }
 
+pub(crate) fn read_indexed_source(root: &Path, file: &str, hash: &str) -> Option<String> {
+    let (source, _) = read_source(root, file).ok()?;
+    (blake3::hash(source.as_bytes()).to_hex().as_str() == hash).then_some(source)
+}
+
+pub(crate) struct LiveBodies<'a> {
+    root: &'a Path,
+    file: String,
+    source: Option<String>,
+}
+
+impl<'a> LiveBodies<'a> {
+    pub(crate) fn new(root: &'a Path) -> Self {
+        Self {
+            root,
+            file: String::new(),
+            source: None,
+        }
+    }
+
+    pub(crate) fn get(&mut self, path: &str, hash: &str, start: u32, end: u32) -> Option<&str> {
+        if self.file != path {
+            self.file.clear();
+            self.file.push_str(path);
+            self.source = read_indexed_source(self.root, path, hash);
+        }
+        self.source.as_deref()?.get(start as usize..end as usize)
+    }
+}
+
 pub fn read_source_limited(
     root: &Path,
     relative: &str,

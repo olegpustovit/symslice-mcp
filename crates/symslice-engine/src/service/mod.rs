@@ -103,6 +103,8 @@ use crate::server_support::agent_readiness_cache;
 pub struct CodeService {
     config: AppConfig,
     workspace: OnceLock<workspace::Workspace>,
+    #[cfg(unix)]
+    code_store: Mutex<Option<code_tools::OpenCodeStore>>,
     ledger: SavingsLedger,
     ledger_guard: Mutex<()>,
     reindex_states: Arc<ReindexStateManager>,
@@ -149,6 +151,8 @@ impl CodeService {
             indexer: Arc::new(Indexer::new()),
             config,
             workspace: OnceLock::new(),
+            #[cfg(unix)]
+            code_store: Mutex::new(None),
             ledger,
             ledger_guard: Mutex::new(()),
             reindex_states,

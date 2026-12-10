@@ -156,21 +156,32 @@ impl IndexStore {
         &self,
     ) -> anyhow::Result<Vec<crate::storage::SymbolSourceRecord>> {
         let conn = self.open_read_only()?;
+        let root = self.root_path()?;
+        let mut bodies = crate::source_file::LiveBodies::new(&root);
         let mut stmt = conn.prepare_cached(
-            "SELECT id, kind, extraction_tier, name, file_path, start_line, end_line, source_text FROM symbols ORDER BY file_path, start_line",
+            "SELECT id, kind, extraction_tier, name, s.file_path, start_line, end_line,
+                    start_byte, end_byte, f.content_hash
+             FROM symbols s JOIN files f ON f.file_path = s.file_path
+             ORDER BY s.file_path, start_line",
         )?;
         let rows = stmt.query_map([], |row| {
             let tier_str: String = row.get(2)?;
             let extraction_tier = crate::core::symbols::ExtractionTier::from_db(&tier_str)
                 .unwrap_or(crate::core::symbols::ExtractionTier::ManualOverride);
+            let file: String = row.get(4)?;
+            let hash: String = row.get(9)?;
+            let source = bodies
+                .get(&file, &hash, row.get(7)?, row.get(8)?)
+                .unwrap_or_default()
+                .to_owned();
             Ok(crate::storage::SymbolSourceRecord {
                 id: row.get(0)?,
                 kind: row.get(1)?,
                 name: row.get(3)?,
-                file: row.get(4)?,
+                file,
                 line: row.get::<_, u32>(5)?,
                 end_line: row.get::<_, u32>(6)?,
-                source: row.get(7)?,
+                source,
                 extraction_tier,
             })
         })?;

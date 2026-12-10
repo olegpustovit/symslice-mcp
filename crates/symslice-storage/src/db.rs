@@ -117,6 +117,7 @@ pub fn open_ro(path: &Path) -> StorageResult<Connection> {
         OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )?;
     conn.busy_timeout(Duration::from_millis(5000))?;
+    conn.pragma_update(None, "mmap_size", 268_435_456i64)?;
     conn.set_prepared_statement_cache_capacity(32);
     Ok(conn)
 }

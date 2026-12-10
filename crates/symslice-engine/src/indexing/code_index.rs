@@ -236,18 +236,44 @@ fn reconcile_with(
     let model = symslice_retrieval::embedder::EMBEDDING_MODEL;
     let model_changed = store.get_meta("embedding_model")?.as_deref() != Some(model);
     let invalidate = reextract || model_changed || store.stored_extractor_version()? != stamp;
-    let missing = if embedder.is_some() || builder.is_some() {
-        store.files_missing_vectors()?
+    let aliases = symslice_language_support::builtin_registry()
+        .get(symslice_language_support::TYPESCRIPT)
+        .map(|language| language.path_aliases(&root))
+        .unwrap_or_default();
+    let workspace_crates = symslice_language_support::packages::workspace_crates_from_root(&root);
+    let resolution_hash = blake3::hash(&serde_json::to_vec(&(
+        aliases.iter().collect::<BTreeMap<_, _>>(),
+        workspace_crates.iter().collect::<BTreeMap<_, _>>(),
+    ))?)
+    .to_hex()
+    .to_string();
+    let configuration_changed =
+        store.get_meta("import_resolution_hash")?.as_deref() != Some(&resolution_hash);
+    let retry = store
+        .get_meta("index_failures")?
+        .is_some_and(|failures| !failures.is_empty());
+    let edits = changed
+        .filter(|_| !invalidate && !configuration_changed && !retry)
+        .and_then(|paths| indexed_edits(&root, paths, &existing));
+    let selective = edits.is_some();
+    let (inventory, known) = if let Some(files) = edits {
+        (
+            Inventory {
+                files,
+                warnings: Vec::new(),
+            },
+            existing.keys().cloned().collect::<FxHashSet<_>>(),
+        )
     } else {
-        FxHashSet::default()
+        let inventory = walk_candidates(&root, config, &registry, checkpoint)?;
+        let known = inventory
+            .files
+            .iter()
+            .map(|file| file.relative.clone())
+            .collect();
+        (inventory, known)
     };
-    let inventory = walk_candidates(&root, config, &registry, checkpoint)?;
     let mut warnings = inventory.warnings;
-    let known: FxHashSet<_> = inventory
-        .files
-        .iter()
-        .map(|file| file.relative.clone())
-        .collect();
     let mut known_vec: Vec<_> = known.iter().cloned().collect();
     known_vec.sort_unstable();
     let removed: Vec<_> = existing
@@ -256,46 +282,47 @@ fn reconcile_with(
         .cloned()
         .collect();
     let diagnostics = IngestDiagnostics::from_env();
+    let resolve_all = invalidate
+        || configuration_changed
+        || !removed.is_empty()
+        || known.iter().any(|path| !existing.contains_key(path));
+    let scan_all = changed.is_none()
+        || resolve_all
+        || retry
+        || changed
+            .unwrap_or_default()
+            .iter()
+            .any(|path| requires_full_reconcile(path));
     let graph = ImportContext {
         diagnostics,
         known,
         known_vec,
-        aliases: symslice_language_support::builtin_registry()
-            .get(symslice_language_support::TYPESCRIPT)
-            .map(|language| language.path_aliases(&root))
-            .unwrap_or_default(),
-        workspace_crates: symslice_language_support::packages::workspace_crates_from_root(&root),
+        aliases,
+        workspace_crates,
     };
-    let aliases: BTreeMap<_, _> = graph.aliases.iter().collect();
-    let crates: BTreeMap<_, _> = graph.workspace_crates.iter().collect();
-    let resolution_hash = blake3::hash(&serde_json::to_vec(&(aliases, crates))?)
-        .to_hex()
-        .to_string();
-    let resolve_all = invalidate
-        || !removed.is_empty()
-        || graph.known.iter().any(|path| !existing.contains_key(path))
-        || store.get_meta("import_resolution_hash")?.as_deref() != Some(&resolution_hash);
-    let scan_all = changed.is_none()
-        || resolve_all
-        || changed
-            .unwrap_or_default()
-            .iter()
-            .any(|path| requires_full_reconcile(path))
-        || store
-            .get_meta("index_failures")?
-            .is_some_and(|failures| !failures.is_empty());
-    let candidates: Vec<_> = inventory
-        .files
-        .into_iter()
-        .filter(|file| {
-            scan_all
-                || missing.contains(&file.relative)
+    let mut candidates = inventory.files;
+    let missing = if embedder.is_some() || builder.is_some() {
+        if selective {
+            let paths: Vec<_> = candidates
+                .iter()
+                .map(|file| file.relative.as_str())
+                .collect();
+            store.paths_missing_vectors(&paths)?
+        } else {
+            store.files_missing_vectors()?
+        }
+    } else {
+        FxHashSet::default()
+    };
+    if !selective && !scan_all {
+        candidates.retain(|file| {
+            missing.contains(&file.relative)
                 || changed
                     .unwrap_or_default()
                     .iter()
                     .any(|path| root.join(&file.relative).starts_with(path))
-        })
-        .collect();
+        });
+    }
     let mut counts = PayloadCounts {
         candidate_files: candidates.len(),
         input_bytes: candidates.iter().map(|file| file.size).sum(),
@@ -312,6 +339,10 @@ fn reconcile_with(
     store.write_index(&repo, &root, &indexed_at, 0, &stamp, &mut |writer| {
         if model_changed {
             writer.reset_symbol_embeddings(model)?;
+        }
+        writer.begin_dispatch_updates()?;
+        for path in &removed {
+            writer.mark_dispatch_changes(path)?;
         }
         writer.remove_files(&removed)?;
         writer.allow_future_import_targets()?;
@@ -383,6 +414,9 @@ fn reconcile_with(
                                     &entry.reachability,
                                     &entry.references,
                                 )?;
+                                if let Some(mentions) = entry.dispatch_mentions {
+                                    writer.replace_dispatch_inputs(path, &mentions)?;
+                                }
                                 files_reindexed += 1;
                                 counts.symbols += update.symbols.len();
                                 if diagnostics.0 {
@@ -417,10 +451,11 @@ fn reconcile_with(
             written
         })?;
         diagnostics.record("extraction_end", None, counts);
-        if files_reindexed > 0 || !removed.is_empty() || invalidate {
-            writer.invalidate_dispatch_roots()?;
-        }
-        if scan_all || files_reindexed > 0 {
+        diagnostics.record("dispatch_roots_start", None, counts);
+        tracing::debug_span!("index_dispatch_cache")
+            .in_scope(|| writer.finish_dispatch_updates())?;
+        diagnostics.record("dispatch_roots_end", None, counts);
+        if scan_all {
             let names =
                 symslice_language_support::packages::extract_package_names(&root.to_string_lossy());
             writer.set_meta("package_names", &serde_json::to_string(&names)?)?;
@@ -463,13 +498,6 @@ fn reconcile_with(
             code: "SEMANTIC_EMBED_SKIPPED",
             message,
         });
-    }
-    if files_reindexed > 0 || !removed.is_empty() || invalidate {
-        diagnostics.record("dispatch_roots_start", None, counts);
-        if let Err(error) = super::dispatch_cache::populate(&store, checkpoint) {
-            tracing::debug!(?error, "dispatch roots cache population failed");
-        }
-        diagnostics.record("dispatch_roots_end", None, counts);
     }
     let languages_without_import_extractor = metadata
         .languages
@@ -536,7 +564,29 @@ fn requires_full_reconcile(path: &Path) -> bool {
                 | "package.json"
                 | "pyproject.toml"
         )
-    )
+    ) || path.extension().is_some_and(|ext| ext == "csproj")
+        || path.file_name().is_some_and(|name| name == "setup.cfg")
+}
+
+fn indexed_edits(
+    root: &Path,
+    paths: &[PathBuf],
+    existing: &FxHashMap<String, FileFingerprint>,
+) -> Option<Vec<Candidate>> {
+    paths
+        .iter()
+        .map(|path| {
+            let relative = relative_path(root, path).ok()?;
+            if requires_full_reconcile(path) || !existing.contains_key(&relative) {
+                return None;
+            }
+            let metadata = path.symlink_metadata().ok()?;
+            let size = metadata.len();
+            let name = path.file_name()?.to_str()?;
+            (metadata.is_file() && !skip_source(root, &relative, path, name, size))
+                .then_some(Candidate { relative, size })
+        })
+        .collect()
 }
 
 #[tracing::instrument(level = "debug", name = "index_walk", skip_all)]
@@ -663,6 +713,7 @@ struct ParsedFile {
     import_targets: Vec<(String, String)>,
     reachability: Vec<StructuralEdge>,
     references: Vec<StoredReference>,
+    dispatch_mentions: Option<Vec<String>>,
 }
 
 #[tracing::instrument(level = "debug", name = "index_parse_file", skip_all)]
@@ -796,6 +847,8 @@ fn process_file(
                 .collect(),
         )
     });
+    let dispatch_mentions = (changed && !symslice_language_support::is_test_file(path))
+        .then(|| super::dispatch_cache::mentions(&source));
     let edge_bytes = imports
         .iter()
         .flatten()
@@ -811,6 +864,11 @@ fn process_file(
                     + edge.target_file.as_ref().map_or(0, String::capacity)
                     + edge.target_symbol.as_ref().map_or(0, String::capacity)
             })
+            .sum::<usize>()
+        + dispatch_mentions
+            .iter()
+            .flatten()
+            .map(|name| size_of::<String>() + name.capacity())
             .sum::<usize>();
     anyhow::ensure!(
         edge_bytes <= MAX_INDEX_PAYLOAD,
@@ -825,6 +883,7 @@ fn process_file(
         import_targets,
         reachability,
         references,
+        dispatch_mentions,
     })
 }
 

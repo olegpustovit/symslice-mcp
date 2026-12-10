@@ -12,7 +12,7 @@ use crate::error::StorageResult;
 use super::schema::{EMBEDDING_DIM, INDEX_STORE_INIT_SQL};
 
 /// Bump when adding a migration; keep in sync with [`apply_code_index_migrations`].
-pub const CODE_INDEX_TARGET_USER_VERSION: i32 = 12;
+pub const CODE_INDEX_TARGET_USER_VERSION: i32 = 14;
 
 type MigrationStep = fn(&Connection) -> StorageResult<()>;
 
@@ -250,6 +250,45 @@ fn reset_extractor_version(conn: &Connection) -> StorageResult<()> {
     Ok(())
 }
 
+fn migrate_v13_compact_symbol_bodies(conn: &Connection) -> StorageResult<()> {
+    let tx = conn.unchecked_transaction()?;
+    tx.execute_batch(
+        "DROP TRIGGER symbols_ai;
+         DROP TRIGGER symbols_ad;
+         DROP TRIGGER symbols_au;
+         DROP TABLE symbol_fts;
+         CREATE VIRTUAL TABLE symbol_fts USING fts5(
+            name, qualified_name, signature, summary, file_path, source_text,
+            content='', contentless_delete=1, tokenize='porter unicode61'
+         );
+         INSERT INTO symbol_fts(rowid, name, qualified_name, signature, summary, file_path, source_text)
+            SELECT row_id, name, qualified_name, signature, summary, file_path, source_text FROM symbols;
+         CREATE TRIGGER symbols_ad AFTER DELETE ON symbols BEGIN
+             DELETE FROM symbol_fts WHERE rowid = old.row_id;
+         END;
+         ALTER TABLE symbols DROP COLUMN source_text;",
+    )?;
+    tx.pragma_update(None, "user_version", 13)?;
+    tx.commit()?;
+    Ok(())
+}
+
+fn migrate_v14_dispatch_inputs(conn: &Connection) -> StorageResult<()> {
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS dispatch_inputs (
+             file_path TEXT NOT NULL REFERENCES files(file_path) ON DELETE CASCADE,
+             name TEXT NOT NULL,
+             defines INTEGER NOT NULL,
+             mentions INTEGER NOT NULL,
+             PRIMARY KEY (file_path, name)
+         ) WITHOUT ROWID;
+         CREATE INDEX IF NOT EXISTS idx_dispatch_inputs_name ON dispatch_inputs(name);
+         CREATE INDEX IF NOT EXISTS idx_dispatch_roots_name ON dispatch_roots(symbol_name);
+         UPDATE repo_info SET extractor_version = '';",
+    )?;
+    Ok(())
+}
+
 const CODE_INDEX_MIGRATIONS: &[(i32, MigrationStep)] = &[
     (1, migrate_v1_initial),
     (2, migrate_v2_import_fact_quality),
@@ -263,6 +302,8 @@ const CODE_INDEX_MIGRATIONS: &[(i32, MigrationStep)] = &[
     (10, migrate_v10_dispatch_roots),
     (11, migrate_v11_dependency_targets),
     (12, migrate_v12_symbol_refs),
+    (13, migrate_v13_compact_symbol_bodies),
+    (14, migrate_v14_dispatch_inputs),
 ];
 
 /// Verdict from probing an existing index file. Callers (the engine's index
@@ -440,6 +481,36 @@ mod tests {
 
     use super::CODE_INDEX_TARGET_USER_VERSION;
     use crate::storage::IndexStore;
+
+    #[test]
+    fn body_terms_survive_compaction_and_disappear_on_delete() {
+        let folder = tempfile::tempdir().unwrap();
+        let conn = crate::db::open_rw(&folder.path().join("index.sqlite3")).unwrap();
+        for &(version, step) in super::CODE_INDEX_MIGRATIONS.iter().take(12) {
+            step(&conn).unwrap();
+            conn.pragma_update(None, "user_version", version).unwrap();
+        }
+        conn.execute_batch(
+            "INSERT INTO files VALUES ('a.rs', 'rust', 1, 0, 'hash');
+             INSERT INTO symbols(id,file_path,language,extraction_tier,kind,qualified_name,name,
+                 signature,summary,source_text,start_line,end_line,start_byte,end_byte,source_hash,file_size_bytes)
+             VALUES ('id','a.rs','rust','curated_query_pack','function','name','name','name',
+                     '','bodyword',1,1,0,1,'hash',1);",
+        ).unwrap();
+        super::apply_code_index_migrations(&conn).unwrap();
+        let count = || {
+            conn.query_row(
+                "SELECT COUNT(*) FROM symbol_fts WHERE symbol_fts MATCH 'bodyword'",
+                [],
+                |row| row.get::<_, u32>(0),
+            )
+            .unwrap()
+        };
+        assert_eq!(count(), 1);
+        assert!(conn.prepare("SELECT source_text FROM symbols").is_err());
+        conn.execute("DELETE FROM files", []).unwrap();
+        assert_eq!(count(), 0);
+    }
 
     #[test]
     fn repo_info_has_extractor_version_column_after_migrations() {

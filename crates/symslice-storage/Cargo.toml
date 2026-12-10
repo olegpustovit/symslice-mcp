@@ -5,6 +5,7 @@ edition = "2024"
 
 [dependencies]
 anyhow = "1"
+blake3 = "1"
 symslice-core = { path = "../symslice-core" }
 rustc-hash = "2"
 rusqlite = { version = "0.39.0", features = ["bundled"] }

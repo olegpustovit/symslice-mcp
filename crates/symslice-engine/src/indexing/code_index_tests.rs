@@ -11,6 +11,43 @@ fn fixture() -> (tempfile::TempDir, PathBuf, AppConfig, Arc<Indexer>) {
 }
 
 #[test]
+fn changing_one_file_updates_cross_file_dispatch_strength() {
+    let (_folder, root, config, indexer) = fixture();
+    let first = root.join("first.ts");
+    let second = root.join("second.ts");
+    fs::write(root.join("target.ts"), "export function handler() {}\n").unwrap();
+    fs::write(&first, "export const route = 'handler';\n").unwrap();
+    fs::write(&second, "export const route = 'handler';\n").unwrap();
+    let initial = index_workspace(&config, &root, &indexer).unwrap();
+    let db = config.repo_db_path(&initial.summary.repo);
+    let store = IndexStore::open_existing(db).unwrap().unwrap();
+    assert!(
+        store
+            .dispatch_roots_cached()
+            .unwrap()
+            .0
+            .iter()
+            .any(|r| r.symbol_name == "handler")
+    );
+
+    fs::write(&second, "export const route = 'another';\n").unwrap();
+    let result = reconcile(
+        &config,
+        &root,
+        &indexer,
+        None,
+        false,
+        Some(&[second]),
+        &|| Ok(()),
+    )
+    .unwrap();
+    assert_eq!(result.delta.files_reindexed, 1);
+    let (strong, weak) = store.dispatch_roots_cached().unwrap();
+    assert!(!strong.iter().any(|r| r.symbol_name == "handler"));
+    assert!(weak.iter().any(|r| r.symbol_name == "handler"));
+}
+
+#[test]
 fn edits_keep_inbound_edges_and_vectors_and_rebind_missing_imports() {
     let (_folder, root, config, indexer) = fixture();
     let consumer = root.join("consumer.ts");

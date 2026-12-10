@@ -27,12 +27,22 @@ pub struct SymbolRecord {
     pub end_byte: usize,
     pub file_hash: String,
     pub source_hash: String,
-    pub stored_source: String,
     pub file_size_bytes: u64,
     pub root_path: PathBuf,
 }
 
 impl SymbolRecord {
+    pub fn read_indexed_body(&self) -> Option<String> {
+        let source = crate::source_file::read_indexed_source(
+            &self.root_path,
+            &self.file_path,
+            &self.file_hash,
+        )?;
+        source
+            .get(self.start_byte..self.end_byte)
+            .map(str::to_owned)
+    }
+
     #[must_use]
     pub fn fact_quality(&self) -> FactQuality {
         self.extraction_tier.fact_quality()

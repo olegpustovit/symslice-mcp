@@ -74,10 +74,7 @@ impl CodeService {
         // dependency graph + repository_rollup) are recomputed only on
         // reingest, not per-call. Target: 50 ms warm / 200 ms cold (was
         // 2810 ms cold).
-        let indexed_at = store
-            .repo_summary()
-            .map(|s| s.indexed_at)
-            .unwrap_or_default();
+        let indexed_at = store.indexed_at().unwrap_or_default();
         if let Some(cached) = self.cached_repo_outline_body(&args.source_id, &indexed_at) {
             return self.success_response(&timer, cached);
         }

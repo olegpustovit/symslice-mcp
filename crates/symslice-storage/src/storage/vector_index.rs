@@ -3,7 +3,7 @@
 //! Storage owns the row_id ↔ stable_id resolution and transactional writes.
 //! The root crate owns the embedder and chunk-text policy.
 
-use rusqlite::{Connection, params, types::ValueRef};
+use rusqlite::{Connection, OptionalExtension, params, types::ValueRef};
 
 use crate::error::StorageResult;
 
@@ -75,17 +75,27 @@ pub fn upsert_vectors(
         return Ok(0);
     }
     let (lex, vec, pk) = domain.tables();
-    let mut id_stmt = conn.prepare_cached(&format!("SELECT row_id FROM {lex} WHERE id = ?1"))?;
+    let mut id_stmt = conn.prepare_cached(&format!(
+        "SELECT row_id, EXISTS(SELECT 1 FROM {vec}_rowids WHERE rowid = l.row_id)
+         FROM {lex} l WHERE id = ?1"
+    ))?;
     let mut del_stmt = conn.prepare_cached(&format!("DELETE FROM {vec} WHERE {pk} = ?1"))?;
     let mut ins_stmt = conn.prepare_cached(&format!(
         "INSERT INTO {vec}({pk}, embedding) VALUES (?1, ?2)"
     ))?;
     let mut written = 0usize;
     for row in rows {
-        let Ok(row_id) = id_stmt.query_row(params![row.stable_id], |r| r.get::<_, i64>(0)) else {
+        let previous = id_stmt
+            .query_row(params![row.stable_id], |r| {
+                Ok((r.get::<_, i64>(0)?, r.get::<_, bool>(1)?))
+            })
+            .optional()?;
+        let Some((row_id, exists)) = previous else {
             continue;
         };
-        del_stmt.execute(params![row_id])?;
+        if exists {
+            del_stmt.execute(params![row_id])?;
+        }
         ins_stmt.execute(params![row_id, vec_blob(row.embedding)?])?;
         written += 1;
     }
