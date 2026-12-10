@@ -692,6 +692,8 @@ fn process_file(
     let mut update = None;
     let mut reachability = Vec::new();
     let mut references = Vec::new();
+    // Parsed once: reference records bind imported names with the same edges.
+    let file_imports = (changed || resolve_all).then(|| dep_graph::file_imports(path, &source));
     if changed || missing_vectors {
         graph
             .diagnostics
@@ -729,8 +731,11 @@ fn process_file(
                 .diagnostics
                 .record("reachability_start", Some(path), measured);
             reachability = language.reachability_edges(&source, path);
+            let edges = file_imports
+                .as_ref()
+                .map_or(&[][..], |(edges, _)| edges.as_slice());
             references =
-                symslice_language_support::references::extract(language, &source, &symbols);
+                symslice_language_support::references::extract(language, &source, &symbols, edges);
             graph
                 .diagnostics
                 .record("reachability_end", Some(path), measured);
@@ -745,13 +750,14 @@ fn process_file(
         });
     }
     let mut import_targets = Vec::new();
-    let imports = (changed || resolve_all).then(|| {
+    let imports = file_imports.map(|(edges, quality)| {
         graph
             .diagnostics
             .record("dependency_graph_start", Some(path), measured);
         let resolved = dep_graph::resolve_file_import_targets(
             path,
-            &source,
+            &edges,
+            quality,
             &graph.known,
             &graph.known_vec,
             (!graph.aliases.is_empty()).then_some(&graph.aliases),

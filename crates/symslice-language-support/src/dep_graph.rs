@@ -7,6 +7,8 @@
 
 use rustc_hash::{FxHashMap, FxHashSet};
 
+use crate::ImportEdge;
+
 use rayon::prelude::*;
 
 use symslice_core::symbols::FactQuality;
@@ -98,9 +100,11 @@ pub fn resolve_file_imports(
     alias_map: Option<&FxHashMap<String, Vec<String>>>,
     workspace_crates: Option<&FxHashMap<String, String>>,
 ) -> Vec<(String, String, FactQuality)> {
+    let (edges, quality) = file_imports(path, content);
     let resolved = resolve_file_import_targets(
         path,
-        content,
+        &edges,
+        quality,
         known_files,
         known_files_vec,
         alias_map,
@@ -112,18 +116,24 @@ pub fn resolve_file_imports(
     dedupe_preserve_quality(resolved)
 }
 
+/// A file's import edges and their extraction quality, parsed once and
+/// shared by dependency resolution and reference extraction.
+pub fn file_imports(path: &str, content: &str) -> (Vec<ImportEdge>, FactQuality) {
+    extract_imports_with_quality(content, path, language_for_path(path))
+}
+
 /// Like [`resolve_file_imports`], keeping each import specifier with the
 /// file it resolves to: `(specifier, target_file, quality)`.
 pub fn resolve_file_import_targets(
     path: &str,
-    content: &str,
+    edges: &[ImportEdge],
+    quality: FactQuality,
     known_files: &FxHashSet<String>,
     known_files_vec: &[String],
     alias_map: Option<&FxHashMap<String, Vec<String>>>,
     workspace_crates: Option<&FxHashMap<String, String>>,
 ) -> Vec<(String, String, FactQuality)> {
     let lang = language_for_path(path);
-    let (edges, quality) = extract_imports_with_quality(content, path, lang);
     edges
         .iter()
         .filter_map(|edge| {

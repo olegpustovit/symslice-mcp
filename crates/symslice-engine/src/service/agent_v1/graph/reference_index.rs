@@ -121,6 +121,12 @@ impl Resolver<'_> {
             })
             .filter_map(|(file, row)| Some((file, row.specifier.as_deref()?)))
             .collect();
+        let stars = self.store.references_named("*")?;
+        let imports = imports.into_iter().chain(
+            stars
+                .iter()
+                .filter_map(|(file, row)| Some((file, row.specifier.as_deref()?))),
+        );
         let mut sources = Vec::new();
         for (file, specifier) in imports {
             if let Some(target) = self.import_target(file, specifier)? {

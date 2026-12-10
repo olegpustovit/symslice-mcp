@@ -6,6 +6,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use symslice_core::{StoredReference, StoredSymbol, ref_flags};
 use tree_sitter::Node;
 
+use crate::ImportEdge;
 use crate::traits::Language;
 
 /// Per-file record cap; a generated file beyond it keeps its first records.
@@ -102,22 +103,28 @@ struct Walk<'a> {
     open: Vec<usize>,
     bindings: FxHashMap<String, Binding>,
     locals: FxHashSet<(usize, String)>,
+    /// Constructor type of a local (`t = Template(...)`), per scope.
+    types: FxHashMap<(usize, String), String>,
     rows: Vec<(StoredReference, Option<usize>)>,
+    /// Whether the tree has parse errors; most files have none.
+    has_errors: bool,
 }
 
 /// Extract reference records for one file. Files without a grammar, and
 /// subtrees under parse errors, yield lexical records only.
+/// `imports` are the file's import edges (`dep_graph::file_imports`).
 pub fn extract(
     language: &dyn Language,
     source: &str,
     symbols: &[StoredSymbol],
+    imports: &[ImportEdge],
 ) -> Vec<StoredReference> {
     if language.id().as_str() == "sql" {
         let mut rows = dbt_refs(source);
-        rows.extend(records(language, source, symbols));
+        rows.extend(records(language, source, symbols, imports));
         return rows;
     }
-    records(language, source, symbols)
+    records(language, source, symbols, imports)
 }
 
 /// dbt models name each other in strings: `{{ ref('model') }}`,
@@ -157,6 +164,7 @@ fn records(
     language: &dyn Language,
     source: &str,
     symbols: &[StoredSymbol],
+    imports: &[ImportEdge],
 ) -> Vec<StoredReference> {
     if !language.is_reference_target() {
         return lexical(source);
@@ -177,27 +185,49 @@ fn records(
         symbols: ordered,
         next_symbol: 0,
         open: Vec::new(),
-        bindings: import_bindings(language, source),
+        bindings: import_bindings(language, imports),
         locals: FxHashSet::default(),
+        types: FxHashMap::default(),
+        has_errors: tree.root_node().has_error(),
         rows: Vec::new(),
     };
+    // The walk keeps ancestors and the two previous siblings itself:
+    // tree-sitter's `parent()` and `prev_sibling()` search from the root.
     let mut cursor = tree.walk();
+    let mut up: Vec<Node<'_>> = Vec::new();
+    let mut before: Vec<[Option<Node<'_>>; 2]> = vec![[None, None]];
     'tree: loop {
         let node = cursor.node();
         if walk.rows.len() >= MAX_REFERENCES {
             break;
         }
         walk.alias(node);
+        walk.wildcard(node);
         if language.is_identifier_node(node.kind()) {
-            walk.token(node);
+            let siblings = before.last().copied().unwrap_or([None, None]);
+            walk.token(node, &up, siblings);
         }
         if cursor.goto_first_child() {
+            up.push(node);
+            before.push([None, None]);
             continue;
         }
-        while !cursor.goto_next_sibling() {
+        let mut leaving = node;
+        loop {
+            if cursor.goto_next_sibling() {
+                if let Some(level) = before.last_mut() {
+                    *level = [Some(leaving), level[0]];
+                }
+                break;
+            }
             if !cursor.goto_parent() {
                 break 'tree;
             }
+            before.pop();
+            let Some(parent) = up.pop() else {
+                break 'tree;
+            };
+            leaving = parent;
         }
     }
     let Walk { rows, locals, .. } = walk;
@@ -274,31 +304,42 @@ impl<'a> Walk<'a> {
         self.bindings.insert(self.text(alias).to_owned(), binding);
     }
 
-    fn token(&mut self, node: Node<'_>) {
+    /// `up`: ancestors, innermost last; `siblings`: the previous sibling and
+    /// the one before it.
+    fn token(&mut self, node: Node<'_>, up: &[Node<'_>], siblings: [Option<Node<'_>>; 2]) {
         let text = self.text(node);
-        let short = text.len() < 2 && !self.bindings.contains_key(text);
-        if short || SKIPPED.contains(&text) || is_alias_name(node) {
+        let parent = up.last().copied();
+        if SKIPPED.contains(&text) || is_alias_name(node, parent) {
             return;
         }
         let (enclosing, scope) = self.enclosing(node.start_byte());
-        if self.is_definition(node, text) {
+        // Single letters are recorded only when imported, but still carry
+        // their constructed type (`t = Template(..)`).
+        let short = text.len() < 2 && !self.bindings.contains_key(text);
+        if !short && self.is_definition(node, parent, text) {
             return;
         }
-        if is_binding(node) {
+        if is_binding(node, up) {
             if let Some(scope) = scope {
                 self.locals.insert((scope, text.to_owned()));
             }
+            let key = (scope.unwrap_or(usize::MAX), text.to_owned());
+            match self.assigned_type(node, parent) {
+                Some(ty) => self.types.insert(key, ty.to_owned()),
+                None => self.types.remove(&key),
+            };
+            return;
+        }
+        if short {
             return;
         }
         let mut flags = 0;
         let mut qualifier = None;
         let mut specifier = None;
         let mut name = text.to_owned();
-        let previous = node.prev_sibling();
+        let [previous, before_previous] = siblings;
         let imported = self.bindings.get(text).filter(|b| !b.original.is_empty());
-        if has_ancestor(node, |kind| {
-            kind.contains("import") || kind == "use_declaration"
-        }) {
+        if in_import(up) {
             // Module paths inside imports are not symbol references.
             let binding = imported.cloned();
             let Some(binding) = binding else {
@@ -307,8 +348,8 @@ impl<'a> Walk<'a> {
             flags |= ref_flags::IMPORT;
             specifier = Some(binding.specifier);
             name = binding.original;
-        } else if let Some(operator) = previous.filter(|p| MEMBER_OPERATORS.contains(&p.kind()))
-            && let Some(receiver) = operator.prev_sibling()
+        } else if previous.is_some_and(|p| MEMBER_OPERATORS.contains(&p.kind()))
+            && let Some(receiver) = before_previous
         {
             flags |= ref_flags::MEMBER;
             let receiver = self.text(receiver);
@@ -322,6 +363,13 @@ impl<'a> Walk<'a> {
                 } else {
                     binding.original.clone()
                 });
+            } else if let Some(ty) = self
+                .types
+                .get(&(scope.unwrap_or(usize::MAX), receiver.to_owned()))
+                .map(String::as_str)
+                .or_else(|| constructor_type(receiver))
+            {
+                qualifier = Some(ty.to_owned());
             } else if receiver.len() <= MAX_QUALIFIER {
                 qualifier = Some(receiver.to_owned());
             }
@@ -331,10 +379,10 @@ impl<'a> Walk<'a> {
             specifier = Some(binding.specifier.clone());
             name = binding.original.clone();
         }
-        if has_ancestor(node, |kind| kind == "ERROR") {
+        if self.has_errors && up.iter().any(|ancestor| ancestor.kind() == "ERROR") {
             flags |= ref_flags::LEXICAL;
         }
-        if is_callee(node) {
+        if is_callee(node, up) {
             flags |= ref_flags::CALL;
         }
         let point = node.start_position();
@@ -352,10 +400,56 @@ impl<'a> Walk<'a> {
         ));
     }
 
+    /// The type a plain assignment gives its target: `t = Template(...)`,
+    /// `let t = Template::new(..)`, `const t = new Template()`.
+    fn assigned_type(&self, node: Node<'_>, parent: Option<Node<'_>>) -> Option<&'a str> {
+        let parent = parent?;
+        let (target, value) = match parent.kind() {
+            "assignment" => ("left", "right"),
+            "let_declaration" => ("pattern", "value"),
+            "variable_declarator" => ("name", "value"),
+            _ => return None,
+        };
+        if parent.child_by_field_name(target)?.id() != node.id() {
+            return None;
+        }
+        constructor_type(self.text(parent.child_by_field_name(value)?))
+    }
+
+    /// `from m import *` (Python) and `export * from "m"` (JS/TS) re-export
+    /// every name of `m`: recorded as an import of `*`.
+    fn wildcard(&mut self, node: Node<'_>) {
+        let module = match node.kind() {
+            "wildcard_import" => node
+                .parent()
+                .and_then(|parent| parent.child_by_field_name("module_name")),
+            "export_statement" if node.child(1).is_some_and(|star| star.kind() == "*") => {
+                node.child_by_field_name("source")
+            }
+            _ => return,
+        };
+        let Some(module) = module else {
+            return;
+        };
+        let point = node.start_position();
+        self.rows.push((
+            StoredReference {
+                name: "*".to_owned(),
+                line: point.row as u32 + 1,
+                column: point.column as u32 + 1,
+                enclosing: None,
+                qualifier: None,
+                specifier: Some(self.text(module).to_owned()),
+                flags: ref_flags::IMPORT,
+            },
+            None,
+        ));
+    }
+
     /// The name token of a declaration, indexed or not (trait signatures,
     /// fields and variants declare names too).
-    fn is_definition(&self, node: Node<'_>, text: &str) -> bool {
-        let Some(parent) = node.parent() else {
+    fn is_definition(&self, node: Node<'_>, parent: Option<Node<'_>>, text: &str) -> bool {
+        let Some(parent) = parent else {
             return false;
         };
         let is_field = |field: &str| {
@@ -371,8 +465,9 @@ impl<'a> Walk<'a> {
                 .any(|suffix| kind.ends_with(suffix));
         named
             || (is_field("name") || is_field("pattern"))
-                && self.symbols.iter().any(|(start, end, symbol)| {
-                    symbol.name == text && *start <= node.start_byte() && node.end_byte() <= *end
+                && self.open.iter().any(|&index| {
+                    let (start, end, symbol) = self.symbols[index];
+                    symbol.name == text && start <= node.start_byte() && node.end_byte() <= end
                 })
     }
 
@@ -395,10 +490,10 @@ impl<'a> Walk<'a> {
 }
 
 /// Names bound by import statements, before aliases are applied.
-fn import_bindings(language: &dyn Language, source: &str) -> FxHashMap<String, Binding> {
+fn import_bindings(language: &dyn Language, imports: &[ImportEdge]) -> FxHashMap<String, Binding> {
     let python = language.id() == crate::PYTHON;
     let mut bindings = FxHashMap::default();
-    for edge in language.extract_imports(source) {
+    for edge in imports {
         if edge.names.is_empty() {
             let trimmed = edge.specifier.trim_start_matches('.');
             let local = if python {
@@ -433,23 +528,45 @@ fn import_bindings(language: &dyn Language, source: &str) -> FxHashMap<String, B
     bindings
 }
 
+/// The class a constructor call builds: `Template(..)`, `a.Template(..)`,
+/// `new Template(..)`, `Template::new(..)`. Capitalised names only.
+fn constructor_type(expression: &str) -> Option<&str> {
+    let expression = expression.trim();
+    let expression = expression.strip_prefix("new ").unwrap_or(expression);
+    let callee = expression[..expression.find('(')?].trim();
+    let mut segments = callee.rsplit(['.', ':']).filter(|s| !s.is_empty());
+    let last = segments.next()?;
+    let ty = if last.starts_with(char::is_lowercase) && callee.contains("::") {
+        segments.next()?
+    } else {
+        last
+    };
+    (ty.starts_with(char::is_uppercase)
+        && ty.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_'))
+    .then_some(ty)
+}
+
 fn last_segment(path: &str) -> &str {
     path.rsplit(['.', ':', '/']).next().unwrap_or(path)
 }
 
-fn has_ancestor(node: Node<'_>, test: fn(&str) -> bool) -> bool {
-    let mut current = node.parent();
-    while let Some(parent) = current {
-        if test(parent.kind()) {
+/// Inside an import or `use` declaration. Import paths are shallow, so the
+/// walk stops after a few levels or at a block.
+fn in_import(up: &[Node<'_>]) -> bool {
+    for ancestor in up.iter().rev().take(12) {
+        let kind = ancestor.kind();
+        if kind.contains("import") || kind == "use_declaration" {
             return true;
         }
-        current = parent.parent();
+        if kind.ends_with("block") || kind.ends_with("body") || kind.ends_with("_definition") {
+            return false;
+        }
     }
     false
 }
 
-fn is_alias_name(node: Node<'_>) -> bool {
-    node.parent().is_some_and(|parent| {
+fn is_alias_name(node: Node<'_>, parent: Option<Node<'_>>) -> bool {
+    parent.is_some_and(|parent| {
         matches!(
             parent.kind(),
             "aliased_import" | "use_as_clause" | "import_specifier"
@@ -461,10 +578,9 @@ fn is_alias_name(node: Node<'_>) -> bool {
 
 /// Whether the identifier is bound here as a parameter, assignment target,
 /// pattern or loop variable rather than referenced.
-fn is_binding(node: Node<'_>) -> bool {
+fn is_binding(node: Node<'_>, up: &[Node<'_>]) -> bool {
     let mut child = node;
-    let mut current = node.parent();
-    while let Some(parent) = current {
+    for &parent in up.iter().rev() {
         let kind = parent.kind();
         if kind == "tuple_struct_pattern" || kind == "struct_pattern" {
             let is_type = parent
@@ -484,15 +600,17 @@ fn is_binding(node: Node<'_>) -> bool {
             return false;
         }
         child = parent;
-        current = parent.parent();
     }
     false
 }
 
 /// Whether the identifier (or the member expression it ends) is the callee.
-fn is_callee(node: Node<'_>) -> bool {
+fn is_callee(node: Node<'_>, up: &[Node<'_>]) -> bool {
     let mut callee = node;
-    if let Some(parent) = node.parent()
+    let mut outer = up.iter().rev().copied();
+    let parent = outer.next();
+    let mut call = parent;
+    if let Some(parent) = parent
         && parent
             .child(parent.child_count().saturating_sub(1) as u32)
             .map(|c| c.id())
@@ -502,8 +620,9 @@ fn is_callee(node: Node<'_>) -> bool {
         && !parent.kind().contains("invocation")
     {
         callee = parent;
+        call = outer.next();
     }
-    callee.parent().is_some_and(|call| {
+    call.is_some_and(|call| {
         let kind = call.kind();
         (kind.contains("call") || kind.contains("invocation"))
             && ["function", "macro", "method", "name"].iter().any(|field| {

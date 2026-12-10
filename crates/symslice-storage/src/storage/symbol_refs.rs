@@ -28,10 +28,7 @@ pub(crate) fn replace_for_file(
         .execute([id])?;
     let mut rows: FxHashMap<&str, Option<i64>> = FxHashMap::default();
     let mut lookup = conn.prepare_cached("SELECT row_id FROM symbols WHERE id = ?1")?;
-    let mut insert = conn.prepare_cached(
-        "INSERT OR IGNORE INTO symbol_refs (file_id, line, col, name, enclosing, qualifier, specifier, flags)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-    )?;
+    let mut values = Vec::with_capacity(refs.len());
     for row in refs {
         let enclosing = match row.enclosing.as_deref() {
             Some(symbol) => match rows.get(symbol) {
@@ -44,18 +41,58 @@ pub(crate) fn replace_for_file(
             },
             None => None,
         };
-        insert.execute(params![
-            id,
-            row.line,
-            row.column,
-            row.name,
-            enclosing,
-            row.qualifier,
-            row.specifier,
-            row.flags
-        ])?;
+        values.push((row, enclosing));
+    }
+    // One statement per BATCH rows: per-statement overhead dominated
+    // single-row inserts on large repositories.
+    let mut full = conn.prepare_cached(&insert_sql(BATCH))?;
+    let (chunks, rest) = values.as_chunks::<BATCH>();
+    for chunk in chunks {
+        full.execute(rusqlite::params_from_iter(
+            chunk
+                .iter()
+                .flat_map(|(row, enclosing)| bind(id, row, *enclosing)),
+        ))?;
+    }
+    let mut single = conn.prepare_cached(&insert_sql(1))?;
+    for (row, enclosing) in rest {
+        single.execute(rusqlite::params_from_iter(bind(id, row, *enclosing)))?;
     }
     Ok(())
+}
+
+const BATCH: usize = 64;
+
+fn insert_sql(rows: usize) -> String {
+    let mut sql = String::from(
+        "INSERT OR IGNORE INTO symbol_refs (file_id, line, col, name, enclosing, qualifier, specifier, flags) VALUES ",
+    );
+    for index in 0..rows {
+        if index > 0 {
+            sql.push(',');
+        }
+        sql.push_str("(?,?,?,?,?,?,?,?)");
+    }
+    sql
+}
+
+fn bind(
+    file_id: i64,
+    row: &StoredReference,
+    enclosing: Option<i64>,
+) -> [rusqlite::types::Value; 8] {
+    use rusqlite::types::Value;
+    let text = |value: &Option<String>| value.clone().map_or(Value::Null, Value::Text);
+    [
+        Value::Integer(file_id),
+        Value::Integer(row.line.into()),
+        Value::Integer(row.column.into()),
+        Value::Text(row.name.clone()),
+        enclosing.map_or(Value::Null, Value::Integer),
+        text(&row.qualifier),
+        text(&row.specifier),
+        Value::Integer(row.flags.into()),
+    ]
 }
 
 pub(crate) fn replace_import_targets(

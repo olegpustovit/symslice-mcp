@@ -56,7 +56,7 @@ fn ocaml_identifier_syntax_excludes_comments_and_strings() {
         .get(crate::manifest::OCAML)
         .unwrap();
     let symbols = language.extract_symbols("sample.ml", source).unwrap();
-    let lines: Vec<_> = crate::references::extract(language, source, &symbols)
+    let lines: Vec<_> = crate::references::extract(language, source, &symbols, &[])
         .into_iter()
         .filter(|row| row.name == "inc")
         .map(|row| (row.line, row.column))

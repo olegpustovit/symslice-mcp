@@ -6,7 +6,12 @@ fn rows(path: &str, source: &str) -> Vec<StoredReference> {
         .get(registry.identify_path(std::path::Path::new(path)))
         .unwrap();
     let symbols = language.extract_symbols(path, source).unwrap();
-    extract(language, source, &symbols)
+    extract(
+        language,
+        source,
+        &symbols,
+        &language.extract_imports(source),
+    )
 }
 
 fn named<'a>(rows: &'a [StoredReference], name: &str) -> Vec<&'a StoredReference> {
@@ -92,4 +97,48 @@ fn files_without_grammar_are_lexical() {
         .collect();
     assert_eq!(names, vec![("alpha", 1), ("beta", 1), ("gamma", 2)]);
     assert!(found.iter().all(|row| row.flags == ref_flags::LEXICAL));
+}
+
+#[test]
+fn constructed_locals_qualify_their_member_calls() {
+    let source = "from t import Template
+
+def run():
+    t = Template('x')
+    t.render()
+    Template('y').render()
+    t = make()
+    t.render()
+";
+    let found = rows("m.py", source);
+    let qualifiers: Vec<_> = named(&found, "render")
+        .iter()
+        .map(|row| (row.line, row.qualifier.as_deref()))
+        .collect();
+    assert_eq!(
+        qualifiers,
+        vec![(5, Some("Template")), (6, Some("Template")), (8, Some("t"))]
+    );
+    let rust = rows(
+        "m.rs",
+        "fn run() {\n    let m = Matcher::new();\n    m.find();\n}\n",
+    );
+    assert_eq!(
+        named(&rust, "find")[0].qualifier.as_deref(),
+        Some("Matcher")
+    );
+}
+
+#[test]
+fn star_imports_are_recorded() {
+    let found = rows(
+        "pkg/__init__.py",
+        "from .fields import *
+from .other import Thing
+",
+    );
+    let stars = named(&found, "*");
+    assert_eq!(stars.len(), 1, "{found:?}");
+    assert_eq!(stars[0].specifier.as_deref(), Some(".fields"));
+    assert_eq!(stars[0].flags, ref_flags::IMPORT);
 }
