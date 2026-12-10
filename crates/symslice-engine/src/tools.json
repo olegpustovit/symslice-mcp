@@ -2,35 +2,13 @@
   {
     "name": "search",
     "capabilities_version": "v3",
-    "description": "Search names, behavior (nl), or lines (regex). Rows are [file index, line, kind, name, signature, id, body?, flags?].",
+    "description": "Find code by behaviour, name or a pasted stack trace, ranked; beats grep without the exact text. E.g. {\"query\":\"where retries back off\",\"mode\":\"nl\"}.",
     "inputSchema": {
       "type": "object",
       "required": ["query"],
       "properties": {
-        "query": { "type": "string", "description": "Text, regex, or stack trace." },
-        "mode": {
-          "type": "string",
-          "enum": ["keyword", "regex", "nl"],
-          "default": "keyword"
-        },
-        "scope": {
-          "type": "string",
-          "description": "Path glob, e.g. crates/foo/**."
-        },
-        "limit": { "type": "integer", "default": 25 },
-        "per_file_limit": { "type": "integer", "description": "Regex hits per file." },
-        "max_tokens": { "type": "integer", "description": "Output budget (~4 bytes/token)." },
-        "fuzzy": { "type": "boolean", "description": "Allow approximate names." },
-        "exact_names": { "type": "boolean" },
-        "identifier_matching": { "type": "boolean" },
-        "nl_ranking": { "type": "boolean" },
-        "literal_text": { "type": "boolean" },
-        "trace_frames": { "type": "boolean" },
-        "score_gap": { "type": "boolean" },
-        "compact": { "type": "boolean" },
-        "diagnostics": { "type": "boolean", "description": "Show timings, savings and warning details." },
-        "with_neighbors": { "type": "boolean", "description": "Add related signatures." },
-        "cursor": { "type": "string", "description": "Continue with the same arguments." }
+        "query": { "type": "string" },
+        "mode": { "type": "string", "enum": ["keyword", "regex", "nl"] }
       }
     },
     "examples": [
@@ -43,16 +21,11 @@
   {
     "name": "outline",
     "capabilities_version": "v3",
-    "description": "File symbols (view=file) or workspace summary (view=repo). Rows: [line, end, ref, signature]; read with refs=[\"path::ref\"].",
+    "description": "A file's functions and classes with lines and signatures: a 3,000-line file in ~300 tokens. E.g. {\"path\":\"m.py\"}; no path: repo summary.",
     "inputSchema": {
       "type": "object",
-      "required": ["view"],
       "properties": {
-        "view": { "type": "string", "enum": ["file", "repo"] },
-        "path": { "type": "string" },
-        "paths": { "type": "array", "items": { "type": "string" } },
-        "max_tokens": { "type": "integer" },
-        "fresh": { "type": "boolean", "description": "Full text even if unchanged." }
+        "path": { "type": "string" }
       }
     },
     "examples": [
@@ -63,39 +36,31 @@
   {
     "name": "read",
     "capabilities_version": "v3",
-    "description": "Read symbols, line ranges or doc sections; batch refs: \"path::Name#kind\", \"path:N-M\", \"section:path::Heading\".",
+    "description": "Exact functions, classes or line ranges, many per call. E.g. {\"refs\":[\"m.py::C.run#method\",\"m.py:10-40\"]}; goal keeps matching lines.",
     "inputSchema": {
       "type": "object",
       "required": ["refs"],
       "properties": {
         "refs": { "type": "array", "items": { "type": "string" } },
-        "context_lines": { "type": "integer" },
-        "max_tokens": { "type": "integer" },
-        "with_neighbors": { "type": "boolean" },
-        "goal": { "type": "string", "description": "Words to keep; other lines of long bodies are elided." },
-        "fresh": { "type": "boolean", "description": "Full text even if unchanged." }
+        "goal": { "type": "string" }
       }
     },
     "examples": [
-      { "name": "batch range reads", "args": { "refs": ["src/lib.rs:1-40", "src/main.rs:10-25"] } },
-      { "name": "symbol by qualified name", "args": { "refs": ["src/lib.rs::main#function"] } },
-      { "name": "with neighbors", "args": { "refs": ["src/lib.rs::main#function"], "with_neighbors": true } }
+      { "name": "batch range reads", "args": { "refs": ["src/lib.rs:1-40", "src/main.rs:10-25"] }},
+      { "name": "symbol by qualified name", "args": { "refs": ["src/lib.rs::main#function"] }},
+      { "name": "with neighbors", "args": { "refs": ["src/lib.rs::main#function"], "with_neighbors": true }}
     ]
   },
   {
     "name": "references",
     "capabilities_version": "v3",
-    "description": "Name-based uses of a symbol (kind=symbol, ref) or a file's import edges (path). Rows by file: [line, col, def|use, enclosing ref].",
+    "description": "Every use of a symbol, by file and calling function, from parsed code. E.g. {\"ref\":\"m.py::f#function\"}; kind=importers or imports with path: file deps.",
     "inputSchema": {
       "type": "object",
-      "required": ["kind"],
       "properties": {
-        "kind": { "type": "string", "enum": ["symbol", "imports", "importers"] },
         "ref": { "type": "string" },
-        "path": { "type": "string" },
-        "limit": { "type": "integer" },
-        "scope": { "type": "string", "description": "Path glob." },
-        "include_weak": { "type": "boolean", "description": "Add text mentions." }
+        "kind": { "type": "string" },
+        "path": { "type": "string" }
       }
     },
     "examples": [
@@ -107,15 +72,14 @@
   {
     "name": "impact",
     "capabilities_version": "v3",
-    "description": "Files a symbol change may touch (blast_radius) or rename collisions (rename_safety, new_name). Name-based; empty is not proof.",
+    "description": "Files that use a symbol, to check before changing it. E.g. {\"ref\":\"m.py::f#function\"}; analysis=rename_safety with new_name finds clashes.",
     "inputSchema": {
       "type": "object",
-      "required": ["analysis", "ref"],
+      "required": ["ref"],
       "properties": {
-        "analysis": { "type": "string", "enum": ["blast_radius", "rename_safety"] },
         "ref": { "type": "string" },
-        "new_name": { "type": "string" },
-        "limit": { "type": "integer" }
+        "analysis": { "type": "string", "enum": ["blast_radius", "rename_safety"] },
+        "new_name": { "type": "string" }
       }
     },
     "examples": [
@@ -126,25 +90,20 @@
   {
     "name": "health",
     "capabilities_version": "v3",
-    "description": "Heuristic code-quality analyses of indexed files; repo_health combines the others.",
+    "description": "Hotspots, dead code, untested complex functions. E.g. {\"analysis\":\"hotspots\"}.",
     "inputSchema": {
       "type": "object",
       "required": ["analysis"],
       "properties": {
-        "analysis": { "type": "string", "enum": ["quality_signal", "hotspots", "dead_code", "repo_health", "test_gaps"] },
-        "scope": { "type": "string", "description": "Path prefix." },
-        "top_n": { "type": "integer" },
-        "min_confidence": { "type": "number", "description": "dead_code, default 0.5." },
-        "include_tests": { "type": "boolean", "description": "dead_code only." },
-        "max_tokens": { "type": "integer" }
+        "analysis": { "type": "string", "description": "hotspots, dead_code, test_gaps, quality_signal or repo_health" }
       }
     },
     "examples": [
       { "name": "agent-readiness for a slice", "args": { "analysis": "quality_signal", "scope": "crates/symslice-engine/src/" } },
-      { "name": "hotspots", "args": { "analysis": "hotspots", "top_n": 25 } },
-      { "name": "dead code", "args": { "analysis": "dead_code", "top_n": 25 } },
+      { "name": "hotspots", "args": { "analysis": "hotspots", "top_n": 25 }},
+      { "name": "dead code", "args": { "analysis": "dead_code", "top_n": 25 }},
       { "name": "repo health", "args": { "analysis": "repo_health" } },
-      { "name": "test gaps", "args": { "analysis": "test_gaps", "top_n": 25 } }
+      { "name": "test gaps", "args": { "analysis": "test_gaps", "top_n": 25 }}
     ]
   }
 ]

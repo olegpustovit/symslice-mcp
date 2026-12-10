@@ -5,7 +5,7 @@ use std::path::{Component, Path};
 
 use serde_json::{Value, json};
 
-use super::{OutlineArgs, ReadArgs, SearchArgs, checked_read_ref};
+use super::{OutlineArgs, ReadArgs, SearchArgs, checked_read_ref, extract_identifier_from_ref};
 use crate::service::CodeService;
 use crate::service::agent_v1::validate::coerce_and_validate;
 use crate::service::helpers::{ToolError, ToolErrorCategory};
@@ -13,6 +13,10 @@ use crate::service::savings::MetaBuilder;
 use symslice_core::StoredSymbol;
 
 const MAX_LIVE_LINES: usize = 400;
+const STOPWORDS: &[&str] = &[
+    "the", "and", "for", "how", "does", "where", "what", "when", "which", "with", "from", "into",
+    "that", "this", "are", "under", "code", "function",
+];
 
 /// `None` means the tool needs the finished index.
 pub(in crate::service) fn dispatch_live(
@@ -38,13 +42,26 @@ pub(in crate::service) fn dispatch_live(
             args,
         )));
     }
+    let mut partial = true;
     let data = match tool {
-        "outline" if args["view"] == "file" => outline(svc, root, serde_json::from_value(args)?)?,
-        "read" => read(svc, root, serde_json::from_value(args)?)?,
+        "outline" if args["view"] == "file" => {
+            partial = false;
+            outline(svc, root, serde_json::from_value(args)?)?
+        }
+        "outline" => top_level(root)?,
+        "read" => {
+            partial = false;
+            read(svc, root, serde_json::from_value(args)?)?
+        }
+        "references" if args["kind"] == "symbol" => mentions(svc, root, &args, false)?,
+        "impact" if args["analysis"] == "blast_radius" => mentions(svc, root, &args, true)?,
         _ => return Ok(None),
     };
     let mut value = svc.success_response(&MetaBuilder::new(0), data)?;
     value["index"] = json!("building");
+    if partial {
+        value["_meta"]["confidence"] = json!("partial");
+    }
     Ok(Some(value))
 }
 
@@ -59,10 +76,16 @@ fn search(svc: &CodeService, root: &Path, args: &SearchArgs) -> anyhow::Result<V
                 .filter(|w| w.len() > 2)
                 .map(regex::escape)
                 .collect();
-            if words.is_empty() {
-                (args.query.clone(), "keyword")
-            } else {
-                (format!("(?i){}", words.join("|")), "regex")
+            // Without the index, lines that mention two of the question's words rank first.
+            let words: Vec<String> = words
+                .into_iter()
+                .filter(|w| !STOPWORDS.contains(&w.to_ascii_lowercase().as_str()))
+                .collect();
+            let alt = words.join("|");
+            match words.len() {
+                0 => (args.query.clone(), "keyword"),
+                1 => (format!("(?i){alt}"), "regex"),
+                _ => (format!("(?i)({alt}).*({alt})"), "regex"),
             }
         }
         _ => (args.query.clone(), "keyword"),
@@ -125,6 +148,58 @@ fn search(svc: &CodeService, root: &Path, args: &SearchArgs) -> anyhow::Result<V
     Ok(
         json!({"items": items, "total_matches": found.total_matches, "total_files_with_matches": found.files_with_matches}),
     )
+}
+
+/// Whole-word mentions of a ref's name in current files, each with its enclosing symbol:
+/// reference rows of kind "text", or for impact the files that mention it.
+fn mentions(
+    svc: &CodeService,
+    root: &Path,
+    args: &Value,
+    files_only: bool,
+) -> anyhow::Result<Value> {
+    let reference = args["ref"].as_str().unwrap_or_default();
+    let name = extract_identifier_from_ref(reference).unwrap_or_else(|| reference.to_string());
+    let query: SearchArgs = serde_json::from_value(json!({
+        "query": format!(r"\b{}\b", regex::escape(&name)), "mode": "regex", "limit": 50,
+    }))?;
+    let found = search(svc, root, &query)?;
+    let hits = found["items"].as_array().cloned().unwrap_or_default();
+    if files_only {
+        let mut files: Vec<String> = hits
+            .iter()
+            .filter_map(|h| h["ref"]["path"].as_str().map(str::to_owned))
+            .collect();
+        files.sort();
+        files.dedup();
+        return Ok(
+            json!({"identifier": name, "status": "incomplete", "weak_files_text_mentions": files}),
+        );
+    }
+    let rows: Vec<Value> = hits.iter().map(|h| {
+        let path = h["ref"]["path"].as_str().unwrap_or_default();
+        let enclosing = h["symbol"].as_str().and_then(|id| id.strip_prefix(path)?.strip_prefix("::")?.split_once('#'));
+        json!({
+            "file": path, "line": h["line"], "column": h.get("column").cloned().unwrap_or(Value::Null),
+            "kind": "symbol_body_match", "body_match_kind": "text",
+            "enclosing_kind": enclosing.map(|(_, kind)| kind), "call_chain": enclosing.map(|(qual, _)| vec![qual]),
+        })
+    }).collect();
+    Ok(json!({"identifier": name, "items": rows}))
+}
+
+/// The repository's top-level folders and files, until the index can summarise it.
+fn top_level(root: &Path) -> anyhow::Result<Value> {
+    let mut entries: Vec<String> = std::fs::read_dir(root)?
+        .filter_map(Result::ok)
+        .filter_map(|e| {
+            let name = e.file_name().to_string_lossy().into_owned();
+            let dir = e.file_type().is_ok_and(|t| t.is_dir());
+            (!name.starts_with('.')).then(|| if dir { format!("{name}/") } else { name })
+        })
+        .collect();
+    entries.sort();
+    Ok(json!({"top_level": entries}))
 }
 
 fn outline(svc: &CodeService, root: &Path, args: OutlineArgs) -> anyhow::Result<Value> {
@@ -279,5 +354,26 @@ mod tests {
         );
         assert_eq!(items[1]["text"], "    7");
         assert_eq!(items[2]["code"], "PATH_OUTSIDE_WORKSPACE", "{read}");
+
+        // Graph tools answer from current files too, marked partial, instead of waiting.
+        let refs = svc
+            .dispatch(
+                "references",
+                json!({"ref": "src/lib.rs::needle_live#function"}),
+            )
+            .unwrap();
+        assert_eq!(refs["index"], "building", "{refs}");
+        assert_eq!(refs["_meta"]["confidence"], "partial", "{refs}");
+        assert_eq!(refs["data"]["files"]["src/lib.rs"][0][2], "text", "{refs}");
+        let impact = svc
+            .dispatch("impact", json!({"ref": "src/lib.rs::needle_live#function"}))
+            .unwrap();
+        assert_eq!(
+            impact["data"]["weak_files"]["src"],
+            json!(["lib.rs"]),
+            "{impact}"
+        );
+        let repo = svc.dispatch("outline", json!({})).unwrap();
+        assert_eq!(repo["data"]["top_level"], json!(["src/"]), "{repo}");
     }
 }

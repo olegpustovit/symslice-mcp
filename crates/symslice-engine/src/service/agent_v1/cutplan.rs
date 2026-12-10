@@ -955,7 +955,7 @@ fn parse_ref_string(s: &str) -> Value {
 
 /// Pull the bare identifier (symbol name) out of a ref string for the
 /// `find_references` legacy handler. `path::Name#kind` → "Name".
-fn extract_identifier_from_ref(s: &str) -> Option<String> {
+pub(super) fn extract_identifier_from_ref(s: &str) -> Option<String> {
     let trimmed = s.trim();
     let after = if let Some(rest) = trimmed.strip_prefix("id:") {
         rest

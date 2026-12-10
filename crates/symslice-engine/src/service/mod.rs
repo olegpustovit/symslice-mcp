@@ -588,7 +588,22 @@ impl CodeService {
     }
 
     #[instrument(level = "info", skip(self, arguments), fields(tool = tool_name))]
-    pub fn dispatch(&self, tool_name: &str, arguments: Value) -> anyhow::Result<Value> {
+    pub fn dispatch(&self, tool_name: &str, mut arguments: Value) -> anyhow::Result<Value> {
+        // outline without a view: a path means the file view, nothing means the repo view.
+        if tool_name == "outline" && arguments.get("view").is_none() && arguments.is_object() {
+            let file = arguments.get("path").is_some() || arguments.get("paths").is_some();
+            arguments["view"] = json!(if file { "file" } else { "repo" });
+        }
+        // The common case needs no selector: references of a ref, blast radius of a symbol.
+        if tool_name == "references"
+            && arguments.get("kind").is_none()
+            && arguments.get("ref").is_some()
+        {
+            arguments["kind"] = json!("symbol");
+        }
+        if tool_name == "impact" && arguments.get("analysis").is_none() && arguments.is_object() {
+            arguments["analysis"] = json!("blast_radius");
+        }
         let meta_verbose = match arguments.get("_meta_verbose") {
             Some(Value::Bool(b)) => *b,
             Some(Value::String(s)) => s.eq_ignore_ascii_case("true"),

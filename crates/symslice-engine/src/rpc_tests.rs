@@ -596,17 +596,20 @@ fn stdio_resolves_python_method_of_aliased_import() {
         std::fs::write(root.join("pkg").join(name), body).unwrap();
     }
     client.init(json!({}));
+    // References answer from live text while the index builds; health waits for the index.
+    client.call(3, "health", json!({"analysis":"hotspots"}));
+    client.payload(3);
     client.call(
         1,
         "references",
         json!({"kind":"symbol","ref":"pkg/a.py::Alpha.run#method"}),
     );
+    let right = client.payload(1);
     client.call(
         2,
         "references",
         json!({"kind":"symbol","ref":"pkg/b.py::Beta.run#method"}),
     );
-    let right = client.payload(1);
     assert_eq!(
         right["data"]["files"]["pkg/caller.py"][0][2], "call",
         "{right}"

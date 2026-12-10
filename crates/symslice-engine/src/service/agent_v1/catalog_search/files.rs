@@ -18,6 +18,9 @@ use crate::service::CodeService;
 use crate::service::helpers::{ToolError, ToolErrorCategory, normalize_search_scope};
 use symslice_storage::source_file::{read_source_limited, relative_path};
 
+/// Wall-clock budget for one text scan; requests time out at 3-5 s.
+const TEXT_SCAN_BUDGET: std::time::Duration = std::time::Duration::from_millis(2_000);
+
 /// Hard cap on individual file size for text search. Anything above this is
 /// treated as binary regardless of contents: loading a multi-MB blob into a
 /// `String` just to scan one regex over it is a dispatch-budget black hole.
@@ -200,8 +203,15 @@ impl CodeService {
         }
         files.sort_unstable();
 
+        // A huge tree answers with what a soft budget found (marked truncated) instead of
+        // running into the request deadline with nothing.
+        let started = std::time::Instant::now();
         for rel in files {
             crate::rpc::check_cancelled()?;
+            if started.elapsed() > TEXT_SCAN_BUDGET {
+                more_file_hits = true;
+                break;
+            }
             let Ok((content, _)) = read_source_limited(root, &rel, MAX_TEXT_FILE_BYTES) else {
                 continue;
             };
