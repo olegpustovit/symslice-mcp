@@ -81,6 +81,17 @@ def wait_for_edit(repo, relative, db):
     raise RuntimeError("Watcher never committed the edited file")
 
 
+def ready_outline(mcp, path):
+    deadline = perf_counter() + 30
+    while True:
+        response, _ = mcp.call("outline", {"view": "file", "path": path, "_meta_verbose": True})
+        if response.get("index") != "building":
+            return response
+        if perf_counter() >= deadline:
+            raise RuntimeError("Index did not become ready")
+        sleep(0.05)
+
+
 def measure(binary, source, name):
     path, symbol, kind, query = CASES[name]
     sha = git(source, "rev-parse", "HEAD")
@@ -94,13 +105,14 @@ def measure(binary, source, name):
         git(repo, "checkout", "--quiet", "--detach", sha)
         index = scratch / "index"
         env = {key: value for key, value in os.environ.items() if not key.startswith("SYMSLICE_")}
-        env.update(SYMSLICE_INDEX_DIR=str(index), RUST_LOG="warn")
+        env.update(SYMSLICE_INDEX_DIR=str(index), SYMSLICE_SESSION_MEMORY="off", RUST_LOG="warn")
         row = {"fixture_sha": sha, "tracked_files": git(repo, "ls-files", "-z").count("\0")}
         row.update(ingest(command, repo, env, scratch / "time.txt"))
         if row["status"] == "killed":
             return row
         row["index_bytes"] = sum(file.stat().st_size for file in index.rglob("*") if file.is_file())
         db = next(index.rglob("index.sqlite3"))
+        row["index_sqlite_bytes"] = db.stat().st_size
         ref = f"{path}::{symbol}#{kind}"
         calls = {
             "search_keyword": ("search", {"mode": "keyword", "query": symbol, "limit": 10}),
@@ -113,6 +125,7 @@ def measure(binary, source, name):
         }
         row["tools"] = {}
         with Session(command, repo, env) as mcp:
+            ready_outline(mcp, path)
             for label, (tool, args) in calls.items():
                 samples = []
                 try:
@@ -165,7 +178,7 @@ def runtime_build_stamp(binary):
         env = {key: value for key, value in os.environ.items() if not key.startswith("SYMSLICE_")}
         env.update(SYMSLICE_INDEX_DIR=str(scratch / "index"), RUST_LOG="warn")
         with Session([str(binary)], repo, env) as mcp:
-            reply, _ = mcp.call("outline", {"view": "file", "path": "stamp.py", "_meta_verbose": True})
+            reply = ready_outline(mcp, "stamp.py")
     return reply.get("_meta", {}).get("build_sha")
 
 

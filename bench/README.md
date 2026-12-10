@@ -9,7 +9,8 @@ Cold timings cover a separate CLI code ingest with an empty index. Peak RSS
 comes from GNU time. The Kubernetes process has a 4 GiB address-space cap.
 The one-file timing runs from writing an edit until its fingerprint appears in
 SQLite, including the watcher debounce and up to 10 ms of observation lag.
-Tool timing covers 20 sequential stdio MCP round trips after one warm-up per tool.
+Tool timing covers 20 sequential stdio MCP round trips after index publication
+and one warm-up per tool. Session-memory stubs are disabled.
 The p95 is the nearest-rank sample. Comparisons require matching fixture commits.
 A killed run has no completed performance sample. Tool errors report their
 sample count and reason. A comparison fails if a previously measured metric
