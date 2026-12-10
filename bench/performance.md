@@ -84,3 +84,58 @@ and 1.98, 2.15 and 1.24 ms on Kubernetes. Kubernetes NL search and health
 hit their request deadlines, and its watcher edit exceeded the 15 s
 observation window. The comparison gate flagged Aho-Corasick NL search and
 ripgrep disk footprint.
+
+## Kubernetes scale follow-up
+
+The 667,660-vector profile measured 2.49 s for a warm SQLite vec0 scan.
+An unrestricted weighted FTS query for the ladder's NL terms took 5.45 s.
+Large NL indexes now cap conjunctive lexical candidates and report lower-bound
+match counts. The SIMD int8 scan reads only the winning symbol IDs from
+SQLite. In a capped probe the scan took 21.85 ms median and the ID reads
+0.108 ms. The full warm request took 41.61 ms median. Matrix loading runs in
+the background, with a degradation warning until it finishes. Health returns
+"computing" while indexing or analysis runs and caches the result by generation.
+
+A capped profile over the pinned Kubernetes checkout took 81.30 s wall at
+677.2 MiB peak RSS. The bulk writer spent 10.20 s in symbol and reference
+writes and 1.12 s in vector writes, compared with 40.8 s and 54.5 s in the
+previous instrumented release. Rebuilding secondary indexes took 8.29 s and
+building FTS took 4.51 s. First builds use a private staged database, batches of
+up to 1,024 files, a larger page cache and synchronous writes disabled. The
+final database is synchronized and published by rename. An abandoned staging
+file is discarded before another first build. Incremental writes use normal
+WAL settings.
+
+The watcher yields periodic scans when an edit arrives. Existing-file edits
+reuse manifest resolution inputs and avoid rewriting unchanged symbol bodies,
+embeddings and dispatch inputs. The previous missed Kubernetes update arrived
+during a full sweep. Its single-file writer also spent time refreshing
+dispatch roots for unchanged names.
+
+| Search split | Prior NL top one / top five / MRR@25 | Follow-up |
+| --- | --- | --- |
+| Tuning, 67 | 21 / 38 / .421 | 21 / 36 / .419 |
+| Old holdout, 33 | 11 / 25 / .502 | 11 / 25 / .506 |
+| Fresh holdout, 30 | 14 / 23 / .621 | 14 / 22 / .620 |
+| RepoQA, 600 | 285 / 397 / .561 | 283 / 393 / .557 |
+
+The largest scored index contained 49,775 symbols. The label sets exercise
+the existing small-index search path. The Kubernetes probe exercises the
+large-index path, with latency measured separately from ranking accuracy.
+
+The [follow-up ladder](results/06a3d7a971ec145aee0b9b290b9489a4b2e7e624.json)
+used four Rayon threads, a 2 GiB systemd memory cap with swap disabled and a
+4 GiB Kubernetes address-space cap. Kubernetes cold ingest took 86.64 s at
+790.1 MiB peak process RSS, compared with 131.27 s at 270.6 MiB in the
+original ladder. The preceding bulk implementation took 92.24 s in the same
+ladder. The follow-up deferred the structural edge index and enabled two SQLite
+sort workers for secondary index creation. Shared disk load varied across runs.
+
+Kubernetes warm NL took 27.43 ms median and 29.95 ms p95. The first call took
+20.22 ms and the vector matrix was ready in 6.01 s. The separate instrumented
+probe above encountered one warm-up timeout under shared I/O pressure. The
+follow-up ladder recorded zero warm-up timeouts. First health returned
+"computing" in 84.65 ms, the result was ready after 24.30 s and cached calls
+had a 1.22 ms median. The single-file edit committed in 0.215 s on Kubernetes
+and 0.051 s on Django. Five additional Django edits with the preceding bulk
+build took 0.051 s median.
