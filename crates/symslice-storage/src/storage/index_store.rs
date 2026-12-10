@@ -1,11 +1,11 @@
 //! Opening the index, applying writes, and repo-level metadata.
 
 use std::collections::BTreeMap;
-use std::fs;
-use std::path::PathBuf;
+use std::fs::{self, File, OpenOptions};
+use std::path::{Path, PathBuf};
 
 use anyhow::Context;
-use rusqlite::{Connection, Transaction, params};
+use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use tracing::instrument;
 
 use super::RepoMetadata;
@@ -77,8 +77,14 @@ impl IndexStore {
         };
         {
             let conn = store.open_read_only()?;
-            conn.query_row("SELECT COUNT(*) FROM repo_info", [], |_| Ok(()))
+            let indexed: bool = conn
+                .query_row("SELECT EXISTS(SELECT 1 FROM repo_info)", [], |row| {
+                    row.get(0)
+                })
                 .context("repo_info missing from existing index")?;
+            if !indexed {
+                return Ok(None);
+            }
         }
         Ok(Some(store))
     }
@@ -172,34 +178,108 @@ impl IndexStore {
         reachability_edges: &[(String, Vec<StructuralEdge>)],
         extractor_version: &str,
     ) -> anyhow::Result<()> {
-        let mut conn = self.open_connection()?;
-        let tx = conn.transaction()?;
-        Self::delete_removed_files(&tx, removed_files)?;
-        Self::touch_files(&tx, touched_files)?;
-        for file in updated_files {
-            Self::replace_file(&tx, file)?;
-        }
-        Self::upsert_symbol_vectors(&tx, symbol_vectors)?;
-        Self::replace_dep_edges_for_updated_files(&tx, updated_files, dep_edges)?;
-        Self::replace_reachability_edges_for_updated_files(&tx, reachability_edges)?;
-        Self::reset_repo_info(
-            &tx,
+        self.write_index(
             repo,
             root_path,
             indexed_at,
             index_version,
             extractor_version,
-        )?;
-        tx.commit()?;
-        // Symbols may have shifted under us — drop the cached snapshot so the
-        // next analytic tool rebuilds from the new commit. Process-global
-        // caches in `graph_reads` (pagerank, symbols-with-source) are keyed
-        // on `index_version` so the bump in `reset_repo_info` invalidates
-        // them automatically.
+            &mut |writer| {
+                writer.remove_files(removed_files)?;
+                Self::touch_files(&writer.tx, touched_files)?;
+                for file in updated_files {
+                    Self::replace_file(&writer.tx, file)?;
+                    writer.replace_imports(&file.file_path, &[])?;
+                }
+                writer.add_imports(dep_edges)?;
+                writer.add_vectors(symbol_vectors)?;
+                for (file, edges) in reachability_edges {
+                    super::reachability_edges::replace_edges_for_file(&writer.tx, file, edges)?;
+                }
+                Ok(true)
+            },
+        )
+    }
+
+    /// Hold from inventory read through commit. Wiping the index directory
+    /// leaves the sibling lock file in place, including its inode.
+    pub fn lock_writer(db_path: &Path) -> anyhow::Result<File> {
+        let folder = db_path.parent().context("missing index directory")?;
+        let mut name = folder
+            .file_name()
+            .context("missing index directory name")?
+            .to_os_string();
+        name.push(".writer.lock");
+        let path = folder.with_file_name(name);
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        let file = OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(&path)?;
+        file.lock()
+            .with_context(|| format!("lock {}", path.display()))?;
+        Ok(file)
+    }
+
+    /// Publish all batches and their generation in one transaction.
+    #[allow(clippy::too_many_arguments)]
+    pub fn write_index(
+        &self,
+        repo: &str,
+        root: &Path,
+        indexed_at: &str,
+        minimum_version: u32,
+        extractor_version: &str,
+        write: &mut dyn FnMut(&mut IndexWrite<'_>) -> anyhow::Result<bool>,
+    ) -> anyhow::Result<()> {
+        let mut conn = self.open_connection()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let mut writer = IndexWrite {
+            tx,
+            has_futures: false,
+        };
+        let extraction_complete = write(&mut writer)?;
+        if writer.has_futures {
+            // New files which could not be read or parsed never acquire rows.
+            writer.tx.execute("DELETE FROM dependency_edges WHERE target_file NOT IN (SELECT file_path FROM files)", [])?;
+        }
+        let (previous, previous_stamp): (u32, String) = writer
+            .tx
+            .query_row(
+                "SELECT index_version, extractor_version FROM repo_info LIMIT 1",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?
+            .unwrap_or_default();
+        let version = previous
+            .checked_add(1)
+            .context("index generation exhausted")?
+            .max(minimum_version);
+        let stamp = if extraction_complete {
+            extractor_version
+        } else {
+            &previous_stamp
+        };
+        Self::reset_repo_info(&writer.tx, repo, root, indexed_at, version, stamp)?;
+        writer.tx.commit()?;
         if let Ok(mut guard) = self.cached_all_symbols.lock() {
             *guard = None;
         }
         Ok(())
+    }
+
+    /// Paths with at least one symbol missing its dense embedding.
+    pub fn files_missing_vectors(&self) -> anyhow::Result<FxHashSet<String>> {
+        let conn = self.open_read_only()?;
+        let mut stmt = conn.prepare_cached("SELECT DISTINCT s.file_path FROM symbols s LEFT JOIN vec_symbol_embeddings_rowids v ON v.rowid = s.row_id WHERE v.rowid IS NULL")?;
+        Ok(stmt
+            .query_map([], |row| row.get(0))?
+            .collect::<Result<_, _>>()?)
     }
 
     /// Replace the entire `dispatch_roots` cache for this source. Called by
@@ -244,16 +324,6 @@ impl IndexStore {
         Ok(super::dispatch_roots::load_file_sets(&conn)?)
     }
 
-    fn replace_reachability_edges_for_updated_files(
-        tx: &Transaction<'_>,
-        edges_per_file: &[(String, Vec<StructuralEdge>)],
-    ) -> anyhow::Result<()> {
-        for (source_file, edges) in edges_per_file {
-            super::reachability_edges::replace_edges_for_file(tx, source_file, edges)?;
-        }
-        Ok(())
-    }
-
     fn upsert_symbol_vectors(
         tx: &Transaction<'_>,
         symbol_vectors: &[super::vector_index::OwnedVectorRow],
@@ -266,26 +336,6 @@ impl IndexStore {
             .map(super::vector_index::OwnedVectorRow::borrowed)
             .collect();
         super::vector_index::upsert_vectors(tx, super::vector_index::Domain::Symbol, &rows)?;
-        Ok(())
-    }
-
-    fn replace_dep_edges_for_updated_files(
-        tx: &Transaction<'_>,
-        updated_files: &[IndexedFileUpdate],
-        dep_edges: &[(String, String, FactQuality)],
-    ) -> anyhow::Result<()> {
-        let mut del = tx.prepare_cached("DELETE FROM dependency_edges WHERE source_file = ?1")?;
-        for file in updated_files {
-            del.execute([&file.file_path])?;
-        }
-        drop(del);
-        let mut ins = tx.prepare_cached(
-            "INSERT INTO dependency_edges (source_file, target_file, import_fact_quality) VALUES (?1, ?2, ?3)
-             ON CONFLICT(source_file, target_file) DO UPDATE SET import_fact_quality = excluded.import_fact_quality",
-        )?;
-        for (source, target, quality) in dep_edges {
-            ins.execute(params![source, target, quality.as_str()])?;
-        }
         Ok(())
     }
 
@@ -408,9 +458,8 @@ impl IndexStore {
         let mut del_deps = tx.prepare_cached(
             "DELETE FROM dependency_edges WHERE source_file = ?1 OR target_file = ?1",
         )?;
-        let mut del_reach = tx.prepare_cached(
-            "DELETE FROM reachability_edges WHERE source_file = ?1 OR target_file = ?1",
-        )?;
+        let mut del_reach =
+            tx.prepare_cached("DELETE FROM reachability_edges WHERE source_file = ?1")?;
         let mut del_files = tx.prepare_cached("DELETE FROM files WHERE file_path = ?1")?;
         for file_path in removed_files {
             Self::delete_symbol_vectors_for_file(tx, file_path)?;
@@ -451,10 +500,9 @@ impl IndexStore {
         Self::delete_symbol_vectors_for_file(tx, &file.file_path)?;
         tx.prepare_cached("DELETE FROM symbols WHERE file_path = ?1")?
             .execute([&file.file_path])?;
-        tx.prepare_cached("DELETE FROM files WHERE file_path = ?1")?
-            .execute([&file.file_path])?;
         tx.prepare_cached(
-            "INSERT INTO files (file_path, language, size_bytes, modified_ns, content_hash) VALUES (?1, ?2, ?3, ?4, ?5)",
+            "INSERT INTO files (file_path, language, size_bytes, modified_ns, content_hash) VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT(file_path) DO UPDATE SET language=excluded.language, size_bytes=excluded.size_bytes, modified_ns=excluded.modified_ns, content_hash=excluded.content_hash",
         )?
         .execute(params![
             file.file_path,
@@ -542,5 +590,128 @@ impl IndexStore {
             languages.insert(language, count as usize);
         }
         Ok(languages)
+    }
+}
+
+/// The transaction-bound sink for reconciled files.
+pub struct IndexWrite<'a> {
+    tx: Transaction<'a>,
+    has_futures: bool,
+}
+
+impl IndexWrite<'_> {
+    pub fn remove_files(&self, files: &[String]) -> anyhow::Result<()> {
+        IndexStore::delete_removed_files(&self.tx, files)
+    }
+
+    pub fn touch_file(&self, file: &FileFingerprint) -> anyhow::Result<()> {
+        IndexStore::touch_files(&self.tx, std::slice::from_ref(file))
+    }
+
+    pub fn update_file(
+        &self,
+        file: &IndexedFileUpdate,
+        reachability: &[StructuralEdge],
+    ) -> anyhow::Result<()> {
+        IndexStore::replace_file(&self.tx, file)?;
+        super::reachability_edges::replace_edges_for_file(&self.tx, &file.file_path, reachability)?;
+        Ok(())
+    }
+
+    pub fn add_vectors(
+        &self,
+        vectors: &[super::vector_index::OwnedVectorRow],
+    ) -> anyhow::Result<()> {
+        IndexStore::upsert_symbol_vectors(&self.tx, vectors)
+    }
+
+    pub fn replace_imports(
+        &self,
+        path: &str,
+        edges: &[(String, String, FactQuality)],
+    ) -> anyhow::Result<()> {
+        self.tx
+            .prepare_cached("DELETE FROM dependency_edges WHERE source_file = ?1")?
+            .execute([path])?;
+        self.add_imports(edges)
+    }
+
+    pub fn allow_future_import_targets(&mut self) -> anyhow::Result<()> {
+        self.tx.pragma_update(None, "defer_foreign_keys", true)?;
+        self.has_futures = true;
+        Ok(())
+    }
+
+    pub fn invalidate_dispatch_roots(&self) -> anyhow::Result<()> {
+        self.tx.execute("DELETE FROM dispatch_roots", [])?;
+        Ok(())
+    }
+
+    pub fn set_package_names(&self, names: &[String]) -> anyhow::Result<()> {
+        self.tx.execute(
+            "INSERT OR REPLACE INTO meta (key, value) VALUES ('package_names', ?1)",
+            [serde_json::to_string(names)?],
+        )?;
+        Ok(())
+    }
+
+    pub fn record_incomplete_files(&self, failures: &str) -> anyhow::Result<()> {
+        self.tx.execute(
+            "INSERT OR REPLACE INTO meta (key, value) VALUES ('index_failures', ?1)",
+            [failures],
+        )?;
+        Ok(())
+    }
+
+    fn add_imports(&self, dep_edges: &[(String, String, FactQuality)]) -> anyhow::Result<()> {
+        let mut ins = self.tx.prepare_cached(
+            "INSERT INTO dependency_edges (source_file, target_file, import_fact_quality) VALUES (?1, ?2, ?3)
+             ON CONFLICT(source_file, target_file) DO UPDATE SET import_fact_quality = excluded.import_fact_quality",
+        )?;
+        for (source, target, quality) in dep_edges {
+            ins.execute(params![source, target, quality.as_str()])?;
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod writer_tests {
+    use super::*;
+
+    #[test]
+    fn competing_writers_commit_distinct_generations_and_keep_lock_inode() {
+        let scope = tempfile::tempdir().unwrap();
+        let db_path = scope.path().join("project/index.sqlite3");
+        let guard = IndexStore::lock_writer(&db_path).unwrap();
+        let other = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(scope.path().join("project.writer.lock"))
+            .unwrap();
+        assert!(other.try_lock().is_err());
+        drop(guard);
+        assert!(other.try_lock().is_ok());
+        drop(other);
+        let store = IndexStore::open(db_path).unwrap();
+        let barrier = std::sync::Barrier::new(2);
+        std::thread::scope(|threads| {
+            for _ in 0..2 {
+                threads.spawn(|| {
+                    barrier.wait();
+                    store
+                        .apply_code_index("project", scope.path(), "test", 1, &[], &[], &[], &[])
+                        .unwrap();
+                });
+            }
+        });
+        assert_eq!(store.current_index_version().unwrap(), 2);
+        let failed = store.write_index("project", scope.path(), "test", 0, "", &mut |writer| {
+            writer.record_incomplete_files("should roll back")?;
+            anyhow::bail!("injected error before commit");
+        });
+        assert!(failed.is_err());
+        assert!(store.get_meta("index_failures").unwrap().is_none());
+        assert_eq!(store.current_index_version().unwrap(), 2);
     }
 }

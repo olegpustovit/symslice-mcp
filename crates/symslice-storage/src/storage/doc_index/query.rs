@@ -164,7 +164,8 @@ impl DocStore {
         let root_path = self.root_path()?;
         let mut stmt = conn.prepare_cached(
             r#"SELECT id, file_path, heading, level, start_line, end_line,
-                      start_byte, end_byte, content_hash, content_text, file_size_bytes
+                      start_byte, end_byte, content_hash, content_text, file_size_bytes,
+                      (SELECT content_hash FROM doc_files WHERE doc_files.file_path = sections.file_path)
                FROM sections WHERE id = ?1"#,
         )?;
         let record = stmt
@@ -181,6 +182,7 @@ impl DocStore {
                     content_hash: row.get(8)?,
                     content_text: row.get(9)?,
                     file_size_bytes: row.get::<_, i64>(10)? as u64,
+                    file_hash: row.get(11)?,
                     root_path,
                 })
             })
@@ -359,7 +361,8 @@ impl DocStore {
         let root_path = self.root_path()?;
         let mut stmt = conn.prepare_cached(
             r#"SELECT id, file_path, heading, level, start_line, end_line,
-                      start_byte, end_byte, content_hash, content_text, file_size_bytes
+                      start_byte, end_byte, content_hash, content_text, file_size_bytes,
+                      (SELECT content_hash FROM doc_files WHERE doc_files.file_path = sections.file_path)
                FROM sections ORDER BY file_path, start_line"#,
         )?;
         let rows = stmt.query_map([], |row| {
@@ -375,6 +378,7 @@ impl DocStore {
                 content_hash: row.get(8)?,
                 content_text: row.get(9)?,
                 file_size_bytes: row.get::<_, i64>(10)? as u64,
+                file_hash: row.get(11)?,
                 root_path: root_path.clone(),
             })
         })?;

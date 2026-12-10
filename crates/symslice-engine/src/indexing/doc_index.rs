@@ -1,7 +1,6 @@
 //! Documentation indexing orchestration: crawl, parse sections, persist.
 
 use std::{
-    fs,
     path::{Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -18,7 +17,8 @@ use symslice_storage::storage::doc_index::{
 use symslice_storage::storage::vector_index::OwnedVectorRow;
 
 use crate::repo_id::normalize_repo_id;
-use crate::service::helpers::to_repo_relative;
+use symslice_storage::source_file::{read_source, relative_path};
+use symslice_storage::storage::IndexStore;
 
 pub fn index_local_docs(db_path: PathBuf, root: &Path) -> anyhow::Result<DocIndexSummary> {
     index_local_docs_with_section_vectors(db_path, root, |_, _| Ok(Vec::new()))
@@ -32,9 +32,12 @@ pub fn index_local_docs_with_section_vectors<F>(
 where
     F: FnOnce(&str, &[DocFileUpdate]) -> anyhow::Result<Vec<OwnedVectorRow>>,
 {
+    let canonical = root.canonicalize()?;
+    let root = canonical.as_path();
+    anyhow::ensure!(root.is_dir(), "workspace root is not a directory");
     let repo = normalize_repo_id(root);
+    let _writer = IndexStore::lock_writer(&db_path)?;
     let store = DocStore::open(db_path)?;
-    let index_version = store.current_index_version()?.saturating_add(1);
     let existing = store.file_fingerprints()?;
 
     let mut seen_files = FxHashSet::default();
@@ -57,24 +60,23 @@ where
         })
         .build();
 
-    for entry in walker.flatten() {
+    for entry in walker {
+        let entry = entry?;
+        if let Some(error) = entry.error() {
+            anyhow::bail!("incomplete documentation walk: {error}");
+        }
         if !entry.file_type().map(|t| t.is_file()).unwrap_or(false) {
             continue;
         }
         let path = entry.path();
-        let relative_path = match to_repo_relative(path, root) {
+        let relative_path = match relative_path(root, path) {
             Ok(path) => path,
             Err(_) => continue,
         };
         if !is_doc_file(&relative_path) {
             continue;
         }
-        let metadata = match entry.metadata() {
-            Ok(metadata) => metadata,
-            Err(_) => continue,
-        };
-
-        let size_bytes = metadata.len();
+        let size_bytes = entry.metadata().map_or(0, |metadata| metadata.len());
         // Skip vendored asset trees and oversized JSON dumps (e.g.
         // `assets/embedder/*/tokenizer.json` — 95k bogus h-sections per
         // file when surfaced as a doc). The detector unions every
@@ -84,12 +86,16 @@ where
             continue;
         }
         seen_files.insert(relative_path.clone());
-        let modified_ns = modified_ns(&metadata.modified().unwrap_or(SystemTime::UNIX_EPOCH));
-        let bytes = match fs::read(path) {
-            Ok(bytes) => bytes,
-            Err(_) => continue,
+        let (source, metadata) = match read_source(root, &relative_path) {
+            Ok(source) => source,
+            Err(error) => {
+                tracing::warn!(path = %relative_path, %error, "could not read document source");
+                continue;
+            }
         };
-        let content_hash = blake3::hash(&bytes).to_hex().to_string();
+        let size_bytes = source.len() as u64;
+        let modified_ns = modified_ns(&metadata.modified().unwrap_or(SystemTime::UNIX_EPOCH));
+        let content_hash = blake3::hash(source.as_bytes()).to_hex().to_string();
 
         if let Some(existing_file) = existing.get(&relative_path)
             && existing_file.content_hash == content_hash
@@ -97,7 +103,6 @@ where
             continue;
         }
 
-        let source = String::from_utf8_lossy(&bytes).into_owned();
         let sections = extract_sections(&relative_path, &source)
             .into_iter()
             .map(section_to_input)
@@ -141,7 +146,7 @@ where
         &repo,
         root,
         &indexed_at,
-        index_version,
+        0,
         &updated_files,
         &removed_files,
         &section_vectors,

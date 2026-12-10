@@ -36,7 +36,7 @@ impl Indexer {
     /// pass this around freely; the registry itself is read-only and fully
     /// `Send + Sync`.
     pub fn registry_for(&self, project_root: &Path) -> Arc<LanguageRegistry> {
-        let mut guard = self.cache.lock().expect("poisoned");
+        let mut guard = self.cache.lock().unwrap_or_else(|error| error.into_inner());
         if let Some((prev, reg)) = guard.as_ref()
             && prev == project_root
         {
@@ -48,6 +48,11 @@ impl Indexer {
         );
         *guard = Some((project_root.to_path_buf(), Arc::clone(&reg)));
         reg
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_test_registry(&self, root: PathBuf, registry: LanguageRegistry) {
+        *self.cache.lock().unwrap() = Some((root, Arc::new(registry)));
     }
 
     pub fn detect_language(&self, project_root: &Path, path: &Path) -> Option<String> {

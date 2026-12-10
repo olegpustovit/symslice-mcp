@@ -1,7 +1,7 @@
 use std::fs;
 
 use serde_json::{Value, json};
-use symslice_storage::storage::vector_index::OwnedVectorRow;
+use symslice_storage::source_file::read_source;
 use tracing::info;
 
 use super::args::*;
@@ -13,16 +13,7 @@ use symslice_storage::storage::{
     self, IndexStore, RetrievedSymbol, SearchSymbol, doc_index::DocStore,
 };
 
-use symslice_core::pipeline::IndexedFileUpdate;
-
 use crate::{indexing::code_index, repo_id::normalize_repo_id, savings::MetaBuilder};
-
-fn semantic_embed_warning(message: impl Into<String>) -> Value {
-    json!({
-        "code": "SEMANTIC_EMBED_SKIPPED",
-        "message": message.into(),
-    })
-}
 
 impl CodeService {
     pub(super) fn warm_workspace(&self, root: &std::path::Path) -> Result<(), ToolError> {
@@ -40,33 +31,19 @@ impl CodeService {
         &self,
         root: &std::path::Path,
     ) -> anyhow::Result<(IndexResult, Vec<Value>)> {
-        let indexer = self.indexer().clone();
-        let mut embed_warning = None;
-        let outcome = code_index::index_workspace_with_symbol_vectors(
+        let outcome = code_index::reconcile(
             &self.config,
             root,
-            &indexer,
-            |_source_id, updated_files| match self.symbol_vectors_for_updates(updated_files) {
-                Ok(rows) => Ok(rows),
-                Err(message) => {
-                    embed_warning = Some(semantic_embed_warning(message));
-                    Ok(Vec::new())
-                }
-            },
+            self.indexer(),
+            Some(&self.embedder),
+            &[],
+            false,
         )?;
-        let mut warnings: Vec<Value> = outcome
+        let warnings = outcome
             .warnings
             .into_iter()
-            .map(|warning| {
-                json!({
-                    "code": warning.code,
-                    "message": warning.message,
-                })
-            })
+            .map(|warning| json!({ "code": warning.code, "message": warning.message }))
             .collect();
-        if let Some(embed_warning) = embed_warning {
-            warnings.push(embed_warning);
-        }
 
         Ok((
             IndexResult {
@@ -83,30 +60,6 @@ impl CodeService {
             },
             warnings,
         ))
-    }
-
-    fn symbol_vectors_for_updates(
-        &self,
-        updated_files: &[IndexedFileUpdate],
-    ) -> Result<Vec<OwnedVectorRow>, String> {
-        let chunks: Vec<(String, String)> = updated_files
-            .iter()
-            .flat_map(|file| {
-                file.symbols.iter().map(|symbol| {
-                    (
-                        symbol.id.clone(),
-                        symslice_retrieval::embedder::symbol_chunk_text(
-                            symbol.kind.as_str(),
-                            &symbol.name,
-                            &symbol.signature,
-                            &symbol.summary,
-                            &symbol.source_text,
-                        ),
-                    )
-                })
-            })
-            .collect();
-        self.encode_chunks(chunks)
     }
 
     pub(super) fn get_file_content(&self, args: FileContentArgs) -> anyhow::Result<Value> {
@@ -129,23 +82,19 @@ impl CodeService {
             Err(error) => return self.error_response(&MetaBuilder::new(0), error),
         };
         let root = store.root_path()?;
-        let full_path = root.join(&file_path);
-        let raw_bytes = full_path.metadata().map(|m| m.len()).unwrap_or(0);
-        let timer = MetaBuilder::new(raw_bytes);
-        let content = match fs::read_to_string(&full_path) {
-            Ok(c) => c,
-            Err(_) => {
-                return self.error_response(
-                    &timer,
-                    ToolError {
-                        category: ToolErrorCategory::NotFound,
-                        code: "NOT_FOUND",
-                        message: format!("File '{file_path}' not found on disk."),
-                        detail: json!({ "source_id": args.source_id, "file": file_path }),
-                    },
-                );
+        let (content, _) = match read_source(&root, &file_path) {
+            Ok(source) => source,
+            Err(error) => {
+                return self
+                    .error_response(&MetaBuilder::new(0), source_read_error(&file_path, error));
             }
         };
+        let raw_bytes = content.len() as u64;
+        let timer = MetaBuilder::new(raw_bytes);
+        let hash = blake3::hash(content.as_bytes());
+        let drift = store
+            .file_content_hash(&file_path)?
+            .is_some_and(|indexed| hash.to_hex().as_str() != indexed);
         let language = store
             .file_language(&file_path)?
             .filter(|l| l != "unknown")
@@ -157,6 +106,9 @@ impl CodeService {
         let end_line_clamped = matches!(requested_end, Some(req) if req > end_line);
         let start_line_clamped = matches!(requested_start, Some(req) if req > start_line);
         let mut warnings: Vec<&'static str> = Vec::new();
+        if drift {
+            warnings.push("source_drift");
+        }
         if start_line_clamped {
             warnings.push("start_line_clamped");
         }
@@ -169,6 +121,7 @@ impl CodeService {
                 "source_id": args.source_id,
                 "file": file_path,
                 "content": body,
+                "source_drift": drift,
                 "size_bytes": raw_bytes,
                 "language": language,
                 "start_line": start_line,
@@ -196,11 +149,7 @@ impl CodeService {
         if trimmed.is_empty() {
             return Ok(Vec::new());
         }
-        let effective_query = if trimmed.len() > MAX_QUERY_LEN {
-            &trimmed[..MAX_QUERY_LEN]
-        } else {
-            trimmed
-        };
+        let effective_query = &trimmed[..trimmed.floor_char_boundary(MAX_QUERY_LEN)];
         store
             .search_symbols_ex(
                 effective_query,
@@ -213,53 +162,61 @@ impl CodeService {
             .map_err(index_error)
     }
 
-    pub(super) fn symbol_body_with_context(
+    pub(super) fn checked_symbol_hit(
         &self,
         store: &IndexStore,
-        symbol_id: &str,
-        context_lines: usize,
-    ) -> anyhow::Result<Option<String>> {
-        let Some(record) = store.symbol_record(symbol_id)? else {
-            return Ok(None);
-        };
-        let file_path = record.root_path.join(&record.file_path);
-        let bytes = fs::read(&file_path)?;
-        let source = String::from_utf8_lossy(&bytes).into_owned();
-        if context_lines == 0 {
-            return Ok(source
-                .get(record.start_byte..record.end_byte)
-                .map(ToOwned::to_owned));
+        source_id: &str,
+        row: &SearchSymbol,
+        want_body: bool,
+        context: usize,
+    ) -> Value {
+        let live = want_body
+            .then(|| self.retrieve_symbol(store, &row.id, false, context))
+            .and_then(Result::ok);
+        let mut hit = super::agent_v1::util::search_hit_symbol(
+            source_id,
+            row,
+            live.as_ref().map(|symbol| symbol.source.as_str()),
+        );
+        if let Some(symbol) = live
+            && symbol.source_drift == Some(true)
+        {
+            hit["line"] = json!(symbol.line);
+            hit["source_drift"] = json!(true);
         }
-        let (_, _, body) =
-            expand_context(&source, record.start_line, record.end_line, context_lines);
-        Ok(Some(body))
+        hit
     }
 
-    pub(super) fn section_body_with_context(
+    pub(super) fn checked_section_hit(
         &self,
         store: &DocStore,
-        section_id: &str,
-        context_lines: usize,
-    ) -> anyhow::Result<Option<String>> {
-        let Some(record) = store.section_record(section_id)? else {
-            return Ok(None);
-        };
-        if context_lines == 0 {
-            return Ok(Some(record.content_text));
+        source_id: &str,
+        row: &storage::doc_index::SearchSection,
+        want_body: bool,
+        context: usize,
+    ) -> Value {
+        let live = want_body
+            .then(|| self.retrieve_section(store, &row.id, false, context))
+            .and_then(Result::ok);
+        let mut hit = super::agent_v1::util::search_hit_section(
+            source_id,
+            row,
+            live.as_ref().map(|section| section.content.as_str()),
+        );
+        if let Some(section) = live
+            && section.source_drift == Some(true)
+        {
+            hit["line"] = json!(section.line);
+            hit["source_drift"] = json!(true);
         }
-        let file_path = record.root_path.join(&record.file_path);
-        let bytes = fs::read(&file_path)?;
-        let source = String::from_utf8_lossy(&bytes).into_owned();
-        let (_, _, body) =
-            expand_context(&source, record.start_line, record.end_line, context_lines);
-        Ok(Some(body))
+        hit
     }
 
     pub(super) fn retrieve_symbol(
         &self,
         store: &IndexStore,
         symbol_id: &str,
-        verify: bool,
+        _verify: bool,
         context_lines: usize,
     ) -> Result<RetrievedSymbol, ToolError> {
         validate_id(symbol_id)?;
@@ -273,51 +230,53 @@ impl CodeService {
                 detail: json!({ "id": symbol_id }),
             })?;
 
-        // Fast path: use stored source from index when no verification or
-        // context expansion is needed. Avoids reading the entire file from disk.
-        if !verify && context_lines == 0 {
-            let current_hash = blake3::hash(record.stored_source.as_bytes())
-                .to_hex()
-                .to_string();
-            return Ok(RetrievedSymbol {
-                id: record.id,
-                kind: record.kind,
-                file: record.file_path,
-                line: record.start_line,
-                end_line: record.end_line,
-                source: record.stored_source,
-                content_hash: current_hash,
-                source_drift: None,
-            });
-        }
-
-        // Slow path: read file from disk for verify/context_lines.
-        let file_path = record.root_path.join(&record.file_path);
-        let bytes = fs::read(&file_path).map_err(|_| ToolError {
-            category: ToolErrorCategory::NotFound,
-            code: "NOT_FOUND",
-            message: format!("File '{}' is missing from disk.", record.file_path),
-            detail: json!({ "id": symbol_id, "file": record.file_path }),
-        })?;
-        let source = String::from_utf8_lossy(&bytes).into_owned();
-
-        let symbol_slice = source
-            .get(record.start_byte..record.end_byte)
-            .ok_or_else(|| ToolError {
-                category: ToolErrorCategory::InvalidArgument,
-                code: "STALE_ID",
-                message: format!("Stored offsets for '{symbol_id}' are stale."),
-                detail: json!({ "id": symbol_id }),
-            })?;
-        let current_hash = blake3::hash(symbol_slice.as_bytes()).to_hex().to_string();
-        let source_drift = verify && current_hash != record.source_hash;
-
-        let (line, end_line, output_source) = if context_lines == 0 {
-            (record.start_line, record.end_line, symbol_slice.to_string())
-        } else {
-            expand_context(&source, record.start_line, record.end_line, context_lines)
+        let (source, _) = read_source(&record.root_path, &record.file_path)
+            .map_err(|error| source_read_error(&record.file_path, error))?;
+        let file_hash = blake3::hash(source.as_bytes());
+        let drift = file_hash.to_hex().as_str() != record.file_hash;
+        let stale_id = || {
+            ToolError::new(
+                ToolErrorCategory::Transient,
+                "STALE_ID",
+                format!(
+                    "Symbol '{symbol_id}' could not be located in the live file. Retry after reindexing."
+                ),
+                json!({ "id": symbol_id, "file": record.file_path }),
+            )
         };
-
+        let (start_byte, end_byte, start_line, end_line) = if drift {
+            let registry = self.indexer().registry_for(&record.root_path);
+            let language = registry
+                .for_path(std::path::Path::new(&record.file_path))
+                .ok_or_else(stale_id)?;
+            let live = language
+                .extract_symbols(&record.file_path, &source)
+                .map_err(index_error)?;
+            let symbol = live
+                .into_iter()
+                .find(|symbol| symbol.id == symbol_id)
+                .ok_or_else(stale_id)?;
+            (
+                symbol.start_byte,
+                symbol.end_byte,
+                symbol.start_line,
+                symbol.end_line,
+            )
+        } else {
+            (
+                record.start_byte,
+                record.end_byte,
+                record.start_line,
+                record.end_line,
+            )
+        };
+        let body = source.get(start_byte..end_byte).ok_or_else(stale_id)?;
+        let content_hash = blake3::hash(body.as_bytes()).to_hex().to_string();
+        let (line, end_line, output_source) = if context_lines == 0 {
+            (start_line, end_line, body.to_owned())
+        } else {
+            expand_context(&source, start_line, end_line, context_lines)
+        };
         Ok(RetrievedSymbol {
             id: record.id,
             kind: record.kind,
@@ -325,8 +284,8 @@ impl CodeService {
             line,
             end_line,
             source: output_source,
-            content_hash: current_hash,
-            source_drift: source_drift.then_some(true),
+            content_hash,
+            source_drift: drift.then_some(true),
         })
     }
 
@@ -335,70 +294,20 @@ impl CodeService {
         // doc dirs *before* deletion. Without it, a writer mid-checkpoint can
         // create a fresh `-wal`/`-shm` between our `read_dir` and the final
         // `rmdir`, surfacing as `Directory not empty` (Linux ENOTEMPTY).
+        self.watchers.stop_watching(repo);
         let code_db = self.config.repo_db_path(repo);
+        let _writer = IndexStore::lock_writer(&code_db)?;
         if code_db.exists() {
             let _ = symslice_storage::db::wal_checkpoint_passive(&code_db);
         }
         let doc_db = self.config.doc_db_path(repo);
+        let _docs_writer = IndexStore::lock_writer(&doc_db)?;
         if doc_db.exists() {
             let _ = symslice_storage::db::wal_checkpoint_passive(&doc_db);
         }
         wipe_dir_with_retry(&self.config.repo_dir(repo), "code")?;
         wipe_dir_with_retry(&self.config.doc_dir(repo), "doc")?;
         Ok(())
-    }
-
-    /// Claim the reindex slot and run `do_index_folder`. When the service is
-    /// behind an `Arc` (production path), the reindex runs on a detached
-    /// background thread and the caller returns its current (stale) store
-    /// right away — handlers never block on the reindex. Bare-service test
-    /// callers take the synchronous fallback because there is no shared
-    /// handle to hand the worker.
-    fn kick_off_reindex(
-        &self,
-        repo: &str,
-        repo_id: String,
-        root: std::path::PathBuf,
-        files_in_flight: Vec<String>,
-    ) {
-        if self
-            .reindex_states
-            .try_mark_reindex_start(&repo_id, &files_in_flight)
-            .is_err()
-        {
-            // Another call beat us to it; let its result drive the lifecycle.
-            return;
-        }
-
-        if let Some(arc) = self.shared_handle() {
-            info!(repo = %repo, "spawning background auto-reindex for stale code repo");
-            let states = self.reindex_states.clone();
-            std::thread::spawn(move || match arc.do_index_folder(&root) {
-                Ok(_) => states.mark_reindex_done(&repo_id),
-                Err(error) => {
-                    tracing::warn!(
-                        repo = %repo_id,
-                        error = %error,
-                        "background auto-reindex failed"
-                    );
-                    states.mark_reindex_failed(&repo_id, &format!("{error:#}"));
-                }
-            });
-        } else {
-            info!(repo = %repo, "auto-reindexing stale code repo (synchronous fallback)");
-            match self.do_index_folder(&root) {
-                Ok(_) => self.reindex_states.mark_reindex_done(&repo_id),
-                Err(error) => {
-                    tracing::warn!(
-                        repo = %repo_id,
-                        error = %error,
-                        "synchronous auto-reindex failed"
-                    );
-                    self.reindex_states
-                        .mark_reindex_failed(&repo_id, &format!("{error:#}"));
-                }
-            }
-        }
     }
 
     pub(crate) fn ensure_repo_store(
@@ -411,20 +320,14 @@ impl CodeService {
                 if let Ok(root) = store.root_path()
                     && root.is_dir()
                 {
+                    let repo_id = normalize_repo_id(&root);
                     self.watchers.ensure_watching(
-                        repo,
-                        root.clone(),
+                        &repo_id,
+                        root,
                         self.config.clone(),
                         self.indexer().clone(),
+                        self.reindex_states.clone(),
                     );
-                    let indexer = self.indexer();
-                    let known = |p: &std::path::Path| indexer.detect_language(&root, p).is_some();
-                    if store.is_stale(&root, known).unwrap_or(false) {
-                        let repo_id = crate::repo_id::normalize_repo_id(&root);
-                        let files_in_flight =
-                            store.stale_paths(&root, known, 5).unwrap_or_default();
-                        self.kick_off_reindex(repo, repo_id, root, files_in_flight);
-                    }
                 }
                 Ok(store)
             }
@@ -432,7 +335,7 @@ impl CodeService {
                 // Try source resolution (name-only, owner/name, display_name)
                 match self.resolve_source_id(repo) {
                     Ok(resolved) if resolved != repo => {
-                        return self.open_repo_store(&resolved);
+                        return self.ensure_repo_store(&resolved, None);
                     }
                     Err(resolve_err) if resolve_err.code == "AMBIGUOUS_SOURCE" => {
                         return Err(resolve_err);
@@ -458,7 +361,7 @@ impl CodeService {
                         message: format!("Auto-indexing failed: {e:#}"),
                         detail: json!({ "source_id": repo }),
                     })?;
-                    self.open_repo_store(&normalize_repo_id(&root))
+                    self.ensure_repo_store(&normalize_repo_id(&root), None)
                 } else {
                     Err(err)
                 }
@@ -578,4 +481,62 @@ fn wipe_dir_with_retry(path: &std::path::Path, label: &'static str) -> anyhow::R
         "failed to remove {label} index at {}",
         path.display()
     )))
+}
+
+pub(super) fn source_read_error(path: &str, error: std::io::Error) -> ToolError {
+    let (category, code) = match error.kind() {
+        std::io::ErrorKind::NotFound => (ToolErrorCategory::NotFound, "NOT_FOUND"),
+        std::io::ErrorKind::InvalidInput
+        | std::io::ErrorKind::FileTooLarge
+        | std::io::ErrorKind::InvalidData => (ToolErrorCategory::InvalidArgument, "READ_FAILED"),
+        _ => (ToolErrorCategory::Transient, "READ_FAILED"),
+    };
+    ToolError::new(
+        category,
+        code,
+        format!("Could not read '{path}': {error}"),
+        json!({ "file": path }),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{config::AppConfig, indexing::Indexer};
+    use std::sync::Arc;
+
+    #[test]
+    fn live_symbol_moves_even_when_verify_is_false() {
+        let folder = tempfile::tempdir().unwrap();
+        let root = folder.path().canonicalize().unwrap().join("project");
+        fs::create_dir(&root).unwrap();
+        let file = root.join("a.ts");
+        fs::write(
+            &file,
+            "export function source() { return 1; }
+",
+        )
+        .unwrap();
+        let config = AppConfig::new(folder.path().join("index"));
+        let outcome =
+            code_index::index_workspace(&config, &root, &Arc::new(Indexer::new())).unwrap();
+        let store = IndexStore::open(config.repo_db_path(&outcome.summary.repo)).unwrap();
+        let service = CodeService::new(config).unwrap();
+        let id = store.symbol_id_at_location("a.ts", 1).unwrap().unwrap();
+        fs::write(
+            &file,
+            "// inserted
+
+export function source() { return 2; }
+",
+        )
+        .unwrap();
+        let live = service.retrieve_symbol(&store, &id, false, 0).unwrap();
+        assert_eq!(live.line, 3);
+        assert_eq!(live.source_drift, Some(true));
+        assert!(live.source.contains("return 2"), "{}", live.source);
+        let context = service.retrieve_symbol(&store, &id, false, 2).unwrap();
+        assert!(context.source.contains("// inserted"));
+        assert!(context.source.contains("return 2"));
+    }
 }

@@ -247,6 +247,15 @@ impl CodeService {
         }
 
         reindex_guard.mark_done();
+        if let Some(warning) = warnings
+            .iter()
+            .find(|warning| warning["code"] == "INDEX_FILES_FAILED")
+        {
+            self.reindex_states().mark_watcher_error(
+                &source_id,
+                warning["message"].as_str().unwrap_or("partial index"),
+            );
+        }
 
         // Only invalidate cross-source caches when something actually
         // changed. A reingest that touched zero files leaves `repo_info`
@@ -257,12 +266,15 @@ impl CodeService {
             self.bump_catalog_generation();
         }
 
-        self.watchers.ensure_watching(
-            &source_id,
-            path_for_index,
-            self.config.clone(),
-            self.indexer().clone(),
-        );
+        if dom == "code" || dom == "auto" {
+            self.watchers.ensure_watching(
+                &source_id,
+                path_for_index,
+                self.config.clone(),
+                self.indexer().clone(),
+                self.reindex_states().clone(),
+            );
+        }
 
         self.success_response_with_warnings(&timer, data, warnings)
     }

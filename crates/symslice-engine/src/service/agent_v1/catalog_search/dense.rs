@@ -5,7 +5,6 @@ use rustc_hash::FxHashMap;
 use serde_json::Value;
 
 use crate::service::CodeService;
-use crate::service::agent_v1::util::{search_hit_section, search_hit_symbol};
 use crate::service::helpers::{ToolError, index_error};
 use symslice_storage::storage::IndexStore;
 use symslice_storage::storage::doc_index::DocStore;
@@ -38,14 +37,10 @@ pub(super) fn materialize_dense_symbol_items(
         .map(|mut row| {
             row.score = *scores.get(row.id.as_str()).unwrap_or(&0.0);
             let id = row.id.clone();
-            let body = if include_body {
-                svc.symbol_body_with_context(store, &row.id, context_lines)
-                    .ok()
-                    .flatten()
-            } else {
-                None
-            };
-            (id, search_hit_symbol(source_id, &row, body.as_deref()))
+            (
+                id,
+                svc.checked_symbol_hit(store, source_id, &row, include_body, context_lines),
+            )
         })
         .collect())
 }
@@ -72,14 +67,10 @@ pub(super) fn materialize_dense_section_items(
         .map(|mut row| {
             row.score = *scores.get(row.id.as_str()).unwrap_or(&0.0);
             let id = row.id.clone();
-            let body = if include_body {
-                svc.section_body_with_context(store, &row.id, context_lines)
-                    .ok()
-                    .flatten()
-            } else {
-                None
-            };
-            (id, search_hit_section(source_id, &row, body.as_deref()))
+            (
+                id,
+                svc.checked_section_hit(store, source_id, &row, include_body, context_lines),
+            )
         })
         .collect())
 }

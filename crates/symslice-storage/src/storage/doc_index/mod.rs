@@ -100,6 +100,7 @@ pub struct RetrievedSection {
 
 #[derive(Debug, Clone)]
 pub struct SectionRecord {
+    pub file_hash: String,
     pub id: String,
     pub file_path: String,
     pub heading: String,

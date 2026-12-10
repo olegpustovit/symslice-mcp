@@ -13,10 +13,9 @@ pub(super) struct PayloadCounts {
 }
 
 impl PayloadCounts {
-    pub fn add(&mut self, source: &str, symbols: &[StoredSymbol]) {
+    pub fn add(&mut self, source_bytes: usize, symbols: &[StoredSymbol]) {
         self.files += 1;
-        self.source_bytes += source.len();
-        self.symbols += symbols.len();
+        self.source_bytes += source_bytes;
         self.body_bytes += symbols
             .iter()
             .map(|symbol| symbol.source_text.len())

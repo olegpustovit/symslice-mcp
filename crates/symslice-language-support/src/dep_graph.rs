@@ -74,35 +74,54 @@ pub fn build_dependency_graph_edges_full(
     };
     let known_files_vec: Vec<String> = known_files.iter().cloned().collect();
 
-    let out: Vec<(String, String, FactQuality)> = files
+    files
         .par_iter()
         .flat_map(|(path, content)| {
-            let lang = language_for_path(path);
-            let (edges, quality) = extract_imports_with_quality(content, path, lang);
-            let mut resolved: Vec<(String, String, FactQuality)> = Vec::with_capacity(edges.len());
-            for edge in &edges {
-                if let Some((target, resolution_quality)) = resolve_import_edge_for_graph(
-                    edge,
-                    path,
-                    lang,
-                    &known_files,
-                    &known_files_vec,
-                    alias_map,
-                    workspace_crates,
-                ) && target != *path
-                {
-                    resolved.push((
-                        path.clone(),
-                        target,
-                        weaker_import_fact_quality(quality, resolution_quality),
-                    ));
-                }
-            }
-            resolved
+            resolve_file_imports(
+                path,
+                content,
+                &known_files,
+                &known_files_vec,
+                alias_map,
+                workspace_crates,
+            )
+        })
+        .collect()
+}
+
+/// Resolve one file against an inventory shared by all extraction workers.
+pub fn resolve_file_imports(
+    path: &str,
+    content: &str,
+    known_files: &FxHashSet<String>,
+    known_files_vec: &[String],
+    alias_map: Option<&FxHashMap<String, Vec<String>>>,
+    workspace_crates: Option<&FxHashMap<String, String>>,
+) -> Vec<(String, String, FactQuality)> {
+    let lang = language_for_path(path);
+    let (edges, quality) = extract_imports_with_quality(content, path, lang);
+    let resolved = edges
+        .iter()
+        .filter_map(|edge| {
+            let (target, resolution_quality) = resolve_import_edge_for_graph(
+                edge,
+                path,
+                lang,
+                known_files,
+                known_files_vec,
+                alias_map,
+                workspace_crates,
+            )?;
+            (target != path).then(|| {
+                (
+                    path.to_owned(),
+                    target,
+                    weaker_import_fact_quality(quality, resolution_quality),
+                )
+            })
         })
         .collect();
-
-    dedupe_preserve_quality(out)
+    dedupe_preserve_quality(resolved)
 }
 
 fn fold_adjacency_from_edges(

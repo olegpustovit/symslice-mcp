@@ -133,9 +133,9 @@ impl CodeService {
                     .and_then(|store| registry.snapshot(&summary.repo, &store).ok())
                 {
                     for (file, content) in other_snap.all_file_paths.iter().filter_map(|file| {
-                        std::fs::read_to_string(other_snap.root_path.join(file))
+                        symslice_storage::source_file::read_source(&other_snap.root_path, file)
                             .ok()
-                            .map(|content| (file, content))
+                            .map(|(content, _)| (file, content))
                     }) {
                         let language = language_for_path(file);
                         let edges = extract_imports(&content, file, language);

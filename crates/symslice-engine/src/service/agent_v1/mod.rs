@@ -14,7 +14,7 @@ pub mod quality;
 pub(crate) mod registry;
 mod session_admin;
 mod structure;
-mod util;
+pub(super) mod util;
 pub mod validate;
 pub mod warnings;
 

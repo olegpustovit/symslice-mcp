@@ -25,6 +25,7 @@ pub struct SymbolRecord {
     pub end_line: u32,
     pub start_byte: usize,
     pub end_byte: usize,
+    pub file_hash: String,
     pub source_hash: String,
     pub stored_source: String,
     pub file_size_bytes: u64,

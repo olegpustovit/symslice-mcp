@@ -217,7 +217,8 @@ impl IndexStore {
         for chunk in ids.chunks(BATCH_CHUNK) {
             let sql = format!(
                 "SELECT id, kind, extraction_tier, file_path, start_line, end_line, \
-                        start_byte, end_byte, source_hash, source_text, file_size_bytes \
+                        start_byte, end_byte, source_hash, source_text, file_size_bytes, \
+                        (SELECT content_hash FROM files WHERE files.file_path = symbols.file_path) \
                  FROM symbols WHERE id IN ({})",
                 placeholders(chunk.len())
             );

@@ -280,14 +280,22 @@ impl IndexStore {
         Ok(())
     }
 
+    /// Names and defining files used by the ingest-time dispatch scan.
+    pub fn dispatch_definitions(&self) -> anyhow::Result<Vec<(String, String)>> {
+        let conn = self.open_read_only()?;
+        let mut stmt = conn.prepare_cached("SELECT DISTINCT name, file_path FROM symbols WHERE length(name) >= 3 AND kind IN ('function','method','class','struct','trait','enum')")?;
+        Ok(stmt
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect::<Result<_, _>>()?)
+    }
+
     /// Get all raw file contents from the index (reading from disk via root_path).
     pub fn all_file_contents(&self) -> anyhow::Result<Vec<(String, String)>> {
         let root = self.root_path()?;
         let files = self.all_file_paths()?;
         let mut results = Vec::new();
         for file_path in files {
-            let full_path = root.join(&file_path);
-            if let Ok(content) = std::fs::read_to_string(&full_path) {
+            if let Ok((content, _)) = crate::source_file::read_source(&root, &file_path) {
                 results.push((file_path, content));
             }
         }

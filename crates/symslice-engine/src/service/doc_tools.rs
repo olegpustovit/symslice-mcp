@@ -1,5 +1,3 @@
-use std::fs;
-
 use symslice_retrieval::sections::is_doc_file;
 use symslice_storage::storage::doc_index::{DocFileUpdate, DocStore, RetrievedSection};
 use symslice_storage::storage::vector_index::OwnedVectorRow;
@@ -82,59 +80,98 @@ impl CodeService {
         let raw_bytes = store.section_file_size(&section_id)?.unwrap_or(0);
         let timer = MetaBuilder::new(raw_bytes);
 
-        let record = match store.section_record(&section_id) {
+        match self.retrieve_section(&store, &section_id, args.verify, 0) {
+            Ok(result) => self.success_response(&timer, serde_json::to_value(result)?),
+            Err(error) => self.error_response(&timer, error),
+        }
+    }
+
+    pub(super) fn retrieve_section(
+        &self,
+        store: &DocStore,
+        section_id: &str,
+        verify: bool,
+        context: usize,
+    ) -> Result<RetrievedSection, ToolError> {
+        let record = match store.section_record(section_id) {
             Ok(Some(r)) => r,
             Ok(None) => {
-                return self.error_response(
-                    &timer,
-                    ToolError {
-                        category: ToolErrorCategory::NotFound,
-                        code: "NOT_FOUND",
-                        message: format!("Section '{section_id}' not found in index."),
-                        detail: json!({ "id": section_id }),
-                    },
-                );
+                return Err(ToolError::new(
+                    ToolErrorCategory::NotFound,
+                    "NOT_FOUND",
+                    format!("Section '{section_id}' not found in index."),
+                    json!({ "id": section_id }),
+                ));
             }
-            Err(e) => return self.error_response(&timer, index_error(e)),
+            Err(error) => return Err(index_error(error)),
         };
-
-        let file_path = record.root_path.join(&record.file_path);
-        let content = match fs::read_to_string(&file_path) {
-            Ok(c) => c,
-            Err(_) => {
-                return self.error_response(
-                    &timer,
-                    ToolError {
-                        category: ToolErrorCategory::NotFound,
-                        code: "NOT_FOUND",
-                        message: format!("File '{}' is missing from disk.", record.file_path),
-                        detail: json!({ "id": section_id }),
-                    },
-                );
-            }
+        let (source, _) =
+            symslice_storage::source_file::read_source(&record.root_path, &record.file_path)
+                .map_err(|error| super::code_tools::source_read_error(&record.file_path, error))?;
+        let drift = blake3::hash(source.as_bytes()).to_hex().as_str() != record.file_hash;
+        let (start_byte, end_byte, start_line, end_line, heading, level) = if drift {
+            let live = symslice_retrieval::sections::extract_sections(&record.file_path, &source)
+                .into_iter()
+                .find(|section| section.id == section_id)
+                .ok_or_else(|| {
+                    ToolError::new(
+                        ToolErrorCategory::Transient,
+                        "STALE_ID",
+                        format!("Section '{section_id}' could not be located in the live file."),
+                        json!({ "id": section_id }),
+                    )
+                })?;
+            (
+                live.start_byte,
+                live.end_byte,
+                live.start_line,
+                live.end_line,
+                live.heading,
+                live.level,
+            )
+        } else {
+            (
+                record.start_byte,
+                record.end_byte,
+                record.start_line,
+                record.end_line,
+                record.heading,
+                record.level,
+            )
         };
-
-        let section_text = content
-            .get(record.start_byte..record.end_byte)
-            .unwrap_or(&record.content_text);
-        let current_hash = blake3::hash(section_text.as_bytes()).to_hex().to_string();
-        let source_drift = args.verify && current_hash != record.content_hash;
-
-        let hash_verified = args.verify.then(|| current_hash == record.content_hash);
-        let result = RetrievedSection {
+        // Notebook and OpenAPI offsets are expressed in generated Markdown.
+        // Keep the existing indexed representation only at the checked hash.
+        let body = if drift {
+            source.get(start_byte..end_byte).ok_or_else(|| {
+                ToolError::new(
+                    ToolErrorCategory::Transient,
+                    "STALE_ID",
+                    "Live section offsets are unavailable.",
+                    json!({ "id": section_id }),
+                )
+            })?
+        } else {
+            &record.content_text
+        };
+        let content_hash = blake3::hash(body.as_bytes()).to_hex().to_string();
+        let (line, end_line, content) = if context > 0 {
+            super::helpers::expand_context(&source, start_line, end_line, context)
+        } else {
+            (start_line, end_line, body.to_owned())
+        };
+        Ok(RetrievedSection {
             id: record.id,
-            heading: record.heading,
+            heading,
             file: record.file_path,
-            level: record.level,
-            line: record.start_line,
-            end_line: record.end_line,
-            content: section_text.to_string(),
-            content_hash: current_hash,
-            source_drift: source_drift.then_some(true),
-            hash_verified,
+            level,
+            line,
+            end_line,
+            content,
+            hash_verified: verify.then(|| content_hash == record.content_hash),
+            content_hash,
+            source_drift: drift.then_some(true),
             content_truncated: None,
-        };
-        self.success_response(&timer, serde_json::to_value(result)?)
+        })
     }
 
     /// Spawn a background worker that runs `do_index_local` for stale docs.

@@ -75,13 +75,6 @@ pub fn canonicalize_root(path: &str) -> anyhow::Result<PathBuf> {
     Ok(canonical)
 }
 
-pub fn to_repo_relative(path: &Path, root: &Path) -> anyhow::Result<String> {
-    let relative = path
-        .strip_prefix(root)
-        .with_context(|| format!("{} is not under {}", path.display(), root.display()))?;
-    Ok(relative.to_string_lossy().replace('\\', "/"))
-}
-
 /// Turn UI scopes like `src/*.py` into a repo-relative path prefix (`src`) so fts-style
 /// globs match gitignore-style glob behavior.
 pub fn normalize_search_scope(scope: &str) -> String {

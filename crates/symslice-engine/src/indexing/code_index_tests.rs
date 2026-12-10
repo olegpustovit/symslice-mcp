@@ -1,0 +1,273 @@
+use super::*;
+use std::fs;
+
+fn fixture() -> (tempfile::TempDir, PathBuf, AppConfig, Arc<Indexer>) {
+    let folder = tempfile::tempdir().unwrap();
+    let root = folder.path().canonicalize().unwrap().join("project");
+    fs::create_dir(&root).unwrap();
+    fs::create_dir(root.join(".git")).unwrap();
+    let config = AppConfig::new(folder.path().join("index"));
+    (folder, root, config, Arc::new(Indexer::new()))
+}
+
+#[test]
+fn edits_keep_inbound_edges_and_vectors_and_rebind_missing_imports() {
+    let (_folder, root, config, indexer) = fixture();
+    let consumer = root.join("consumer.ts");
+    let provider = root.join("provider.ts");
+    fs::write(
+        &consumer,
+        "import { provider } from './provider';
+export function consumer() { return provider(); }
+",
+    )
+    .unwrap();
+    let outcome = index_workspace(&config, &root, &indexer).unwrap();
+    let repo = outcome.summary.repo;
+    let store = IndexStore::open(config.repo_db_path(&repo)).unwrap();
+    assert_eq!(store.files_missing_vectors().unwrap().len(), 1);
+    fs::write(
+        &provider,
+        "export function provider() { return 1; }
+",
+    )
+    .unwrap();
+    reindex_files(
+        &config,
+        &root,
+        &repo,
+        &store,
+        &indexer,
+        std::slice::from_ref(&provider),
+    )
+    .unwrap();
+    assert!(store.files_missing_vectors().unwrap().is_empty());
+    assert_eq!(
+        store.dependency_graph().unwrap()["consumer.ts"],
+        ["provider.ts"]
+    );
+    fs::write(
+        &provider,
+        "export function provider() { return 2; }
+",
+    )
+    .unwrap();
+    reindex_files(
+        &config,
+        &root,
+        &repo,
+        &store,
+        &indexer,
+        std::slice::from_ref(&provider),
+    )
+    .unwrap();
+    assert!(store.files_missing_vectors().unwrap().is_empty());
+    assert_eq!(
+        store.dependency_graph().unwrap()["consumer.ts"],
+        ["provider.ts"]
+    );
+    fs::remove_file(&provider).unwrap();
+    reindex_files(&config, &root, &repo, &store, &indexer, &[provider]).unwrap();
+    assert!(
+        store
+            .dependency_graph()
+            .unwrap()
+            .get("consumer.ts")
+            .is_none_or(Vec::is_empty)
+    );
+}
+
+#[test]
+fn ignore_and_directory_only_updates_can_empty_the_index() {
+    let (_folder, root, config, indexer) = fixture();
+    let folder = root.join("src");
+    fs::create_dir(&folder).unwrap();
+    fs::write(
+        folder.join("a.ts"),
+        "export function a() {}
+",
+    )
+    .unwrap();
+    let outcome = index_workspace(&config, &root, &indexer).unwrap();
+    let repo = outcome.summary.repo;
+    assert_eq!(outcome.summary.file_count, 1);
+    let store = IndexStore::open(config.repo_db_path(&repo)).unwrap();
+    let ignore = root.join(".gitignore");
+    fs::write(
+        &ignore, "src/
+",
+    )
+    .unwrap();
+    reindex_files(
+        &config,
+        &root,
+        &repo,
+        &store,
+        &indexer,
+        std::slice::from_ref(&ignore),
+    )
+    .unwrap();
+    assert!(store.file_fingerprints().unwrap().is_empty());
+    fs::remove_file(ignore).unwrap();
+    reindex_files(
+        &config,
+        &root,
+        &repo,
+        &store,
+        &indexer,
+        std::slice::from_ref(&folder),
+    )
+    .unwrap();
+    assert!(store.file_exists("src/a.ts").unwrap());
+    fs::remove_dir_all(&folder).unwrap();
+    reindex_files(&config, &root, &repo, &store, &indexer, &[folder]).unwrap();
+    assert!(store.file_fingerprints().unwrap().is_empty());
+}
+
+#[test]
+fn invalid_source_preserves_last_good_fingerprint_and_recovers() {
+    let (_folder, root, config, indexer) = fixture();
+    let path = root.join("a.ts");
+    fs::write(
+        &path,
+        "export function oldCode() {}
+",
+    )
+    .unwrap();
+    fs::write(
+        root.join("b.ts"),
+        "export function keepCode() {}
+",
+    )
+    .unwrap();
+    let outcome = index_workspace(&config, &root, &indexer).unwrap();
+    let store = IndexStore::open(config.repo_db_path(&outcome.summary.repo)).unwrap();
+    let old_hash = store.file_content_hash("a.ts").unwrap();
+    fs::write(&path, [0xff]).unwrap();
+    let failed = index_workspace(&config, &root, &indexer).unwrap();
+    assert_eq!(failed.summary.file_count, 2);
+    assert!(
+        failed
+            .warnings
+            .iter()
+            .any(|warning| warning.code == "INDEX_FILES_FAILED")
+    );
+    assert_eq!(store.file_content_hash("a.ts").unwrap(), old_hash);
+    assert!(
+        !store
+            .get_meta("index_failures")
+            .unwrap()
+            .unwrap()
+            .is_empty()
+    );
+    fs::write(
+        &path,
+        "export function newCode() {}
+",
+    )
+    .unwrap();
+    index_workspace(&config, &root, &indexer).unwrap();
+    assert_ne!(store.file_content_hash("a.ts").unwrap(), old_hash);
+    assert_eq!(
+        store.get_meta("index_failures").unwrap().as_deref(),
+        Some("")
+    );
+}
+
+#[test]
+fn oversized_and_generated_sources_are_reported() {
+    let (_folder, root, config, indexer) = fixture();
+    fs::File::create(root.join("large.ts"))
+        .unwrap()
+        .set_len(MAX_SOURCE_BYTES + 1)
+        .unwrap();
+    fs::write(
+        root.join("bundle.min.js"),
+        "export function generated() {}
+",
+    )
+    .unwrap();
+    let outcome = index_workspace(&config, &root, &indexer).unwrap();
+    assert_eq!(outcome.summary.file_count, 0);
+    let message = &outcome
+        .warnings
+        .iter()
+        .find(|warning| warning.code == "INDEX_FILES_SKIPPED")
+        .unwrap()
+        .message;
+    assert!(message.contains("large.ts") && message.contains("bundle.min.js"));
+}
+
+#[test]
+fn incomplete_walk_does_not_replace_generation() {
+    let (_folder, root, config, indexer) = fixture();
+    fs::write(
+        root.join("a.ts"),
+        "export function a() {}
+",
+    )
+    .unwrap();
+    let outcome = index_workspace(&config, &root, &indexer).unwrap();
+    let store = IndexStore::open(config.repo_db_path(&outcome.summary.repo)).unwrap();
+    let generation = store.current_index_version().unwrap();
+    // A regular file in place of the previously indexed directory is an incomplete workspace.
+    let old = root.with_extension("old");
+    fs::rename(&root, &old).unwrap();
+    fs::write(&root, "not a directory").unwrap();
+    assert!(index_workspace(&config, &root, &indexer).is_err());
+    assert_eq!(store.current_index_version().unwrap(), generation);
+    assert!(store.file_exists("a.ts").unwrap());
+}
+
+#[test]
+fn parser_error_does_not_publish_new_hash_or_empty_symbols() {
+    use symslice_language_support::{Language, LanguageId, LanguageManifest, TYPESCRIPT};
+
+    struct BrokenTypeScript;
+    impl Language for BrokenTypeScript {
+        fn id(&self) -> LanguageId {
+            TYPESCRIPT
+        }
+        fn manifest(&self) -> &'static LanguageManifest {
+            symslice_language_support::builtin_registry()
+                .get(TYPESCRIPT)
+                .unwrap()
+                .manifest()
+        }
+        fn extract_symbols(
+            &self,
+            _file: &str,
+            _source: &str,
+        ) -> anyhow::Result<Vec<symslice_core::StoredSymbol>> {
+            anyhow::bail!("injected parser failure")
+        }
+    }
+
+    let (_folder, root, config, indexer) = fixture();
+    let path = root.join("a.ts");
+    fs::write(&path, "export function oldCode() {}\n").unwrap();
+    let initial = index_workspace(&config, &root, &indexer).unwrap();
+    let store = IndexStore::open(config.repo_db_path(&initial.summary.repo)).unwrap();
+    let old_hash = store.file_content_hash("a.ts").unwrap();
+    fs::write(&path, "export function newCode() {}\n").unwrap();
+    let mut broken = LanguageRegistry::builtin();
+    broken.register(Arc::new(BrokenTypeScript));
+    indexer.set_test_registry(root.clone(), broken);
+    let failed = index_workspace(&config, &root, &indexer).unwrap();
+    assert!(
+        failed
+            .warnings
+            .iter()
+            .any(|warning| warning.message.contains("injected parser failure"))
+    );
+    assert_eq!(store.file_content_hash("a.ts").unwrap(), old_hash);
+    assert!(
+        store
+            .symbol_record("a.ts::oldCode#function")
+            .unwrap()
+            .is_some()
+    );
+    indexer.set_test_registry(root.clone(), LanguageRegistry::builtin());
+    index_workspace(&config, &root, &indexer).unwrap();
+    assert_ne!(store.file_content_hash("a.ts").unwrap(), old_hash);
+}

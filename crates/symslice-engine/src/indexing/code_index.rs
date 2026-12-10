@@ -1,33 +1,27 @@
-//! Domain-owned code indexing orchestration: crawl, delta planning, graph construction, persist.
+//! Reconcile the code index against a workspace and publish one generation.
 
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    fs,
-    path::{Path, PathBuf},
-    sync::Arc,
-    time::{SystemTime, UNIX_EPOCH},
-};
+use std::collections::{BTreeMap, BTreeSet};
+use std::io::ErrorKind;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, mpsc};
+use std::time::UNIX_EPOCH;
 
+use anyhow::Context;
 use ignore::WalkBuilder;
 use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
-use tracing::instrument;
-
-use symslice_storage::storage::dispatch_roots::{DispatchRoot, DispatchStrength};
-use symslice_storage::storage::vector_index::OwnedVectorRow;
-
-use symslice_storage::storage::IndexStore;
-
 use symslice_core::pipeline::{FileFingerprint, IndexedFileUpdate};
+use symslice_core::{StructuralEdge, symbols::FactQuality};
+use symslice_language_support::{LanguageRegistry, dep_graph};
+use symslice_retrieval::embedder::{EmbedderSlot, symbol_chunk_text};
+use symslice_storage::source_file::{MAX_SOURCE_BYTES, read_source, relative_path};
+use symslice_storage::storage::{IndexStore, IndexWrite, vector_index::OwnedVectorRow};
 
 use super::ingest_diagnostics::{IngestDiagnostics, PayloadCounts};
-use symslice_language_support::{LanguageRegistry, dep_graph};
-
 use crate::{
     config::{AppConfig, GITIGNORE_WARNING_FILE_THRESHOLD},
     indexing::Indexer,
     repo_id::normalize_repo_id,
-    service::helpers::to_repo_relative,
 };
 
 #[derive(Debug, Clone)]
@@ -50,6 +44,7 @@ pub struct CodeIndexSummary {
 pub struct IngestDelta {
     pub files_reindexed: usize,
     pub files_removed: usize,
+    pub symbols_extracted: usize,
 }
 
 #[derive(Debug, Clone)]
@@ -59,218 +54,295 @@ pub struct CodeIndexOutcome {
     pub delta: IngestDelta,
 }
 
-#[instrument(
-    level = "info",
-    name = "ingest",
-    skip(config, indexer),
-    fields(root = %root.display())
-)]
+// There is one queued batch, one batch being written and one being parsed.
+// Each file may contribute at most 4 MiB each of symbol and graph data.
+const BATCH_FILES: usize = 8;
+const MAX_INDEX_PAYLOAD: usize = 4 * 1024 * 1024;
+
 pub fn index_workspace(
     config: &AppConfig,
     root: &Path,
     indexer: &Arc<Indexer>,
 ) -> anyhow::Result<CodeIndexOutcome> {
-    index_workspace_with_symbol_vectors(config, root, indexer, |_, _| Ok(Vec::new()))
+    reconcile(config, root, indexer, None, &[], false)
 }
 
-/// Per-file result of the parallel ingest stage.
-enum FileOutcome {
-    /// Fingerprint matched exactly — nothing to persist. Payload is the
-    /// repo-relative path so the caller can record it in `seen_files` and
-    /// keep the removed-files diff correct.
-    Unchanged(String),
-    /// Stat drifted but content hash matches; emit a fingerprint touch.
-    Touched(FileFingerprint),
-    /// Content differs; symbols were re-extracted.
-    Updated {
-        update: IndexedFileUpdate,
-        /// Kept around so we can hand the raw text to the dep-graph builder
-        /// without re-reading from disk.
-        source: String,
-    },
+#[derive(Debug, Clone)]
+pub struct DeltaReindexStats {
+    pub files_processed: usize,
+    pub files_removed: usize,
+    pub symbols_extracted: usize,
 }
 
-struct WalkedFile {
-    abs_path: PathBuf,
-    relative_path: String,
-    language: String,
-    size_bytes: u64,
-    modified_ns: u64,
+/// Reconcile a batch of reported paths against the current workspace policy.
+pub fn reindex_files(
+    config: &AppConfig,
+    root: &Path,
+    _repo: &str,
+    _store: &IndexStore,
+    indexer: &Arc<Indexer>,
+    changed_paths: &[PathBuf],
+) -> anyhow::Result<DeltaReindexStats> {
+    static MODEL: EmbedderSlot = EmbedderSlot::new();
+    let outcome = reconcile(config, root, indexer, Some(&MODEL), changed_paths, true)?;
+    Ok(DeltaReindexStats {
+        files_processed: outcome.delta.files_reindexed,
+        files_removed: outcome.delta.files_removed,
+        symbols_extracted: outcome.delta.symbols_extracted,
+    })
 }
 
+type VectorBuilder<'a> =
+    dyn FnMut(&str, &[IndexedFileUpdate]) -> anyhow::Result<Vec<OwnedVectorRow>> + 'a;
+
+/// Reconcile with a caller-provided vector builder, invoked per bounded batch.
 pub fn index_workspace_with_symbol_vectors<F>(
     config: &AppConfig,
     root: &Path,
     indexer: &Arc<Indexer>,
-    build_symbol_vectors: F,
+    mut build_symbol_vectors: F,
 ) -> anyhow::Result<CodeIndexOutcome>
 where
-    F: FnOnce(&str, &[IndexedFileUpdate]) -> anyhow::Result<Vec<OwnedVectorRow>>,
+    F: FnMut(&str, &[IndexedFileUpdate]) -> anyhow::Result<Vec<OwnedVectorRow>>,
 {
-    let repo = normalize_repo_id(root);
-    let store = IndexStore::open(config.repo_db_path(&repo))?;
-    let index_version = store.current_index_version()?.saturating_add(1);
-    let extractor_version = indexer.version_stamp();
-    // If the backend's version stamp changed, disable fingerprint reuse
-    // so every matching file gets re-extracted even when its content hash
-    // is unchanged. Retain the old inventory for deleted-path removal.
-    // Without this, edits to
-    // `runtime/queries/**/tags.scm` or the extractor pipeline would leave
-    // stale symbol ids in the index until a full rebuild.
-    let stored_stamp = store.stored_extractor_version().unwrap_or_default();
+    reconcile_with(
+        config,
+        root,
+        indexer,
+        None,
+        Some(&mut build_symbol_vectors),
+        &[],
+        false,
+    )
+}
+
+#[tracing::instrument(level = "info", name = "ingest", skip_all, fields(root = %root.display()))]
+pub(crate) fn reconcile(
+    config: &AppConfig,
+    root: &Path,
+    indexer: &Indexer,
+    embedder: Option<&EmbedderSlot>,
+    changed: &[PathBuf],
+    event_only: bool,
+) -> anyhow::Result<CodeIndexOutcome> {
+    reconcile_with(config, root, indexer, embedder, None, changed, event_only)
+}
+
+fn reconcile_with(
+    config: &AppConfig,
+    root: &Path,
+    indexer: &Indexer,
+    embedder: Option<&EmbedderSlot>,
+    mut builder: Option<&mut VectorBuilder<'_>>,
+    changed: &[PathBuf],
+    event_only: bool,
+) -> anyhow::Result<CodeIndexOutcome> {
+    let root = root.canonicalize().context("canonicalize workspace root")?;
+    anyhow::ensure!(
+        root.is_dir(),
+        "workspace root is not a directory: {}",
+        root.display()
+    );
+    let repo = normalize_repo_id(&root);
+    let db_path = config.repo_db_path(&repo);
+    let _writer = IndexStore::lock_writer(&db_path)?;
+    let store = IndexStore::open(db_path)?;
+    let registry = indexer.registry_for(&root);
+    let stamp = indexer.version_stamp();
     let existing = store.file_fingerprints()?;
-    let no_reuse = FxHashMap::default();
-    let reusable = if stored_stamp == extractor_version {
-        &existing
+    let invalidate = store.stored_extractor_version()? != stamp;
+    let missing = if embedder.is_some() || builder.is_some() {
+        store.files_missing_vectors()?
     } else {
-        &no_reuse
+        FxHashSet::default()
     };
-
-    let registry = indexer.registry_for(root);
-
-    let (walked, indexed_languages) = walk_candidates(root, &registry);
+    let inventory = walk_candidates(&root, config, &registry)?;
+    let mut warnings = inventory.warnings;
+    let known: FxHashSet<_> = inventory
+        .files
+        .iter()
+        .map(|file| file.relative.clone())
+        .collect();
+    let mut known_vec: Vec<_> = known.iter().cloned().collect();
+    known_vec.sort_unstable();
+    let removed: Vec<_> = existing
+        .keys()
+        .filter(|path| !known.contains(*path))
+        .cloned()
+        .collect();
+    let resolve_all = !event_only
+        || changed.iter().any(|path| requires_full_reconcile(path))
+        || store
+            .get_meta("index_failures")?
+            .is_some_and(|failures| !failures.is_empty())
+        || !removed.is_empty()
+        || known.iter().any(|path| !existing.contains_key(path));
+    let graph = ImportContext {
+        known,
+        known_vec,
+        aliases: symslice_language_support::builtin_registry()
+            .get(symslice_language_support::TYPESCRIPT)
+            .map(|language| language.path_aliases(&root))
+            .unwrap_or_default(),
+        workspace_crates: symslice_language_support::packages::workspace_crates_from_root(&root),
+    };
+    let candidates: Vec<_> = inventory
+        .files
+        .into_iter()
+        .filter(|file| {
+            resolve_all
+                || invalidate
+                || missing.contains(&file.relative)
+                || changed
+                    .iter()
+                    .any(|path| root.join(&file.relative).starts_with(path))
+        })
+        .collect();
     let diagnostics = IngestDiagnostics::from_env();
-    let mut diagnostic_counts = PayloadCounts {
-        candidate_files: walked.len(),
-        input_bytes: walked.iter().map(|file| file.size_bytes).sum(),
+    let mut counts = PayloadCounts {
+        candidate_files: candidates.len(),
+        input_bytes: candidates.iter().map(|file| file.size).sum(),
         ..Default::default()
     };
-    diagnostics.record("extraction_start", None, diagnostic_counts);
+    diagnostics.record("extraction_start", None, counts);
 
-    let outcomes: Vec<FileOutcome> = walked
-        .into_par_iter()
-        .filter_map(|file| process_file(file, reusable, &registry, diagnostics))
-        .collect();
-
-    let mut warnings = Vec::new();
-    let mut seen_files: FxHashSet<String> =
-        FxHashSet::with_capacity_and_hasher(outcomes.len().max(existing.len()), Default::default());
-    let mut touched_files = Vec::new();
-    let mut updated_files = Vec::new();
-    let mut graph_sources: Vec<(String, String)> = Vec::new();
-    for outcome in outcomes {
-        match outcome {
-            FileOutcome::Unchanged(rel) => {
-                seen_files.insert(rel);
-            }
-            FileOutcome::Touched(fp) => {
-                seen_files.insert(fp.file_path.clone());
-                touched_files.push(fp);
-            }
-            FileOutcome::Updated { update, source } => {
-                if diagnostics.0 {
-                    diagnostic_counts.add(&source, &update.symbols);
+    let indexed_at = chrono::Utc::now().to_rfc3339();
+    let mut files_reindexed = 0;
+    let mut failures = Vec::new();
+    let mut embedding_failure = None;
+    store.write_index(&repo, &root, &indexed_at, 0, &stamp, &mut |writer| {
+        writer.remove_files(&removed)?;
+        writer.allow_future_import_targets()?;
+        std::thread::scope(|scope| -> anyhow::Result<()> {
+            let (send, receive) = mpsc::sync_channel(1);
+            let worker = scope.spawn(|| {
+                for batch in candidates.chunks(BATCH_FILES) {
+                    let parsed: Vec<_> = batch
+                        .par_iter()
+                        .map(|file| {
+                            let previous = (!invalidate)
+                                .then(|| existing.get(&file.relative))
+                                .flatten();
+                            process_file(
+                                &root,
+                                file,
+                                previous,
+                                missing.contains(&file.relative),
+                                resolve_all,
+                                &registry,
+                                &graph,
+                            )
+                        })
+                        .collect();
+                    if send.send(parsed).is_err() {
+                        break;
+                    }
                 }
-                seen_files.insert(update.file_path.clone());
-                graph_sources.push((update.file_path.clone(), source));
-                updated_files.push(update);
-            }
+                drop(send);
+            });
+            // Drop the receiver before joining even if a SQLite write fails.
+            let written = (|| -> anyhow::Result<()> {
+                for batch in receive {
+                    let mut embeds = Vec::new();
+                    for entry in batch {
+                        let entry = match entry {
+                            Ok(file) => file,
+                            Err(error) => {
+                                failures.push(format!("{error:#}"));
+                                continue;
+                            }
+                        };
+                        let path = &entry.fingerprint.file_path;
+                        if let Some(update) = entry.update {
+                            if entry.changed {
+                                writer.update_file(&update, &entry.reachability)?;
+                                files_reindexed += 1;
+                            }
+                            if entry.changed {
+                                counts.symbols += update.symbols.len();
+                                if diagnostics.0 {
+                                    counts.add(update.size_bytes as usize, &update.symbols);
+                                }
+                            }
+                            embeds.push(update);
+                        } else if entry.touched {
+                            writer.touch_file(&entry.fingerprint)?;
+                        }
+                        if let Some(edges) = entry.imports {
+                            writer.replace_imports(path, &edges)?;
+                        }
+                    }
+                    if !embeds.is_empty() {
+                        if let Some(builder) = builder.as_deref_mut() {
+                            writer.add_vectors(&builder(&repo, &embeds)?)?;
+                        } else if let Some(embedder) = embedder {
+                            embedding_failure = write_symbol_vectors(writer, embedder, &embeds)?
+                                .or(embedding_failure.take());
+                        }
+                    }
+                }
+                Ok(())
+            })();
+            worker
+                .join()
+                .map_err(|_| anyhow::anyhow!("index extraction worker panicked"))?;
+            written
+        })?;
+        if files_reindexed > 0 || !removed.is_empty() || invalidate {
+            writer.invalidate_dispatch_roots()?;
         }
-    }
-    diagnostics.record("extraction_end", None, diagnostic_counts);
+        if resolve_all {
+            let names =
+                symslice_language_support::packages::extract_package_names(&root.to_string_lossy());
+            writer.set_package_names(&names)?;
+        }
+        writer.record_incomplete_files(&failures.join("\n"))?;
+        Ok(failures.is_empty())
+    })?;
+    diagnostics.record("store_end", None, counts);
 
-    let total_indexed = seen_files.len();
-    let has_root_gitignore = root.join(".gitignore").exists();
-    if !has_root_gitignore && total_indexed >= GITIGNORE_WARNING_FILE_THRESHOLD {
+    let metadata = store.repo_metadata()?;
+    if metadata.file_count >= GITIGNORE_WARNING_FILE_THRESHOLD && !root.join(".gitignore").exists()
+    {
         warnings.push(IndexWarning {
             code: "NO_GITIGNORE",
+            message: format!("No .gitignore found at project root and {} files were indexed. Consider excluding generated or vendored files.", metadata.file_count),
+        });
+    }
+    if !failures.is_empty() {
+        warnings.push(IndexWarning {
+            code: "INDEX_FILES_FAILED",
             message: format!(
-                "No .gitignore found at project root and {total_indexed} files were indexed. Consider adding a .gitignore to exclude generated or vendored files."
+                "{} source files failed to index. Previous facts were retained where available. {}",
+                failures.len(),
+                failures
+                    .iter()
+                    .take(5)
+                    .cloned()
+                    .collect::<Vec<_>>()
+                    .join("; ")
             ),
         });
     }
-
-    if seen_files.is_empty() && !existing.is_empty() {
-        anyhow::bail!(
-            "empty_walk_guard_tripped: disk walk found zero files while index tracks {} existing files; refusing to delete the index",
-            existing.len()
-        );
+    if let Some(message) = embedding_failure {
+        warnings.push(IndexWarning {
+            code: "SEMANTIC_EMBED_SKIPPED",
+            message,
+        });
     }
-    let removed_files: Vec<String> = existing
+    if (files_reindexed > 0 || !removed.is_empty() || invalidate)
+        && let Err(error) = super::dispatch_cache::populate(&store)
+    {
+        tracing::debug!(?error, "dispatch roots cache population failed");
+    }
+    let languages_without_import_extractor = metadata
+        .languages
         .keys()
-        .filter(|path| !seen_files.contains(*path))
-        .cloned()
-        .collect();
-
-    let alias_map = symslice_language_support::builtin_registry()
-        .get(symslice_language_support::TYPESCRIPT)
-        .map(|l| l.path_aliases(root))
-        .unwrap_or_default();
-    let alias_ref = (!alias_map.is_empty()).then_some(&alias_map);
-    let workspace_crates = symslice_language_support::packages::workspace_crates_from_root(root);
-    let workspace_ref = (!workspace_crates.is_empty()).then_some(&workspace_crates);
-    // Resolution must see every file on disk (updated + touched + unchanged),
-    // otherwise an import from a new file to an unchanged file fails to
-    // resolve and drops the edge.
-    let known_paths: Vec<String> = seen_files.iter().cloned().collect();
-    diagnostics.record("dependency_graph_start", None, diagnostic_counts);
-    let dep_edges = dep_graph::build_dependency_graph_edges_full(
-        &graph_sources,
-        Some(&known_paths),
-        alias_ref,
-        workspace_ref,
-    );
-    diagnostics.record("dependency_graph_end", None, diagnostic_counts);
-
-    // Reachability edges: per-language structural extraction at ingest
-    // time. Replaces the file-scan augmentation passes that used to live
-    // in `symslice_analysis::dead_code::reachability`.
-    diagnostics.record("reachability_start", None, diagnostic_counts);
-    let reachability_edges = compute_reachability_edges_for_sources(&graph_sources, &registry);
-    diagnostics.record("reachability_end", None, diagnostic_counts);
-
-    let indexed_at = chrono::Utc::now().to_rfc3339();
-    diagnostics.record("vectors_start", None, diagnostic_counts);
-    let symbol_vectors = build_symbol_vectors(&repo, &updated_files)?;
-    diagnostics.record("vectors_end", None, diagnostic_counts);
-    diagnostics.record("store_start", None, diagnostic_counts);
-    store.apply_index_with_deps(
-        &repo,
-        root,
-        &indexed_at,
-        index_version,
-        &touched_files,
-        &updated_files,
-        &removed_files,
-        &symbol_vectors,
-        &dep_edges,
-        &reachability_edges,
-        &extractor_version,
-    )?;
-    diagnostics.record("store_end", None, diagnostic_counts);
-
-    // P3 perf fix: compute string-dispatch roots once at ingest end and
-    // persist to the `dispatch_roots` table. The detector's input is
-    // `(symbol set, file contents)` — both fingerprinted at ingest, so
-    // running it here amortises the ~8 s scan that used to fire on every
-    // `evaluate_quality dead_code` call. Best-effort: a failure here logs
-    // at debug and leaves the cache empty (dead_code falls back to the
-    // in-memory detector). We never block the ingest commit on it.
-    diagnostics.record("dispatch_roots_start", None, diagnostic_counts);
-    if let Err(error) = populate_dispatch_roots_cache(&store) {
-        tracing::debug!(
-            ?error,
-            "dispatch_roots cache population failed; using fallback"
-        );
-    }
-    diagnostics.record("dispatch_roots_end", None, diagnostic_counts);
-
-    let package_names =
-        symslice_language_support::packages::extract_package_names(&root.to_string_lossy());
-    if !package_names.is_empty() {
-        let _ = store.set_package_names(&package_names);
-    }
-
-    let metadata = store.repo_metadata()?;
-    let languages_without_import_extractor: Vec<String> = indexed_languages
-        .into_iter()
         .filter(|language| {
             !symslice_language_support::imports_orchestration::supports_import_extraction(language)
         })
+        .cloned()
         .collect();
-
-    let files_reindexed = updated_files.len();
-    let files_removed = removed_files.len();
     Ok(CodeIndexOutcome {
         summary: CodeIndexSummary {
             repo,
@@ -283,479 +355,311 @@ where
         warnings,
         delta: IngestDelta {
             files_reindexed,
-            files_removed,
+            files_removed: removed.len(),
+            symbols_extracted: counts.symbols,
         },
     })
 }
 
-/// Walk the workspace once, returning the set of on-disk files that carry a
-/// recognized language plus the sorted language-id set. Runs on the calling
-/// thread — cheap vs the per-file parse work that follows in parallel.
+struct Candidate {
+    relative: String,
+    size: u64,
+}
+
+struct Inventory {
+    files: Vec<Candidate>,
+    warnings: Vec<IndexWarning>,
+}
+
+pub(crate) fn is_workspace_path(root: &Path, path: &Path, storage: &Path) -> bool {
+    if path.starts_with(storage) {
+        return false;
+    }
+    let Ok(relative) = path.strip_prefix(root) else {
+        return false;
+    };
+    relative == Path::new(".git/info/exclude")
+        || !relative.components().any(|component| {
+            symslice_storage::db::SKIP_DIRS
+                .iter()
+                .any(|name| component.as_os_str() == *name)
+        })
+}
+
+fn requires_full_reconcile(path: &Path) -> bool {
+    matches!(
+        path.file_name().and_then(|name| name.to_str()),
+        Some(
+            ".gitignore" | ".ignore" | "exclude" | "tsconfig.json" | "jsconfig.json" | "Cargo.toml"
+        )
+    )
+}
+
 fn walk_candidates(
     root: &Path,
+    config: &AppConfig,
     registry: &LanguageRegistry,
-) -> (Vec<WalkedFile>, BTreeSet<String>) {
+) -> anyhow::Result<Inventory> {
+    let storage = config
+        .index_root()
+        .canonicalize()
+        .unwrap_or_else(|_| config.index_root().to_owned());
+    let workspace = root.to_owned();
     let walker = WalkBuilder::new(root)
         .hidden(false)
-        .git_ignore(true)
-        .git_global(true)
-        .git_exclude(true)
-        .filter_entry(|entry| {
-            if entry.file_type().is_some_and(|ft| ft.is_dir()) {
-                let name = entry.file_name().to_string_lossy();
-                return !symslice_storage::db::SKIP_DIRS
-                    .iter()
-                    .any(|skip| *skip == name);
-            }
-            true
-        })
+        .follow_links(false)
+        .filter_entry(move |entry| is_workspace_path(&workspace, entry.path(), &storage))
         .build();
-
     let mut files = Vec::new();
-    let mut languages: BTreeSet<String> = BTreeSet::new();
+    let mut skipped = BTreeSet::new();
     for result in walker {
-        let entry = match result {
-            Ok(entry) => entry,
-            Err(err) => {
-                tracing::warn!(error = %err, "walk error during code index");
-                continue;
-            }
-        };
-        if !entry.file_type().is_some_and(|ft| ft.is_file()) {
-            continue;
+        let entry = result.context("incomplete code index walk")?;
+        if let Some(error) = entry.error() {
+            anyhow::bail!(
+                "incomplete ignore rules for {}: {error}",
+                entry.path().display()
+            );
         }
         let path = entry.path();
-        let Some(lang) = registry.for_path(path) else {
+        if !entry.file_type().is_some_and(|kind| kind.is_file())
+            || registry.for_path(path).is_none()
+        {
             continue;
-        };
-        let language = lang.id().as_str().to_string();
-        languages.insert(language.clone());
-        let metadata = match entry.metadata() {
-            Ok(metadata) => metadata,
-            Err(err) => {
-                tracing::warn!(path = %path.display(), error = %err, "skipping file (metadata)");
+        }
+        let relative = match relative_path(root, path) {
+            Ok(path) => path,
+            Err(error) => {
+                skipped.insert(format!("{} ({error})", path.display()));
                 continue;
             }
         };
-        let Ok(relative_path) = to_repo_relative(path, root) else {
-            continue;
-        };
-        files.push(WalkedFile {
-            abs_path: path.to_path_buf(),
-            relative_path,
-            language,
-            size_bytes: metadata.len(),
-            modified_ns: modified_ns(&metadata.modified().unwrap_or(SystemTime::UNIX_EPOCH)),
-        });
-    }
-    (files, languages)
-}
-
-/// Process a single walked file on a worker thread: read bytes, hash, decide
-/// whether to re-extract, and return the resulting [`FileOutcome`].
-///
-/// Returns `None` on I/O failure — the file is silently dropped from the
-/// ingest, mirroring the pre-parallel behavior. Tracing warnings are emitted
-/// from the worker thread so they still end up in the structured log.
-fn process_file(
-    file: WalkedFile,
-    existing: &FxHashMap<String, FileFingerprint>,
-    registry: &LanguageRegistry,
-    diagnostics: IngestDiagnostics,
-) -> Option<FileOutcome> {
-    let bytes = match fs::read(&file.abs_path) {
-        Ok(bytes) => bytes,
-        Err(err) => {
-            tracing::warn!(path = %file.abs_path.display(), error = %err, "failed to read file");
-            return None;
-        }
-    };
-    let content_hash = blake3::hash(&bytes).to_hex().to_string();
-
-    if let Some(prev) = existing.get(&file.relative_path) {
-        if prev.size_bytes == file.size_bytes
-            && prev.modified_ns == file.modified_ns
-            && prev.content_hash == content_hash
-        {
-            // Fully unchanged — skip the SQL UPDATE entirely. Upstream
-            // records the path in `seen_files` via the `Unchanged` payload
-            // so the removed-files diff stays correct.
-            return Some(FileOutcome::Unchanged(file.relative_path));
-        }
-        if prev.content_hash == content_hash {
-            return Some(FileOutcome::Touched(FileFingerprint {
-                file_path: file.relative_path,
-                language: symslice_core::LanguageId::intern(&file.language),
-                size_bytes: file.size_bytes,
-                modified_ns: file.modified_ns,
-                content_hash,
-            }));
+        // If stat fails, keep the candidate so a read failure retains its old row.
+        let size = entry.metadata().map_or(0, |metadata| metadata.len());
+        let name = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or_default();
+        if skip_source(path, name, size) {
+            skipped.insert(relative);
+        } else {
+            files.push(Candidate { relative, size });
         }
     }
-
-    // Content differs (or never seen) — decode UTF-8 and extract symbols.
-    let source = String::from_utf8_lossy(&bytes).into_owned();
-    diagnostics.record(
-        "extract_file_start",
-        Some(&file.relative_path),
-        PayloadCounts {
-            files: 1,
-            source_bytes: source.len(),
-            ..Default::default()
-        },
-    );
-    let symbols = registry
-        .for_path(&file.abs_path)
-        .map(|lang| {
-            lang.extract_symbols(&file.relative_path, &source)
-                .unwrap_or_default()
+    let warnings = (!skipped.is_empty())
+        .then(|| IndexWarning {
+            code: "INDEX_FILES_SKIPPED",
+            message: format!(
+                "Skipped {} generated, oversized or unrepresentable source files. {}",
+                skipped.len(),
+                skipped
+                    .iter()
+                    .take(5)
+                    .cloned()
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
         })
-        .unwrap_or_default();
-    if diagnostics.0 {
-        let mut counts = PayloadCounts::default();
-        counts.add(&source, &symbols);
-        diagnostics.record("extract_file_end", Some(&file.relative_path), counts);
-    }
-    let update = IndexedFileUpdate {
-        file_path: file.relative_path,
-        language: symslice_core::LanguageId::intern(&file.language),
-        size_bytes: file.size_bytes,
-        modified_ns: file.modified_ns,
-        content_hash,
-        symbols,
-    };
-    Some(FileOutcome::Updated { update, source })
+        .into_iter()
+        .collect();
+    Ok(Inventory { files, warnings })
 }
 
-/// Run [`Language::reachability_edges`] over each `(path, source)` pair
-/// using the workspace registry; returns one entry per source file even
-/// when the language returned an empty edge set (so the storage write
-/// will clear stale rows for that file).
-fn compute_reachability_edges_for_sources(
-    sources: &[(String, String)],
-    registry: &LanguageRegistry,
-) -> Vec<(String, Vec<symslice_core::StructuralEdge>)> {
-    sources
-        .par_iter()
-        .map(|(path, content)| {
-            let edges = registry
-                .for_path(std::path::Path::new(path))
-                .map(|lang| lang.reachability_edges(content, path))
-                .unwrap_or_default();
-            (path.clone(), edges)
-        })
-        .collect()
-}
-
-/// Compute string-dispatch root signals from the freshly-committed index
-/// and persist them to the `dispatch_roots` cache. The algorithm mirrors
-/// `symslice_analysis::dead_code::reachability::detect_string_dispatch_signals`
-/// but at ingest time so consumers can query in O(rows) instead of
-/// re-scanning every file body on every call.
-fn populate_dispatch_roots_cache(store: &IndexStore) -> anyhow::Result<()> {
-    let symbols = store.all_symbols_for_analysis()?;
-    if symbols.is_empty() {
-        store.replace_dispatch_roots(&[])?;
-        return Ok(());
-    }
-    let file_contents = store.all_file_contents()?;
-    let roots = compute_dispatch_roots(&symbols, &file_contents);
-    store.replace_dispatch_roots(&roots)?;
-    Ok(())
-}
-
-/// Detect symbol names that appear as string literals in 2+ *other* files
-/// (`strong`) or exactly one other file (`weak`). Skips test files for both
-/// definitions and referrers — test code is entry-only by construction and
-/// should not promote a prod symbol to a live root.
-fn compute_dispatch_roots(
-    symbols: &[symslice_storage::storage::AnalysisSymbol],
-    file_contents: &[(String, String)],
-) -> Vec<DispatchRoot> {
-    let is_dispatchable = |kind: &str| {
-        matches!(
-            kind.to_ascii_lowercase().as_str(),
-            "function" | "method" | "class" | "struct" | "trait" | "enum"
+fn skip_source(path: &Path, name: &str, size: u64) -> bool {
+    size > MAX_SOURCE_BYTES
+        || name.contains(".min.")
+        || matches!(
+            name,
+            "package-lock.json"
+                | "composer.lock"
+                | "Cargo.lock"
+                | "bun.lock"
+                | "pnpm-lock.yaml"
+                | "yarn.lock"
+                | "uv.lock"
+                | "Pipfile.lock"
         )
+        || size > 256 * 1024
+            && (matches!(
+                path.extension().and_then(|ext| ext.to_str()),
+                Some("json" | "yaml" | "yml")
+            ) || path.components().any(|component| {
+                matches!(
+                    component.as_os_str().to_str(),
+                    Some("fixtures" | "testdata")
+                )
+            }))
+}
+
+struct ImportContext {
+    known: FxHashSet<String>,
+    known_vec: Vec<String>,
+    aliases: FxHashMap<String, Vec<String>>,
+    workspace_crates: FxHashMap<String, String>,
+}
+
+struct ParsedFile {
+    fingerprint: FileFingerprint,
+    touched: bool,
+    changed: bool,
+    update: Option<IndexedFileUpdate>,
+    imports: Option<Vec<(String, String, FactQuality)>>,
+    reachability: Vec<StructuralEdge>,
+}
+
+fn process_file(
+    root: &Path,
+    file: &Candidate,
+    previous: Option<&FileFingerprint>,
+    missing_vectors: bool,
+    resolve_all: bool,
+    registry: &LanguageRegistry,
+    graph: &ImportContext,
+) -> anyhow::Result<ParsedFile> {
+    let path = &file.relative;
+    let (source, metadata) = read_source(root, path).with_context(|| format!("read {path}"))?;
+    let language = registry
+        .for_path(Path::new(path))
+        .with_context(|| format!("identify {path}"))?;
+    let fingerprint = FileFingerprint {
+        file_path: path.clone(),
+        language: language.id(),
+        size_bytes: source.len() as u64,
+        modified_ns: metadata
+            .modified()
+            .ok()
+            .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+            .map_or(0, |duration| duration.as_nanos() as u64),
+        content_hash: blake3::hash(source.as_bytes()).to_hex().to_string(),
     };
-    let is_test = symslice_language_support::is_test_file;
-
-    // (name, defining_file) → tracked. `name_to_defs[name]` lists every
-    // file that defines a dispatchable symbol with this name.
-    let mut name_to_defs: FxHashMap<&str, FxHashSet<&str>> = FxHashMap::default();
-    for symbol in symbols {
-        if !is_dispatchable(&symbol.kind) {
-            continue;
+    let changed = previous.is_none_or(|old| {
+        old.content_hash != fingerprint.content_hash || old.language != fingerprint.language
+    });
+    let touched = previous.is_some_and(|old| {
+        old.modified_ns != fingerprint.modified_ns || old.size_bytes != fingerprint.size_bytes
+    });
+    let mut update = None;
+    let mut reachability = Vec::new();
+    if changed || missing_vectors {
+        let symbols = language
+            .extract_symbols(path, &source)
+            .with_context(|| format!("extract {path}"))?;
+        let payload = symbols
+            .iter()
+            .map(|symbol| {
+                std::mem::size_of_val(symbol)
+                    + symbol.id.capacity()
+                    + symbol.file_path.capacity()
+                    + symbol.qualified_name.capacity()
+                    + symbol.name.capacity()
+                    + symbol.signature.capacity()
+                    + symbol.summary.capacity()
+                    + symbol.source_text.capacity()
+                    + symbol.source_hash.capacity()
+            })
+            .sum::<usize>();
+        if payload > MAX_INDEX_PAYLOAD {
+            return Err(std::io::Error::new(
+                ErrorKind::FileTooLarge,
+                "extracted symbol payload exceeds 4 MiB",
+            ))
+            .with_context(|| format!("extract {path}"));
         }
-        if symbol.name.len() < 3 {
-            continue;
+        if changed {
+            reachability = language.reachability_edges(&source, path);
         }
-        if is_test(&symbol.file_path) {
-            continue;
-        }
-        name_to_defs
-            .entry(symbol.name.as_str())
-            .or_default()
-            .insert(symbol.file_path.as_str());
-    }
-    if name_to_defs.is_empty() {
-        return Vec::new();
-    }
-
-    // (defining_file, name) → set of *other* files that mention the name in
-    // a string literal. The dead_code detector's `STRING_DISPATCH_STRONG_REFS=2`
-    // is the strong threshold.
-    let mut referrers: FxHashMap<(&str, &str), FxHashSet<&str>> = FxHashMap::default();
-    for (file, content) in file_contents {
-        if is_test(file) {
-            continue;
-        }
-        for token in iter_string_literal_identifiers_local(content) {
-            if let Some(defining_files) = name_to_defs.get(token) {
-                for def in defining_files {
-                    if *def != file.as_str() {
-                        referrers
-                            .entry((*def, token))
-                            .or_default()
-                            .insert(file.as_str());
-                    }
-                }
-            }
-        }
-    }
-
-    const STRONG_REFS: usize = 2;
-    let mut out = Vec::with_capacity(referrers.len());
-    for ((file, name), refs) in referrers {
-        let strength = if refs.len() >= STRONG_REFS {
-            DispatchStrength::Strong
-        } else {
-            DispatchStrength::Weak
-        };
-        out.push(DispatchRoot {
-            file_path: file.to_string(),
-            symbol_name: name.to_string(),
-            strength,
+        update = Some(IndexedFileUpdate {
+            file_path: path.clone(),
+            language: fingerprint.language,
+            size_bytes: fingerprint.size_bytes,
+            modified_ns: fingerprint.modified_ns,
+            content_hash: fingerprint.content_hash.clone(),
+            symbols,
         });
     }
-    out
-}
-
-/// Local copy of the string-literal identifier scanner. Mirrors
-/// `symslice_analysis::dead_code::reachability::iter_string_literal_identifiers`
-/// — kept private here to avoid a dep cycle (engine → analysis → engine).
-/// False negatives are fine; the heuristic is additive.
-fn iter_string_literal_identifiers_local(source: &str) -> Vec<&str> {
-    let bytes = source.as_bytes();
-    let mut out = Vec::new();
-    let mut i = 0;
-    while i < bytes.len() {
-        let b = bytes[i];
-        if b == b'"' || b == b'\'' {
-            let quote = b;
-            i += 1;
-            let start = i;
-            while i < bytes.len() && bytes[i] != quote {
-                if bytes[i] == b'\\' && i + 1 < bytes.len() {
-                    i += 2;
-                    continue;
-                }
-                if bytes[i] == b'\n' {
-                    break;
-                }
-                i += 1;
-            }
-            let literal = &source[start..i.min(bytes.len())];
-            // Walk runs of `[A-Za-z0-9_]` inside the literal.
-            let lb = literal.as_bytes();
-            let mut j = 0;
-            while j < lb.len() {
-                let c = lb[j];
-                let is_id_start = c.is_ascii_alphabetic() || c == b'_';
-                if is_id_start {
-                    let s = j;
-                    while j < lb.len() && (lb[j].is_ascii_alphanumeric() || lb[j] == b'_') {
-                        j += 1;
-                    }
-                    if j - s >= 3 {
-                        out.push(&literal[s..j]);
-                    }
-                } else {
-                    j += 1;
-                }
-            }
-            if i < bytes.len() {
-                i += 1;
-            }
-        } else {
-            i += 1;
-        }
-    }
-    out
-}
-
-fn modified_ns(time: &SystemTime) -> u64 {
-    time.duration_since(UNIX_EPOCH)
-        .map(|duration| duration.as_nanos() as u64)
-        .unwrap_or_default()
-}
-
-#[derive(Debug, Clone)]
-pub struct DeltaReindexStats {
-    pub files_processed: usize,
-    pub files_removed: usize,
-    pub symbols_extracted: usize,
-}
-
-pub fn reindex_files(
-    _config: &AppConfig,
-    root: &Path,
-    repo: &str,
-    store: &IndexStore,
-    indexer: &Arc<Indexer>,
-    changed_paths: &[std::path::PathBuf],
-) -> anyhow::Result<DeltaReindexStats> {
-    let index_version = store.current_index_version()?.saturating_add(1);
-    let extractor_version = indexer.version_stamp();
-    let registry = indexer.registry_for(root);
-
-    #[derive(Default)]
-    struct DeltaBuckets {
-        updated: Vec<IndexedFileUpdate>,
-        removed: Vec<String>,
-        graph_sources: Vec<(String, String)>,
-        symbols_extracted: usize,
-    }
-
-    impl DeltaBuckets {
-        fn merge(mut self, other: Self) -> Self {
-            self.updated.extend(other.updated);
-            self.removed.extend(other.removed);
-            self.graph_sources.extend(other.graph_sources);
-            self.symbols_extracted += other.symbols_extracted;
-            self
-        }
-    }
-
-    let buckets: DeltaBuckets = changed_paths
-        .par_iter()
-        .filter_map(|abs_path| reindex_single(abs_path, root, &registry))
-        .fold(DeltaBuckets::default, |mut acc, outcome| {
-            match outcome {
-                ReindexOutcome::Removed(rel) => acc.removed.push(rel),
-                ReindexOutcome::Updated { update, source } => {
-                    acc.symbols_extracted += update.symbols.len();
-                    acc.graph_sources.push((update.file_path.clone(), source));
-                    acc.updated.push(update);
-                }
-            }
-            acc
+    let imports = (changed || resolve_all).then(|| {
+        dep_graph::resolve_file_imports(
+            path,
+            &source,
+            &graph.known,
+            &graph.known_vec,
+            (!graph.aliases.is_empty()).then_some(&graph.aliases),
+            (!graph.workspace_crates.is_empty()).then_some(&graph.workspace_crates),
+        )
+    });
+    let edge_bytes = imports
+        .iter()
+        .flatten()
+        .map(|(from, to, _)| {
+            std::mem::size_of::<(String, String, FactQuality)>() + from.capacity() + to.capacity()
         })
-        .reduce(DeltaBuckets::default, DeltaBuckets::merge);
-
-    let alias_map = symslice_language_support::builtin_registry()
-        .get(symslice_language_support::TYPESCRIPT)
-        .map(|l| l.path_aliases(root))
-        .unwrap_or_default();
-    let alias_ref = (!alias_map.is_empty()).then_some(&alias_map);
-    let workspace_crates = symslice_language_support::packages::workspace_crates_from_root(root);
-    let workspace_ref = (!workspace_crates.is_empty()).then_some(&workspace_crates);
-    // Derive the known-path set from the existing index plus any new/changed
-    // files, minus the ones being removed. Resolution needs the full picture
-    // so edges from changed files to unchanged neighbors still bind.
-    let mut known_paths: Vec<String> = store
-        .file_fingerprints()
-        .map(|fps| fps.into_keys().collect())
-        .unwrap_or_default();
-    let removed_set: FxHashSet<&str> = buckets.removed.iter().map(String::as_str).collect();
-    known_paths.retain(|p| !removed_set.contains(p.as_str()));
-    for update in &buckets.updated {
-        if !known_paths.iter().any(|p| p == &update.file_path) {
-            known_paths.push(update.file_path.clone());
-        }
-    }
-    let dep_edges = dep_graph::build_dependency_graph_edges_full(
-        &buckets.graph_sources,
-        Some(&known_paths),
-        alias_ref,
-        workspace_ref,
+        .sum::<usize>()
+        + reachability
+            .iter()
+            .map(|edge| {
+                std::mem::size_of::<StructuralEdge>()
+                    + edge.source_file.capacity()
+                    + edge.target_file.as_ref().map_or(0, String::capacity)
+                    + edge.target_symbol.as_ref().map_or(0, String::capacity)
+            })
+            .sum::<usize>();
+    anyhow::ensure!(
+        edge_bytes <= MAX_INDEX_PAYLOAD,
+        "extract {path}: graph payload exceeds 4 MiB"
     );
-
-    let reachability_edges =
-        compute_reachability_edges_for_sources(&buckets.graph_sources, &registry);
-
-    let indexed_at = chrono::Utc::now().to_rfc3339();
-    store.apply_index_with_deps(
-        repo,
-        root,
-        &indexed_at,
-        index_version,
-        &[],
-        &buckets.updated,
-        &buckets.removed,
-        &[],
-        &dep_edges,
-        &reachability_edges,
-        &extractor_version,
-    )?;
-
-    Ok(DeltaReindexStats {
-        files_processed: buckets.updated.len(),
-        files_removed: buckets.removed.len(),
-        symbols_extracted: buckets.symbols_extracted,
+    Ok(ParsedFile {
+        fingerprint,
+        changed,
+        touched,
+        update,
+        imports,
+        reachability,
     })
 }
 
-enum ReindexOutcome {
-    Removed(String),
-    Updated {
-        update: IndexedFileUpdate,
-        source: String,
-    },
-}
-
-fn reindex_single(
-    abs_path: &Path,
-    root: &Path,
-    registry: &LanguageRegistry,
-) -> Option<ReindexOutcome> {
-    let relative_path = to_repo_relative(abs_path, root).ok()?;
-
-    if !abs_path.exists() {
-        return Some(ReindexOutcome::Removed(relative_path));
+fn write_symbol_vectors(
+    writer: &IndexWrite<'_>,
+    embedder: &EmbedderSlot,
+    files: &[IndexedFileUpdate],
+) -> anyhow::Result<Option<String>> {
+    let symbols: Vec<_> = files.iter().flat_map(|file| &file.symbols).collect();
+    if symbols.is_empty() {
+        return Ok(None);
     }
-
-    let metadata = fs::metadata(abs_path).ok()?;
-    if !metadata.is_file() {
-        return None;
-    }
-    let lang = registry.for_path(abs_path)?;
-    let language = lang.id().as_str().to_string();
-
-    let size_bytes = metadata.len();
-    let mod_ns = modified_ns(&metadata.modified().unwrap_or(SystemTime::UNIX_EPOCH));
-
-    let bytes = match fs::read(abs_path) {
-        Ok(b) => b,
-        Err(err) => {
-            tracing::warn!(path = %abs_path.display(), error = %err, "failed to read");
-            return None;
-        }
+    let embedder = match embedder.get() {
+        Ok(model) => model,
+        Err(error) => return Ok(Some(error.to_owned())),
     };
-    let content_hash = blake3::hash(&bytes).to_hex().to_string();
-    let source = String::from_utf8_lossy(&bytes).into_owned();
-    let symbols = lang
-        .extract_symbols(&relative_path, &source)
-        .unwrap_or_default();
-    Some(ReindexOutcome::Updated {
-        update: IndexedFileUpdate {
-            file_path: relative_path,
-            language: symslice_core::LanguageId::intern(&language),
-            size_bytes,
-            modified_ns: mod_ns,
-            content_hash,
-            symbols,
-        },
-        source,
-    })
+    for batch in symbols.chunks(128) {
+        let texts: Vec<_> = batch
+            .iter()
+            .map(|symbol| {
+                symbol_chunk_text(
+                    symbol.kind.as_str(),
+                    &symbol.name,
+                    &symbol.signature,
+                    &symbol.summary,
+                    &symbol.source_text,
+                )
+            })
+            .collect();
+        let vectors = match embedder.encode(&texts) {
+            Ok(vectors) if vectors.len() == batch.len() => vectors,
+            Ok(_) => return Ok(Some("embedder returned incomplete coverage".to_owned())),
+            Err(error) => return Ok(Some(error.to_string())),
+        };
+        let rows: Vec<_> = batch
+            .iter()
+            .zip(vectors)
+            .map(|(symbol, embedding)| OwnedVectorRow {
+                stable_id: symbol.id.clone(),
+                embedding,
+            })
+            .collect();
+        writer.add_vectors(&rows)?;
+    }
+    Ok(None)
 }
+
+#[cfg(test)]
+#[path = "code_index_tests.rs"]
+mod tests;

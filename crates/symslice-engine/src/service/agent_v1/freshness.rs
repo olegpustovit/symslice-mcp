@@ -129,7 +129,7 @@ pub(super) fn annotate(
     response: Value,
 ) -> Value {
     let status = svc.reindex_states().get_status(repo);
-    if !status.reindex_in_progress {
+    if !status.index_stale {
         return response;
     }
     if query_intersects_in_flight(touched, &status.files_in_flight) {
@@ -154,7 +154,7 @@ fn annotate_with(
 /// Empty touched falls back to true so callers that can't compute a hint
 /// still receive warnings.
 fn query_intersects_in_flight(touched: &[String], in_flight: &[String]) -> bool {
-    if touched.is_empty() {
+    if touched.is_empty() || in_flight.is_empty() {
         return true;
     }
     for t in touched {
@@ -175,10 +175,11 @@ fn annotate_status(
     touched: &[String],
     mut response: Value,
 ) -> Value {
-    if !status.reindex_in_progress {
+    if !status.index_stale {
         return response;
     }
-    let intersects = query_intersects_in_flight(touched, &status.files_in_flight);
+    let intersects = status.reindex_error.is_some()
+        || query_intersects_in_flight(touched, &status.files_in_flight);
     let Value::Object(ref mut body) = response else {
         return response;
     };
@@ -194,7 +195,8 @@ fn annotate_status(
         if let Value::Array(arr) = warnings {
             arr.push(json!({
                 "code": "STALE_DATA_WARNING",
-                "message": "reindex in progress; results may reflect a previous index state.",
+                "message": if status.reindex_in_progress { "reindex in progress; results may reflect a previous index state." } else { "index reconciliation is incomplete; results may reflect a previous index state." },
+                "reindex_error": status.reindex_error,
                 "indexing_repo": repo,
                 "indexing_started_ago_ms": status.stale_since_ms,
                 "files_in_flight": files_in_flight,
@@ -224,6 +226,18 @@ mod tests {
             reindex_error: None,
             reindex_failures: None,
         }
+    }
+
+    #[test]
+    fn unknown_paths_warn_for_scoped_calls_and_failures() {
+        let states = ReindexStateManager::new();
+        let touched = ["sixth.ts".to_owned()];
+        states.mark_reindex_start("r", &[]);
+        let response = annotate_with(&states, "r", &touched, json!({}));
+        assert_eq!(response["warnings"][0]["code"], "STALE_DATA_WARNING");
+        states.mark_watcher_error("r", "injected error");
+        let response = annotate_with(&states, "r", &touched, json!({}));
+        assert_eq!(response["warnings"][0]["reindex_error"], "injected error");
     }
 
     #[test]

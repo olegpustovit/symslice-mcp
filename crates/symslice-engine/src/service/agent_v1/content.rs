@@ -72,10 +72,6 @@ impl CodeService {
             .map(|m| m.file_size_bytes)
             .unwrap_or(0);
         match self.retrieve_symbol(store, sym_id, opts.verify, opts.context_lines) {
-            Ok(sym) if sym.source_drift == Some(true) => Ok(err_item(
-                "STALE_ID",
-                "Symbol source changed on disk; retry after reindex before using indexed offsets.",
-            )),
             Ok(sym) => {
                 let mut o = serde_json::to_value(&sym)?;
                 if let Some(obj) = o.as_object_mut() {
@@ -181,9 +177,8 @@ impl CodeService {
             Ok(r) => r,
             Err(e) => return Ok(err_item("INTERNAL", &format!("root_path: {e}"))),
         };
-        let abs = root.join(path);
-        let source = match std::fs::read_to_string(&abs) {
-            Ok(s) => s,
+        let source = match symslice_storage::source_file::read_source(&root, path) {
+            Ok((s, _)) => s,
             Err(e) => {
                 return Ok(err_item("READ_FAILED", &format!("read {path}: {e}")));
             }
@@ -385,6 +380,13 @@ impl CodeService {
                     returned_bytes += item_bytes;
                     if let Some(obj) = item.as_object_mut() {
                         obj.insert("read_scope".to_string(), json!(scope));
+                    }
+                    if item["source_drift"] == true {
+                        warnings.push(json!({
+                            "code": "LIVE_SOURCE",
+                            "message": "Returned the live file content because the indexed fingerprint is behind.",
+                            "ref": item["ref"],
+                        }));
                     }
                     if scope == "file_full" && item_bytes > TOKEN_HEAVY_READ_BYTES {
                         warnings.push(token_heavy_read_warning(pref, item_bytes));

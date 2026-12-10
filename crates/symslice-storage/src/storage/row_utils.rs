@@ -43,9 +43,9 @@ pub(crate) fn search_symbol_from_row(row: &Row<'_>, score: f64) -> rusqlite::Res
     })
 }
 
-/// Materialize a `SymbolRecord` from a row whose 0..=10 columns are:
+/// Materialize a `SymbolRecord` from a row whose 0..=11 columns are:
 /// `id, kind, extraction_tier, file_path, start_line, end_line, start_byte,
-/// end_byte, source_hash, source_text, file_size_bytes`.
+/// end_byte, source_hash, source_text, file_size_bytes, file content hash`.
 pub(crate) fn symbol_record_from_row(
     row: &Row<'_>,
     root_path: &std::path::Path,
@@ -62,6 +62,7 @@ pub(crate) fn symbol_record_from_row(
         source_hash: row.get(8)?,
         stored_source: row.get(9)?,
         file_size_bytes: row.get::<_, i64>(10)? as u64,
+        file_hash: row.get(11)?,
         root_path: root_path.to_path_buf(),
     })
 }

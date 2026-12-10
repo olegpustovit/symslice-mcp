@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use rusqlite::{Transaction, params};
+use rusqlite::{OptionalExtension, Transaction, TransactionBehavior, params};
 
 use crate::config::SCHEMA_VERSION;
 use crate::storage::vector_index::{self, Domain, OwnedVectorRow};
@@ -22,12 +22,22 @@ impl DocStore {
         section_vectors: &[OwnedVectorRow],
     ) -> anyhow::Result<()> {
         let mut conn = self.open_connection()?;
-        let tx = conn.transaction()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         Self::delete_removed_docs(&tx, removed_files)?;
         for file in updated_files {
             Self::replace_updated_doc_file(&tx, file)?;
         }
         Self::upsert_section_vectors(&tx, section_vectors)?;
+        let previous: u32 = tx
+            .query_row("SELECT index_version FROM repo_info LIMIT 1", [], |row| {
+                row.get(0)
+            })
+            .optional()?
+            .unwrap_or(0);
+        let index_version = previous
+            .checked_add(1)
+            .ok_or_else(|| anyhow::anyhow!("doc index generation exhausted"))?
+            .max(index_version);
         Self::reset_doc_repo_info(&tx, repo, root_path, indexed_at, index_version)?;
         tx.commit()?;
         Ok(())

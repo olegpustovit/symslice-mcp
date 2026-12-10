@@ -8,7 +8,6 @@
 //! reading them into memory so a 30 MB `model.safetensors` doesn't cost us
 //! 100 ms on every regex query.
 
-use std::fs;
 use std::path::Path;
 
 use ignore::WalkBuilder;
@@ -16,7 +15,8 @@ use regex::Regex;
 use serde_json::{Value, json};
 
 use crate::service::CodeService;
-use crate::service::helpers::{normalize_search_scope, to_repo_relative};
+use crate::service::helpers::normalize_search_scope;
+use symslice_storage::source_file::{read_source_limited, relative_path};
 
 /// Hard cap on individual file size for text search. Anything above this is
 /// treated as binary regardless of contents: loading a multi-MB blob into a
@@ -34,28 +34,6 @@ fn path_is_excluded(path: &str, exclude: &[String]) -> bool {
     exclude
         .iter()
         .any(|pattern| path.starts_with(pattern) || path.contains(pattern))
-}
-
-/// Read the file as text, returning `None` for anything that looks binary or
-/// is too large to scan cheaply. Does a cheap size probe, a null-byte sniff on
-/// the header, and only then pays the full read + UTF-8 validation. IO errors
-/// (unreadable file, permission denied) collapse to `None` so the walker
-/// skips them silently.
-fn read_text_file(path: &Path) -> Option<String> {
-    let meta = fs::metadata(path).ok()?;
-    if !meta.is_file() {
-        return None;
-    }
-    if meta.len() > MAX_TEXT_FILE_BYTES {
-        return None;
-    }
-
-    let bytes = fs::read(path).ok()?;
-    let head = &bytes[..bytes.len().min(BINARY_SNIFF_BYTES)];
-    if head.contains(&0u8) {
-        return None;
-    }
-    String::from_utf8(bytes).ok()
 }
 
 fn scope_matches(rel: &str, scope: Option<&str>) -> bool {
@@ -226,13 +204,13 @@ impl CodeService {
         // Deterministic path order — matches prior retrieval-test ordering
         // (e.g. `include/` before `src/`). `ignore::Walk` itself is not
         // guaranteed to be sorted, so we collect-then-sort rather than stream.
-        let mut files: Vec<(String, std::path::PathBuf)> = Vec::new();
+        let mut files = Vec::new();
         for entry in build_walker(root).flatten() {
             if !entry.file_type().is_some_and(|ft| ft.is_file()) {
                 continue;
             }
             let path = entry.path();
-            let rel = match to_repo_relative(path, root) {
+            let rel = match relative_path(root, path) {
                 Ok(r) => r,
                 Err(_) => continue,
             };
@@ -242,15 +220,18 @@ impl CodeService {
             if path_is_excluded(&rel, exclude) {
                 continue;
             }
-            files.push((rel, path.to_path_buf()));
+            files.push(rel);
         }
-        files.sort_by(|a, b| a.0.cmp(&b.0));
+        files.sort_unstable();
 
-        for (rel, path) in files {
+        for rel in files {
             crate::rpc::check_cancelled()?;
-            let Some(content) = read_text_file(&path) else {
+            let Ok((content, _)) = read_source_limited(root, &rel, MAX_TEXT_FILE_BYTES) else {
                 continue;
             };
+            if content.as_bytes()[..content.len().min(BINARY_SNIFF_BYTES)].contains(&0) {
+                continue;
+            }
             bytes_scanned = bytes_scanned.saturating_add(content.len() as u64);
             files_scanned += 1;
             let lines: Vec<&str> = content.lines().collect();

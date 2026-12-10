@@ -11,7 +11,6 @@ mod semantic;
 use serde_json::{Value, json};
 
 use crate::service::agent_v1::args::SearchCatalogArgs;
-use crate::service::agent_v1::util::{search_hit_section, search_hit_symbol};
 use crate::service::agent_v1::validate::ValidatedArgs;
 use crate::service::agent_v1::warnings;
 use crate::service::helpers::{ToolError, ToolErrorCategory, index_error};
@@ -505,14 +504,13 @@ impl CodeService {
                 );
                 fuzzy_applied = !lane.is_empty();
                 for s in lane {
-                    let body = if want_body {
-                        self.symbol_body_with_context(store, &s.id, ctx_lines)
-                            .ok()
-                            .flatten()
-                    } else {
-                        None
-                    };
-                    fuzzy_items.push(search_hit_symbol(&args.source_id, &s, body.as_deref()));
+                    fuzzy_items.push(self.checked_symbol_hit(
+                        store,
+                        &args.source_id,
+                        &s,
+                        want_body,
+                        ctx_lines,
+                    ));
                 }
             } else if auto_fuzzy {
                 // Zero BM25 hits + explicit threshold → promote fuzzy rows
@@ -529,14 +527,13 @@ impl CodeService {
                 ) > 0;
             }
             for s in symbols {
-                let body = if want_body {
-                    self.symbol_body_with_context(store, &s.id, ctx_lines)
-                        .ok()
-                        .flatten()
-                } else {
-                    None
-                };
-                items.push(search_hit_symbol(&args.source_id, &s, body.as_deref()));
+                items.push(self.checked_symbol_hit(
+                    store,
+                    &args.source_id,
+                    &s,
+                    want_body,
+                    ctx_lines,
+                ));
             }
         }
         Ok(CodeSideStats {
@@ -577,14 +574,13 @@ impl CodeService {
             )
             .map_err(index_error)?;
         for sec in sections {
-            let body = if want_body {
-                self.section_body_with_context(store, &sec.id, ctx_lines)
-                    .ok()
-                    .flatten()
-            } else {
-                None
-            };
-            items.push(search_hit_section(&args.source_id, &sec, body.as_deref()));
+            items.push(self.checked_section_hit(
+                store,
+                &args.source_id,
+                &sec,
+                want_body,
+                ctx_lines,
+            ));
         }
         Ok(())
     }

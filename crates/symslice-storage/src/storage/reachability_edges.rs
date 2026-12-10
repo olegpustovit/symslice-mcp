@@ -133,23 +133,17 @@ pub fn all_edges_for_kinds(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::db;
-
-    fn open_in_memory() -> Connection {
-        let conn = Connection::open_in_memory().unwrap();
-        conn.execute_batch(db::REPO_INFO_DDL).unwrap();
-        conn.execute_batch(
-            "CREATE TABLE files (file_path TEXT PRIMARY KEY, language TEXT NOT NULL, \
-                size_bytes INTEGER NOT NULL, modified_ns INTEGER NOT NULL, content_hash TEXT NOT NULL);",
-        )
-        .unwrap();
-        super::super::migrations::apply_code_index_migrations(&conn).unwrap();
-        conn
+    fn open_test_db() -> (tempfile::TempDir, Connection) {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("index.sqlite3");
+        super::super::IndexStore::open(path.clone()).unwrap();
+        let conn = crate::db::open_rw(&path).unwrap();
+        (folder, conn)
     }
 
     #[test]
     fn replace_then_query() {
-        let conn = open_in_memory();
+        let (_folder, conn) = open_test_db();
         // files table needs entries because of FK.
         conn.execute("INSERT INTO files VALUES ('a.rs','rust',0,0,'x')", [])
             .unwrap();
@@ -176,7 +170,7 @@ mod tests {
 
     #[test]
     fn replace_overwrites_previous_set() {
-        let conn = open_in_memory();
+        let (_folder, conn) = open_test_db();
         conn.execute("INSERT INTO files VALUES ('a.rs','rust',0,0,'x')", [])
             .unwrap();
         replace_edges_for_file(

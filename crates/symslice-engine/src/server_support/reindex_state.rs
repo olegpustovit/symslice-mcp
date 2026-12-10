@@ -67,6 +67,7 @@ struct RepoInner {
     consecutive_failures: u32,
     deferred_generation: u64,
     last_error: Option<String>,
+    watcher_error: Option<String>,
     /// `true` when the repo is "fresh" (event is set).
     event_set: bool,
 }
@@ -99,6 +100,7 @@ impl RepoReindexState {
                 consecutive_failures: 0,
                 deferred_generation: 0,
                 last_error: None,
+                watcher_error: None,
                 event_set: true, // fresh by default
             }),
             cvar: Condvar::new(),
@@ -176,6 +178,7 @@ impl ReindexStateManager {
         inner.files_in_flight.clear();
         inner.consecutive_failures = 0;
         inner.last_error = None;
+        inner.watcher_error = None;
         inner.event_set = true;
         state.cvar.notify_all();
     }
@@ -196,6 +199,17 @@ impl ReindexStateManager {
         state.cvar.notify_all();
     }
 
+    /// An unhealthy watcher makes the inventory uncertain immediately.
+    pub(crate) fn mark_watcher_error(&self, repo: &str, error: &str) {
+        let state = self.get_state(repo);
+        let mut inner = state.inner.lock();
+        inner.stale_since.get_or_insert_with(Instant::now);
+        inner.watcher_error = Some(error.to_owned());
+        inner.reindexing = false;
+        inner.event_set = true;
+        state.cvar.notify_all();
+    }
+
     /// Return a snapshot of the repo's reindex status.
     ///
     /// Error and failure count are only exposed when `consecutive_failures >= 2`.
@@ -210,7 +224,7 @@ impl ReindexStateManager {
         let (reindex_error, reindex_failures) = if inner.consecutive_failures >= 2 {
             (inner.last_error.clone(), Some(inner.consecutive_failures))
         } else {
-            (None, None)
+            (inner.watcher_error.clone(), None)
         };
 
         ReindexStatus {
@@ -283,12 +297,15 @@ impl ReindexStateManager {
         let waited_ms = start.elapsed().as_millis() as u64;
 
         // Event is set. Check if persistent failure.
-        if inner.consecutive_failures >= 2 {
+        if inner.consecutive_failures >= 2 || inner.watcher_error.is_some() {
             return WaitResult {
                 fresh: false,
                 waited_ms,
                 reason: Some("reindex_failed".to_string()),
-                reindex_error: inner.last_error.clone(),
+                reindex_error: inner
+                    .watcher_error
+                    .clone()
+                    .or_else(|| inner.last_error.clone()),
                 reindex_failures: Some(inner.consecutive_failures),
             };
         }

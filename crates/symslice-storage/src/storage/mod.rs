@@ -24,6 +24,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 pub use batch_reads::SymbolEnriched;
+pub use index_store::IndexWrite;
 pub use repo_summary::RepoMetadata;
 pub use schema::EMBEDDING_DIM;
 pub use snapshot_store::QualitySnapshot;

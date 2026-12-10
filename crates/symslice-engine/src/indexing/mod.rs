@@ -2,6 +2,7 @@
 //! This module must not depend on public MCP/tool response shaping.
 
 pub mod code_index;
+mod dispatch_cache;
 pub mod doc_index;
 pub mod indexer;
 mod ingest_diagnostics;

@@ -1,24 +1,32 @@
-//! Background file watcher: auto-reindexes workspaces after ingest.
+//! Reconcile changes reported by notify. A periodic full pass covers offline
+//! edits and events the backend never delivers.
 
-use rustc_hash::{FxHashMap, FxHashSet};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use notify_debouncer_full::{DebounceEventResult, new_debouncer, notify::RecursiveMode};
+use notify::{Event, EventKind, RecursiveMode, Watcher};
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::config::AppConfig;
 use crate::indexing::{Indexer, code_index};
-use symslice_storage::storage::IndexStore;
+use crate::server_support::reindex_state::ReindexStateManager;
+use symslice_retrieval::embedder::EmbedderSlot;
+
+const DEBOUNCE: Duration = Duration::from_millis(150);
+const POLL: Duration = Duration::from_millis(20);
+const RECONCILE_EVERY: Duration = Duration::from_secs(60);
+const RETRY_AFTER: Duration = Duration::from_secs(2);
 
 struct WatchHandle {
-    stop: mpsc::Sender<Option<Vec<notify_debouncer_full::DebouncedEvent>>>,
+    stop: Arc<AtomicBool>,
     thread: Option<std::thread::JoinHandle<()>>,
 }
 
 impl Drop for WatchHandle {
     fn drop(&mut self) {
-        let _ = self.stop.send(None);
+        self.stop.store(true, Ordering::Release);
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
         }
@@ -38,127 +46,231 @@ impl WatcherManager {
 
     pub fn ensure_watching(
         &self,
-        repo_id: &str,
+        repo: &str,
         root: PathBuf,
         config: AppConfig,
         indexer: Arc<Indexer>,
+        states: Arc<ReindexStateManager>,
     ) {
-        let mut map = self.active.lock().unwrap();
-        if map.contains_key(repo_id) {
+        let mut map = self
+            .active
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        if map
+            .get(repo)
+            .and_then(|watch| watch.thread.as_ref())
+            .is_some_and(|thread| !thread.is_finished())
+        {
             return;
         }
-
-        let repo_id_owned = repo_id.to_string();
-        let root_display = root.display().to_string();
-        let (tx, rx) = mpsc::channel();
-        let stop = tx.clone();
-        let handle = std::thread::Builder::new()
-            .name(format!("watch-{repo_id}"))
+        map.remove(repo);
+        let repo_id = repo.to_owned();
+        let stop = Arc::new(AtomicBool::new(false));
+        let worker_stop = stop.clone();
+        let worker_states = states.clone();
+        let thread = std::thread::Builder::new()
+            .name(format!("watch-{repo}"))
             .spawn(move || {
-                if let Err(e) = run_watcher(&repo_id_owned, &root, &config, &indexer, tx, rx) {
-                    tracing::warn!(repo = %repo_id_owned, error = %e, "file watcher exited");
+                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    run_watcher(
+                        &root,
+                        &config,
+                        &indexer,
+                        &repo_id,
+                        &worker_states,
+                        &worker_stop,
+                    )
+                }))
+                .unwrap_or_else(|_| Err(anyhow::anyhow!("file watcher panicked")));
+                if let Err(error) = result {
+                    tracing::warn!(repo = %repo_id, %error, "file watcher exited");
+                    worker_states.mark_watcher_error(&repo_id, &format!("{error:#}"));
                 }
-            })
-            .expect("failed to spawn watcher thread");
+            });
+        match thread {
+            Ok(thread) => {
+                map.insert(
+                    repo.to_owned(),
+                    WatchHandle {
+                        stop,
+                        thread: Some(thread),
+                    },
+                );
+            }
+            Err(error) => {
+                states.mark_watcher_error(repo, &format!("could not start file watcher: {error}"))
+            }
+        }
+    }
 
-        map.insert(
-            repo_id.to_string(),
-            WatchHandle {
-                stop,
-                thread: Some(handle),
-            },
-        );
-        tracing::info!(repo = %repo_id, path = %root_display, "started background file watcher");
+    pub fn stop_watching(&self, repo: &str) {
+        let watch = self
+            .active
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .remove(repo);
+        drop(watch);
     }
 }
 
 fn run_watcher(
-    repo_id: &str,
     root: &Path,
     config: &AppConfig,
-    indexer: &Arc<Indexer>,
-    tx: mpsc::Sender<Option<Vec<notify_debouncer_full::DebouncedEvent>>>,
-    rx: mpsc::Receiver<Option<Vec<notify_debouncer_full::DebouncedEvent>>>,
+    indexer: &Indexer,
+    repo: &str,
+    states: &ReindexStateManager,
+    stop: &AtomicBool,
 ) -> anyhow::Result<()> {
-    let store = IndexStore::open(config.repo_db_path(repo_id))?;
-    let storage_dir = config.index_root();
-
-    let debounce = Duration::from_millis(500);
-    let mut debouncer = new_debouncer(debounce, None, move |result: DebounceEventResult| {
-        if let Ok(events) = result {
-            let _ = tx.send(Some(events));
+    let (send, receive) = mpsc::sync_channel(256);
+    let overflow = Arc::new(AtomicBool::new(false));
+    let callback_overflow = overflow.clone();
+    let mut watcher = notify::recommended_watcher(move |event: notify::Result<Event>| {
+        if send.try_send(event).is_err() {
+            callback_overflow.store(true, Ordering::Release);
         }
     })?;
-
-    debouncer.watch(root, RecursiveMode::Recursive)?;
-
-    while let Ok(Some(events)) = rx.recv() {
-        let changed = collect_changed_paths(&events, root, storage_dir);
-        if changed.is_empty() {
+    if stop.load(Ordering::Acquire) {
+        return Ok(());
+    }
+    watcher.watch(root, RecursiveMode::Recursive)?;
+    let storage = config
+        .index_root()
+        .canonicalize()
+        .unwrap_or_else(|_| config.index_root().to_owned());
+    let mut model = EmbedderSlot::new();
+    let mut periodic = Instant::now() + RETRY_AFTER;
+    let mut pending = FxHashSet::default();
+    let mut deadline = None;
+    let mut claim = false;
+    while !stop.load(Ordering::Acquire) {
+        let mut error = None;
+        match receive.recv_timeout(POLL) {
+            Ok(Ok(event)) if event.need_rescan() => {
+                error = Some("file watcher requested a rescan".to_owned())
+            }
+            Ok(Ok(event)) => collect_paths(event, root, &storage, &mut pending),
+            Ok(Err(failure)) => return Err(failure.into()),
+            Err(mpsc::RecvTimeoutError::Disconnected) => anyhow::bail!("file watcher disconnected"),
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+        }
+        if overflow.swap(false, Ordering::AcqRel) {
+            error = Some("file watcher queue overflowed".to_owned());
+        }
+        let now = Instant::now();
+        if let Some(error) = error {
+            states.mark_watcher_error(repo, &error);
+            claim = false;
+            periodic = now;
+        }
+        if now >= periodic || !pending.is_empty() {
+            deadline.get_or_insert(now + DEBOUNCE);
+            if !claim {
+                claim = states.try_mark_reindex_start(repo, &[]).is_ok();
+            }
+        }
+        if !claim || deadline.is_none_or(|deadline| now < deadline) || stop.load(Ordering::Acquire)
+        {
             continue;
         }
-        let start = std::time::Instant::now();
-        match code_index::reindex_files(config, root, repo_id, &store, indexer, &changed) {
-            Ok(stats) => {
-                tracing::debug!(
-                    repo = %repo_id,
-                    files = stats.files_processed,
-                    removed = stats.files_removed,
-                    symbols = stats.symbols_extracted,
-                    elapsed_ms = start.elapsed().as_millis() as u64,
-                    "background delta reindex"
-                );
+        let changed: Vec<_> = pending.drain().collect();
+        let selective = now < periodic;
+        if root.canonicalize().as_deref().ok() != Some(root) {
+            anyhow::bail!("watched workspace root moved or changed identity");
+        }
+        let result =
+            code_index::reconcile(config, root, indexer, Some(&model), &changed, selective);
+        let result = result.and_then(|outcome| {
+            for warning in &outcome.warnings {
+                tracing::debug!(code = warning.code, %repo, message = %warning.message, "watcher indexing warning");
             }
-            Err(err) => {
-                tracing::warn!(repo = %repo_id, error = %err, "background delta reindex failed");
+            if outcome.warnings.iter().any(|warning| warning.code == "SEMANTIC_EMBED_SKIPPED") {
+                model = EmbedderSlot::new();
+            }
+            if let Some(warning) = outcome.warnings.iter().find(|warning| warning.code == "INDEX_FILES_FAILED") {
+                anyhow::bail!("{}", warning.message);
+            }
+            Ok(())
+        });
+        match result {
+            Ok(()) => {
+                states.mark_reindex_done(repo);
+                if !selective {
+                    periodic = Instant::now() + RECONCILE_EVERY;
+                }
+            }
+            Err(error) => {
+                tracing::warn!(%repo, %error, "watcher reconciliation failed");
+                states.mark_watcher_error(repo, &format!("{error:#}"));
+                periodic = Instant::now() + RETRY_AFTER;
             }
         }
+        claim = false;
+        deadline = None;
     }
-
-    debouncer.stop();
+    if claim {
+        states.mark_reindex_done(repo);
+    }
     Ok(())
 }
 
-fn collect_changed_paths(
-    events: &[notify_debouncer_full::DebouncedEvent],
-    root: &Path,
-    storage_dir: &Path,
-) -> Vec<PathBuf> {
-    let mut paths = FxHashSet::default();
-    for event in events {
-        use notify::EventKind;
-        match &event.kind {
-            EventKind::Create(_) | EventKind::Modify(_) | EventKind::Remove(_) => {
-                for p in &event.paths {
-                    if p.starts_with(root)
-                        && !is_in_skip_dir(p, root)
-                        && !p.starts_with(storage_dir)
-                    {
-                        paths.insert(p.clone());
-                    }
-                }
-            }
-            _ => {}
-        }
+fn collect_paths(event: Event, root: &Path, storage: &Path, pending: &mut FxHashSet<PathBuf>) {
+    if matches!(
+        event.kind,
+        EventKind::Create(_) | EventKind::Modify(_) | EventKind::Remove(_) | EventKind::Any
+    ) {
+        pending.extend(
+            event
+                .paths
+                .into_iter()
+                .filter(|path| code_index::is_workspace_path(root, path, storage)),
+        );
     }
-    paths.into_iter().collect()
-}
-
-fn is_in_skip_dir(path: &Path, root: &Path) -> bool {
-    if let Ok(rel) = path.strip_prefix(root) {
-        for component in rel.components() {
-            let name = component.as_os_str().to_string_lossy();
-            if symslice_storage::db::SKIP_DIRS.iter().any(|s| *s == name) {
-                return true;
-            }
-        }
-    }
-    false
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use symslice_storage::storage::IndexStore;
+
+    #[test]
+    fn exited_worker_is_replaced_and_failure_is_visible() {
+        let workspace = tempfile::tempdir().unwrap();
+        let root = workspace.path().canonicalize().unwrap().join("repo");
+        std::fs::create_dir(&root).unwrap();
+        let config = AppConfig::new(workspace.path().join("index"));
+        let states = Arc::new(ReindexStateManager::new());
+        let manager = WatcherManager::new();
+        let worker_states = states.clone();
+        let worker = std::thread::spawn(move || {
+            worker_states.mark_watcher_error("repo", "injected backend failure")
+        });
+        // Joining a failed backend before leaving its handle in the manager
+        // models the state after the watcher worker has exited.
+        while !worker.is_finished() {
+            std::thread::yield_now();
+        }
+        manager.active.lock().unwrap().insert(
+            "repo".into(),
+            WatchHandle {
+                stop: Arc::new(AtomicBool::new(false)),
+                thread: Some(worker),
+            },
+        );
+        let status = states.get_status("repo");
+        assert!(status.index_stale);
+        assert_eq!(
+            status.reindex_error.as_deref(),
+            Some("injected backend failure")
+        );
+        manager.ensure_watching("repo", root, config, Arc::new(Indexer::new()), states);
+        assert!(
+            !manager.active.lock().unwrap()["repo"]
+                .thread
+                .as_ref()
+                .unwrap()
+                .is_finished()
+        );
+    }
 
     #[test]
     fn repeated_watcher_create_drop_releases_worker_resources() {
@@ -171,7 +283,13 @@ mod tests {
         let indexer = Arc::new(Indexer::new());
         for _ in 0..50 {
             let manager = WatcherManager::new();
-            manager.ensure_watching("lifecycle", root.clone(), config.clone(), indexer.clone());
+            manager.ensure_watching(
+                "lifecycle",
+                root.clone(),
+                config.clone(),
+                indexer.clone(),
+                Arc::new(ReindexStateManager::new()),
+            );
             drop(manager);
             assert_eq!(Arc::strong_count(&indexer), 1, "watcher outlived its owner");
         }
