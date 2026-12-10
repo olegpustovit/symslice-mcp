@@ -43,7 +43,10 @@ pub(crate) fn compact_envelope(value: &mut Value, verbose: bool) {
 pub(super) fn compact_tool(tool: &str, args: &Value, value: &mut Value) {
     let Some(data) = value.get_mut("data") else { return };
     match tool {
-        "outline" if args["view"] == "repo" => slim(data),
+        "outline" if args["view"] == "repo" => {
+            slim(data);
+            entrypoints(data);
+        }
         "outline" => outline(data),
         "read" => read(data, args["goal"].as_str()),
         "references" if args["kind"] == "symbol" => references(data),
@@ -317,6 +320,30 @@ fn impact(data: &mut Value) {
 }
 
 // ── health and repo outline ─────────────────────────────────────────────────
+
+/// Entry points listed per role; a role with more than ENTRY_CAP files (django has 661
+/// package __init__.py files) shows the first ENTRY_CAP and its total.
+const ENTRY_CAP: usize = 20;
+
+fn entrypoints(data: &mut Value) {
+    let Some(Value::Array(entries)) = data.get_mut("entrypoints").map(Value::take) else { return };
+    let mut roles: Map<String, Value> = Map::new();
+    let mut totals: Map<String, Value> = Map::new();
+    for entry in &entries {
+        let role = entry["role"].as_str().unwrap_or("entry").to_string();
+        let Value::Array(list) = roles.entry(role.clone()).or_insert_with(|| json!([])) else { continue };
+        if list.len() < ENTRY_CAP {
+            list.push(entry["path"].clone());
+        }
+        let total = totals.entry(role).or_insert_with(|| json!(0));
+        *total = json!(total.as_u64().unwrap_or(0) + 1);
+    }
+    totals.retain(|_, n| n.as_u64().unwrap_or(0) > ENTRY_CAP as u64);
+    data["entrypoints"] = Value::Object(roles);
+    if !totals.is_empty() {
+        data["entrypoints_total"] = Value::Object(totals);
+    }
+}
 
 fn health(data: &mut Value) {
     let Value::Object(obj) = data else { return };

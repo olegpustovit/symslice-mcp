@@ -1,4 +1,4 @@
-use serde_json::json;
+use serde_json::{Value, json};
 
 use super::*;
 
@@ -112,4 +112,17 @@ fn a_goal_keeps_matching_lines_of_long_bodies_with_elision_markers() {
     let mut miss = json!({"ok": true, "data": {"items": [{"id": "a.rs::run#function", "line": 1, "end_line": 40, "source": body.join("\n")}]}});
     compact_tool("read", &json!({"goal": "zzz_absent"}), &mut miss);
     assert!(miss["data"]["items"][0].get("elided").is_none());
+}
+
+#[test]
+fn repo_outline_lists_entrypoints_per_role_with_a_cap() {
+    let mut entries: Vec<Value> = (0..25).map(|i| json!({"language": "python", "path": format!("p{i}/__init__.py"), "role": "package_init"})).collect();
+    entries.push(json!({"language": "python", "path": "pkg/__main__.py", "role": "package_main"}));
+    let mut answer = json!({"ok": true, "data": {"view": "repo_outline", "entrypoints": entries}});
+    compact_tool("outline", &json!({"view": "repo"}), &mut answer);
+    let data = &answer["data"];
+    assert_eq!(data["entrypoints"]["package_init"].as_array().unwrap().len(), 20);
+    assert_eq!(data["entrypoints"]["package_main"], json!(["pkg/__main__.py"]));
+    assert_eq!(data["entrypoints_total"], json!({"package_init": 25}));
+    assert!(data.get("view").is_none());
 }
