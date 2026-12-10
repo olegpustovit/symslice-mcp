@@ -561,11 +561,12 @@ impl IndexStore {
     }
 
     fn delete_symbol_vectors_for_file(tx: &Connection, file_path: &str) -> anyhow::Result<()> {
-        tx.execute(
-            "DELETE FROM vec_symbol_embeddings
-             WHERE symbol_rowid IN (SELECT row_id FROM symbols WHERE file_path = ?1)",
-            [file_path],
-        )?;
+        let mut ids = tx.prepare_cached("SELECT row_id FROM symbols WHERE file_path = ?1")?;
+        let mut delete =
+            tx.prepare_cached("DELETE FROM vec_symbol_embeddings WHERE symbol_rowid = ?1")?;
+        for id in ids.query_map([file_path], |row| row.get::<_, i64>(0))? {
+            delete.execute([id?])?;
+        }
         Ok(())
     }
 
@@ -752,6 +753,28 @@ mod writer_tests {
         assert_eq!(error.to_string(), "injected cancellation");
         assert!(!db_path.exists());
         drop(guard);
+    }
+
+    #[test]
+    fn dependency_target_foreign_key_has_an_index_after_migration() {
+        let parent = tempfile::tempdir().unwrap();
+        let path = parent.path().join("index.sqlite3");
+        IndexStore::open(path.clone()).unwrap();
+        let conn = db::open_rw(&path).unwrap();
+        conn.execute_batch("DROP INDEX idx_dependency_edges_target; PRAGMA user_version=10;")
+            .unwrap();
+        migrations::apply_code_index_migrations(&conn).unwrap();
+        let plan: String = conn
+            .query_row(
+                "EXPLAIN QUERY PLAN SELECT source_file FROM dependency_edges WHERE target_file=?1",
+                ["target.ts"],
+                |row| row.get(3),
+            )
+            .unwrap();
+        assert!(
+            plan.contains("USING INDEX idx_dependency_edges_target"),
+            "{plan}"
+        );
     }
 
     #[test]

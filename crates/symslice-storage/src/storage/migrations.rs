@@ -12,7 +12,7 @@ use crate::error::StorageResult;
 use super::schema::{EMBEDDING_DIM, INDEX_STORE_INIT_SQL};
 
 /// Bump when adding a migration; keep in sync with [`apply_code_index_migrations`].
-pub const CODE_INDEX_TARGET_USER_VERSION: i32 = 10;
+pub const CODE_INDEX_TARGET_USER_VERSION: i32 = 11;
 
 type MigrationStep = fn(&Connection) -> StorageResult<()>;
 
@@ -206,6 +206,15 @@ fn migrate_v10_dispatch_roots(conn: &Connection) -> StorageResult<()> {
     Ok(())
 }
 
+fn migrate_v11_dependency_targets(conn: &Connection) -> StorageResult<()> {
+    // SQLite resolves deferred target foreign keys as each file arrives.
+    // The pair primary key covers only lookups starting at source_file.
+    conn.execute_batch(
+        "CREATE INDEX IF NOT EXISTS idx_dependency_edges_target ON dependency_edges(target_file)",
+    )?;
+    Ok(())
+}
+
 const CODE_INDEX_MIGRATIONS: &[(i32, MigrationStep)] = &[
     (1, migrate_v1_initial),
     (2, migrate_v2_import_fact_quality),
@@ -217,6 +226,7 @@ const CODE_INDEX_MIGRATIONS: &[(i32, MigrationStep)] = &[
     (8, migrate_v8_quality_scores_as_float),
     (9, migrate_v9_reachability_edges),
     (10, migrate_v10_dispatch_roots),
+    (11, migrate_v11_dependency_targets),
 ];
 
 /// Verdict from probing an existing index file. Callers (the engine's index
