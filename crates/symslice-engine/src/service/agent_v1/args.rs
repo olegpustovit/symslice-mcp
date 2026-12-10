@@ -212,6 +212,10 @@ pub struct InspectGraphArgs {
     /// For `find_references` mode: identifier to search for.
     #[serde(default)]
     pub identifier: Option<String>,
+    /// For `find_references` mode: the stable id of the one definition the
+    /// identifier should resolve to; omitted means every definition.
+    #[serde(default)]
+    pub target_id: Option<String>,
     /// For `find_references` batch mode: multiple identifiers.
     #[serde(default)]
     pub identifiers: Option<Vec<String>>,

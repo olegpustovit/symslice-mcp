@@ -1,9 +1,8 @@
-use rustc_hash::FxHashSet;
-
 use serde_json::{Value, json};
+use symslice_core::ref_flags;
 use symslice_language_support::is_non_code_reference_path;
-use symslice_language_support::mentions_identifier_ci_in_file;
 
+use super::reference_index::{self, Hit, Quality, Resolution};
 use crate::service::CodeService;
 use crate::service::agent_v1::args::InspectGraphArgs;
 use crate::service::helpers::{ToolError, ToolErrorCategory};
@@ -55,209 +54,171 @@ impl<'a> RefFilter<'a> {
     }
 }
 
-use symslice_language_support::text_match::locate_identifier_ci;
-
-/// Name-based candidates: definitions and grammar identifier tokens form the
-/// primary rows; unparsed text mentions remain weak evidence.
-#[derive(Debug, Clone)]
-struct ReferenceRow {
-    file: String,
-    line: u32,
-    column: Option<u32>,
-    name: String,
-    kind: &'static str,
-    enclosing_symbol: Option<String>,
-    enclosing_kind: Option<String>,
-    /// ROADMAP P0.4 #4: chain of enclosing scope names walking up from the
-    /// enclosing symbol toward the file root. Empty when the reference is
-    /// top-level or comes from a `file_body_match` candidate row.
-    call_chain: Vec<String>,
-    /// Grammar identifier syntax or an unresolved text mention.
-    body_match_kind: Option<&'static str>,
-}
-
-impl ReferenceRow {
-    fn to_json(&self) -> Value {
-        let mut m = serde_json::Map::new();
-        m.insert("file".into(), json!(self.file));
-        m.insert("line".into(), json!(self.line));
-        if let Some(col) = self.column {
-            m.insert("column".into(), json!(col));
-        }
-        m.insert("name".into(), json!(self.name));
-        m.insert("kind".into(), json!(self.kind));
-        if let Some(sub) = self.body_match_kind {
-            m.insert("body_match_kind".into(), json!(sub));
-        }
-        if let Some(sym) = &self.enclosing_symbol {
-            m.insert("enclosing_symbol".into(), json!(sym));
-        }
-        if let Some(k) = &self.enclosing_kind {
-            m.insert("enclosing_kind".into(), json!(k));
-        }
-        if !self.call_chain.is_empty() {
-            m.insert("call_chain".into(), json!(self.call_chain));
-        }
-        Value::Object(m)
+fn hit_json(resolution: &Resolution, hit: &Hit) -> Value {
+    let row = &hit.row;
+    let kind = if row.flags & ref_flags::IMPORT != 0 {
+        "import"
+    } else if row.flags & ref_flags::CALL != 0 {
+        "call"
+    } else {
+        "reference"
+    };
+    let mut m = serde_json::Map::new();
+    m.insert("file".into(), json!(hit.file));
+    m.insert("line".into(), json!(row.line));
+    m.insert("column".into(), json!(row.column));
+    m.insert("name".into(), json!(row.name));
+    m.insert("kind".into(), json!(kind));
+    m.insert("quality".into(), json!(hit.quality.as_str()));
+    if let Some(id) = &row.enclosing {
+        // The caller's qualified path; compaction appends `#kind`.
+        let symbol = symslice_core::SymbolIdRef::new(id);
+        let qualified = id.split_once("::").map_or(id.as_str(), |(_, rest)| rest);
+        let qualified = qualified.split_once('#').map_or(qualified, |(name, _)| name);
+        m.insert("enclosing_symbol".into(), json!(qualified));
+        m.insert("enclosing_kind".into(), json!(symbol.kind()));
     }
-
-    fn is_identifier_candidate(&self) -> bool {
-        self.kind == "definition" || self.body_match_kind == Some("identifier_syntax")
+    if let Some(qualifier) = &row.qualifier {
+        m.insert("qualifier".into(), json!(qualifier));
     }
+    if resolution.targets.len() > 1
+        && let Some(target) = hit.target
+    {
+        m.insert("target".into(), json!(resolution.definitions[target].id));
+    }
+    Value::Object(m)
 }
 
-/// Derive the scope chain (ancestor names) from a symbol's stable id using
-/// the shared `SymbolIdRef` parser. The chain is the symbol path minus its
-/// leaf; empty for top-level symbols.
-fn call_chain_from_stable_id(id: &str) -> Vec<String> {
-    symslice_core::SymbolIdRef::new(id)
-        .scopes()
-        .map(str::to_string)
-        .collect()
+fn definition_json(resolution: &Resolution, index: usize) -> Value {
+    let symbol = &resolution.definitions[index];
+    json!({
+        "file": symbol.file_path,
+        "line": symbol.start_line,
+        "name": symbol.qualified_name,
+        "kind": "definition",
+        "quality": "resolved",
+        "enclosing_symbol": symbol.id,
+    })
 }
 
-fn collect_rows(
-    sym_infos: &[symslice_storage::storage::SymbolSourceRecord],
-    all_contents: &[(String, String)],
-    identifier: &str,
-    filter: &RefFilter<'_>,
-    skip_definition: bool,
-) -> Vec<ReferenceRow> {
-    let mut rows: Vec<ReferenceRow> = Vec::new();
-    let mut seen_files: FxHashSet<String> = FxHashSet::default();
+/// Rows split by evidence: resolved (definitions first), ambiguous, lexical.
+pub(crate) struct Grouped {
+    pub resolved: Vec<Value>,
+    pub ambiguous: Vec<Value>,
+    pub lexical: Vec<Value>,
+}
 
-    let positions: std::collections::BTreeMap<_, _> = all_contents
-        .iter()
-        .filter(|(file, source)| filter.admits(file) && source.contains(identifier))
-        .map(|(file, source)| {
-            (
-                file.as_str(),
-                symslice_language_support::identifier_syntax::positions(file, source, identifier),
-            )
-        })
-        .collect();
-
-    for sym in sym_infos {
-        if !filter.admits(&sym.file) {
-            continue;
-        }
-        if sym.name.eq_ignore_ascii_case(identifier) {
-            if skip_definition {
-                continue;
+fn group(resolution: &Resolution, filter: &RefFilter<'_>, definitions: bool) -> Grouped {
+    let mut grouped = Grouped {
+        resolved: Vec::new(),
+        ambiguous: Vec::new(),
+        lexical: Vec::new(),
+    };
+    if definitions {
+        for &target in &resolution.targets {
+            if filter.admits(&resolution.definitions[target].file_path) {
+                grouped.resolved.push(definition_json(resolution, target));
             }
-            let (line, column) = locate_identifier_ci(&sym.source, identifier)
-                .map(|(rel_line, col)| (sym.line + rel_line - 1, Some(col)))
-                .unwrap_or((sym.line, None));
-            rows.push(ReferenceRow {
-                file: sym.file.clone(),
-                line,
-                column,
-                name: sym.name.clone(),
-                kind: "definition",
-                enclosing_symbol: None,
-                enclosing_kind: None,
-                call_chain: call_chain_from_stable_id(&sym.id),
-                body_match_kind: None,
-            });
-            seen_files.insert(sym.file.clone());
-            continue;
-        }
-        if mentions_identifier_ci_in_file(&sym.file, &sym.source, identifier) {
-            let located = positions
-                .get(sym.file.as_str())
-                .and_then(Option::as_ref)
-                .and_then(|positions| {
-                    positions
-                        .iter()
-                        .copied()
-                        .find(|(line, _)| *line >= sym.line && *line <= sym.end_line)
-                });
-            let (line, column) =
-                located
-                    .map(|(line, col)| (line, Some(col)))
-                    .unwrap_or_else(|| {
-                        locate_identifier_ci(&sym.source, identifier)
-                            .map(|(line, col)| (sym.line + line - 1, Some(col)))
-                            .unwrap_or((sym.line, None))
-                    });
-            let body_match_kind = Some(if located.is_some() {
-                "identifier_syntax"
-            } else {
-                "text_mention"
-            });
-            let mut chain = call_chain_from_stable_id(&sym.id);
-            chain.push(sym.name.clone());
-            rows.push(ReferenceRow {
-                file: sym.file.clone(),
-                line,
-                column,
-                name: sym.name.clone(),
-                kind: "symbol_body_match",
-                enclosing_symbol: Some(sym.name.clone()),
-                enclosing_kind: Some(sym.kind.clone()),
-                call_chain: chain,
-                body_match_kind,
-            });
-            seen_files.insert(sym.file.clone());
         }
     }
-
-    for (file, content) in all_contents {
-        if seen_files.contains(file) || !filter.admits(file) {
+    for hit in &resolution.hits {
+        if !filter.admits(&hit.file) {
             continue;
         }
-        let syntax = positions
-            .get(file.as_str())
-            .and_then(Option::as_ref)
-            .and_then(|p| p.first())
-            .copied();
-        let Some((line, col)) = syntax.or_else(|| locate_identifier_ci(content, identifier)) else {
-            continue;
+        let rows = match hit.quality {
+            Quality::Resolved => &mut grouped.resolved,
+            Quality::Ambiguous => &mut grouped.ambiguous,
+            Quality::Lexical => &mut grouped.lexical,
         };
-        rows.push(ReferenceRow {
-            file: file.clone(),
-            line,
-            column: Some(col),
-            name: identifier.to_string(),
-            kind: "file_body_match",
-            enclosing_symbol: None,
-            enclosing_kind: None,
-            call_chain: Vec::new(),
-            body_match_kind: Some(if syntax.is_some() {
-                "identifier_syntax"
-            } else {
-                "text_mention"
-            }),
-        });
-        seen_files.insert(file.clone());
+        rows.push(hit_json(resolution, hit));
     }
-
-    rows
+    grouped
 }
 
-fn split_identifier_and_text(rows: Vec<ReferenceRow>) -> (Vec<Value>, Vec<Value>) {
-    let mut primary = Vec::new();
-    let mut candidate = Vec::new();
-    for row in rows {
-        let json = row.to_json();
-        if row.is_identifier_candidate() {
-            primary.push(json);
-        } else {
-            candidate.push(json);
+/// Calling symbols per file, from resolved records' enclosing symbols.
+fn callers(resolution: &Resolution, filter: &RefFilter<'_>) -> Value {
+    let mut per_file: std::collections::BTreeMap<&str, Vec<&str>> = Default::default();
+    for hit in &resolution.hits {
+        if hit.quality != Quality::Resolved || !filter.admits(&hit.file) {
+            continue;
+        }
+        if let Some(id) = hit.row.enclosing.as_deref() {
+            let callers = per_file.entry(hit.file.as_str()).or_default();
+            if !callers.contains(&id) {
+                callers.push(id);
+            }
         }
     }
-    (primary, candidate)
+    Value::Array(
+        per_file
+            .into_iter()
+            .map(|(file, callers)| json!({ "file": file, "calling_symbols": callers }))
+            .collect(),
+    )
 }
 
-fn partial_references_warning(candidate_count: usize) -> Vec<Value> {
-    if candidate_count == 0 {
+/// File-level evidence for `impact`, with the default reference filter and
+/// no row limit.
+pub(crate) struct ImpactSets {
+    /// Files with resolved references plus the target definitions' files.
+    pub resolved: Vec<String>,
+    pub ambiguous: Vec<String>,
+    pub lexical: Vec<String>,
+    pub counts: (usize, usize, usize),
+}
+
+pub(crate) fn impact_sets(
+    store: &symslice_storage::storage::IndexStore,
+    identifier: &str,
+    target_id: Option<&str>,
+) -> anyhow::Result<ImpactSets> {
+    let args = InspectGraphArgs::default();
+    let filter = RefFilter::from_args(&args);
+    let resolution = reference_index::resolve(store, identifier, target_id)?;
+    let mut files: [Vec<String>; 3] = Default::default();
+    let mut counts = [0usize; 3];
+    for &target in &resolution.targets {
+        files[0].push(resolution.definitions[target].file_path.clone());
+    }
+    for hit in resolution
+        .hits
+        .iter()
+        .filter(|hit| filter.admits(&hit.file))
+    {
+        let slot = match hit.quality {
+            Quality::Resolved => 0,
+            Quality::Ambiguous => 1,
+            Quality::Lexical => 2,
+        };
+        counts[slot] += 1;
+        files[slot].push(hit.file.clone());
+    }
+    for list in &mut files {
+        list.sort();
+        list.dedup();
+    }
+    let [resolved, ambiguous, lexical] = files;
+    let ambiguous = ambiguous
+        .into_iter()
+        .filter(|file| resolved.binary_search(file).is_err())
+        .collect();
+    Ok(ImpactSets {
+        resolved,
+        ambiguous,
+        lexical,
+        counts: (counts[0], counts[1], counts[2]),
+    })
+}
+
+fn weak_warning(ambiguous: usize, lexical: usize) -> Vec<Value> {
+    if ambiguous + lexical == 0 {
         return Vec::new();
     }
     vec![json!({
         "code": "PARTIAL_REFERENCES",
         "message": format!(
-            "{candidate_count} text-only candidate hit(s) found; these are weaker than identifier syntax \
-             and may be omitted by result limits or request options."
+            "{ambiguous} ambiguous name match(es) and {lexical} lexical hit(s) are not confirmed bindings; \
+             they are listed separately from resolved references."
         ),
     })]
 }
@@ -291,36 +252,35 @@ impl CodeService {
         identifiers: &[String],
         args: &InspectGraphArgs,
     ) -> anyhow::Result<Value> {
-        let sym_infos = store.all_symbols_with_source()?;
-        let all_contents = store.all_file_contents().unwrap_or_default();
         let filter = RefFilter::from_args(args);
-        let mut results: Vec<Value> = Vec::new();
-        let mut total_candidate: usize = 0;
+        let mut results = Vec::new();
+        let (mut total_resolved, mut total_ambiguous, mut total_lexical) = (0, 0, 0);
         for ident in identifiers {
-            let rows = collect_rows(&sym_infos, &all_contents, ident, &filter, true);
-            let (primary, candidate) = split_identifier_and_text(rows);
-            total_candidate += candidate.len();
+            let resolution = reference_index::resolve(store, ident, None)?;
+            let grouped = group(&resolution, &filter, false);
+            total_resolved += grouped.resolved.len();
+            total_ambiguous += grouped.ambiguous.len();
+            total_lexical += grouped.lexical.len();
             results.push(json!({
                 "identifier": ident,
-                "identifier_reference_count": primary.len(),
-                "candidate_text_hit_count": candidate.len(),
-                "identifier_references": primary,
-                "candidate_text_hits": candidate,
+                "identifier_reference_count": grouped.resolved.len(),
+                "ambiguous_reference_count": grouped.ambiguous.len(),
+                "candidate_text_hit_count": grouped.lexical.len(),
+                "identifier_references": grouped.resolved,
+                "ambiguous_references": grouped.ambiguous,
+                "candidate_text_hits": grouped.lexical,
             }));
         }
-        let total_identifier: usize = results
-            .iter()
-            .filter_map(|r| r.get("identifier_reference_count")?.as_u64())
-            .sum::<u64>() as usize;
         self.success_response_with_warnings(
             &MetaBuilder::new(0).with_confidence(Confidence::Partial),
             json!({
                 "graph": "find_references",
-                "total_identifier_references": total_identifier,
-                "total_candidate_text_hits": total_candidate,
+                "total_identifier_references": total_resolved,
+                "total_ambiguous_references": total_ambiguous,
+                "total_candidate_text_hits": total_lexical,
                 "results": results,
             }),
-            partial_references_warning(total_candidate),
+            weak_warning(total_ambiguous, total_lexical),
         )
     }
 
@@ -330,100 +290,51 @@ impl CodeService {
         identifier: &str,
         args: &InspectGraphArgs,
     ) -> anyhow::Result<Value> {
-        let sym_infos = store.all_symbols_with_source()?;
-        let all_contents = store.all_file_contents().unwrap_or_default();
-        let include_call_chain = args.include_call_chain.unwrap_or(false);
         let filter = RefFilter::from_args(args);
-
-        let rows = collect_rows(&sym_infos, &all_contents, identifier, &filter, false);
-        let (mut primary, mut candidate) = split_identifier_and_text(rows);
-        let total_identifier = primary.len();
-        let total_candidate = candidate.len();
-        // Tier 2.1: enforce the caller's global `limit` over the merged
-        // (primary + candidate) result set. Definitions sort first inside
-        // `primary` (see `collect_rows`), so we keep them.
+        let resolution = reference_index::resolve(store, identifier, args.target_id.as_deref())?;
+        let Grouped {
+            mut resolved,
+            mut ambiguous,
+            mut lexical,
+        } = group(&resolution, &filter, true);
+        let totals = (resolved.len(), ambiguous.len(), lexical.len());
         let limit = args.limit.unwrap_or(50).clamp(1, 500);
-        let total_unbounded = total_identifier + total_candidate;
-        let primary_truncated = if primary.len() > limit {
-            primary.truncate(limit);
-            true
-        } else {
-            false
-        };
-        let primary_remaining = limit.saturating_sub(primary.len());
-        let candidate_truncated = if candidate.len() > primary_remaining {
-            candidate.truncate(primary_remaining);
-            true
-        } else {
-            false
-        };
-        let truncated = primary_truncated || candidate_truncated;
-        let primary_count = primary.len();
-        let candidate_count = candidate.len();
-
-        // FIXUP T2.5: surface ambiguity at the top level. Callers should
-        // not have to iterate the `identifier_references` list hunting for
-        // `kind: "definition"` rows.
-        let definitions: Vec<Value> = primary
+        let mut remaining = limit;
+        let mut truncated = false;
+        for rows in [&mut resolved, &mut ambiguous, &mut lexical] {
+            if rows.len() > remaining {
+                rows.truncate(remaining);
+                truncated = true;
+            }
+            remaining -= rows.len();
+        }
+        let definitions: Vec<Value> = resolution
+            .targets
             .iter()
-            .filter(|row| row.get("kind").and_then(Value::as_str) == Some("definition"))
-            .cloned()
+            .map(|&target| definition_json(&resolution, target))
             .collect();
         let definition_count = definitions.len();
-
-        let _call_edges = if include_call_chain {
-            Some(symslice_analysis::graph::build_call_edges(&sym_infos))
-        } else {
-            None
-        };
-
         let mut data = json!({
             "graph": "find_references",
             "identifier": identifier,
-            "identifier_reference_count": primary_count,
-            "candidate_text_hit_count": candidate_count,
+            "identifier_reference_count": totals.0,
+            "ambiguous_reference_count": totals.1,
+            "candidate_text_hit_count": totals.2,
             "definition_count": definition_count,
             "definitions": definitions,
-            "identifier_references": primary,
-            "candidate_text_hits": candidate,
+            "identifier_references": resolved,
+            "ambiguous_references": ambiguous,
+            "candidate_text_hits": lexical,
         });
-
-        if include_call_chain {
-            // `calling_symbols` is diagnostic context only — attach per-file
-            // via a separate array so the flat row shape stays intact.
-            let mut per_file: std::collections::BTreeMap<String, Vec<Value>> =
-                std::collections::BTreeMap::new();
-            for sym in &sym_infos {
-                if sym.name.eq_ignore_ascii_case(identifier) {
-                    continue;
-                }
-                if !filter.admits(&sym.file) {
-                    continue;
-                }
-                if mentions_identifier_ci_in_file(&sym.file, &sym.source, identifier) {
-                    per_file.entry(sym.file.clone()).or_default().push(json!({
-                        "id": sym.id,
-                        "name": sym.name,
-                        "kind": sym.kind,
-                        "line": sym.line,
-                    }));
-                }
-            }
-            let chain: Vec<Value> = per_file
-                .into_iter()
-                .map(|(file, callers)| json!({ "file": file, "calling_symbols": callers }))
-                .collect();
-            data["call_chain"] = Value::Array(chain);
+        if args.include_call_chain.unwrap_or(false) {
+            data["call_chain"] = callers(&resolution, &filter);
         }
-
-        let mut warnings = partial_references_warning(total_candidate);
-        warnings.push(json!({"code": "PARTIAL_REFERENCES",
-            "message": "Identifier syntax and definitions are name-based candidates; aliases, shadowing and cross-file bindings are not resolved."}));
+        let mut warnings = weak_warning(totals.1, totals.2);
         if definition_count > 1 {
             warnings.push(json!({
                 "code": "AMBIGUOUS_DEFINITION",
                 "message": format!(
-                    "{definition_count} definitions of '{identifier}' exist; pick one before editing."
+                    "{definition_count} definitions of '{identifier}' exist; pass a path::Name#kind ref to pick one."
                 ),
                 "detail": { "definition_count": definition_count },
             }));
@@ -432,12 +343,14 @@ impl CodeService {
             warnings.push(json!({
                 "code": "TRUNCATED",
                 "message": format!(
-                    "results truncated to limit {limit} (primary + candidate); {total_unbounded} total references exist."
+                    "results truncated to limit {limit} (resolved, then ambiguous, then lexical); {} total rows exist.",
+                    totals.0 + totals.1 + totals.2
                 ),
                 "detail": {
                     "limit": limit,
-                    "total_identifier_references": total_identifier,
-                    "total_candidate_text_hits": total_candidate,
+                    "total_identifier_references": totals.0,
+                    "total_ambiguous_references": totals.1,
+                    "total_candidate_text_hits": totals.2,
                 },
             }));
         }
@@ -515,21 +428,5 @@ mod tests {
         };
         let f = RefFilter::from_args(&args);
         assert!(f.admits("crates/symslice-language-support/tests/fixtures/csharp/sample.cs"));
-    }
-
-    #[test]
-    fn locate_identifier_ci_finds_word_boundary() {
-        // Matches the whole word, not a substring.
-        assert_eq!(locate_identifier_ci("let foo = 1;", "foo"), Some((1, 5)));
-        assert_eq!(
-            locate_identifier_ci("let foobar = 1;\nlet foo = 2;", "foo"),
-            Some((2, 5))
-        );
-        assert!(locate_identifier_ci("let foobar = 1;", "foo").is_none());
-    }
-
-    #[test]
-    fn locate_identifier_ci_is_case_insensitive() {
-        assert_eq!(locate_identifier_ci("let Foo = 1;", "foo"), Some((1, 5)));
     }
 }

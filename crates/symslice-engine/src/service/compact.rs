@@ -336,6 +336,9 @@ fn references(data: &mut Value) {
         out.insert("identifier".into(), id.clone());
     }
     out.insert("files".into(), group_rows(obj.get("items")));
+    if obj.contains_key("ambiguous") {
+        out.insert("ambiguous".into(), group_rows(obj.get("ambiguous")));
+    }
     if obj.contains_key("weak_hits") {
         out.insert("weak".into(), group_rows(obj.get("weak_hits")));
     }
@@ -456,14 +459,19 @@ fn impact(data: &mut Value) {
     if let Some(files) = obj.get("symbol_scoped_files") {
         out.insert("files".into(), group_paths(files));
     }
+    if let Some(files) = obj.get("ambiguous_files") {
+        out.insert("ambiguous_files".into(), group_paths(files));
+    }
     if let Some(files) = obj.get("weak_files_text_mentions") {
         out.insert("weak_files".into(), group_paths(files));
     }
     for (from, to) in [
         ("scanned_identifier_references", "references"),
+        ("ambiguous_references", "ambiguous"),
         ("candidate_text_hits", "text_hits"),
         ("identifier_match_pct", "identifier_match_pct"),
         ("collision_count_with_new_name", "collisions"),
+        ("collision_files", "collision_files"),
     ] {
         if let Some(v) = obj.get(from) {
             out.insert(to.into(), v.clone());

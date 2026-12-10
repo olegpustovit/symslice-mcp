@@ -325,6 +325,10 @@ impl CodeService {
                         self.reindex_states.clone(),
                     );
                 }
+                // Each published generation's health is computed off the request path.
+                if let Some(svc) = self.shared_handle() {
+                    super::agent_v1::quality::warm_repo_health(svc, repo, &store);
+                }
                 Ok(store)
             }
             Err(err) if err.code == "NOT_INDEXED" => {

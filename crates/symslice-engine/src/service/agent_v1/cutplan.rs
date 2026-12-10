@@ -517,6 +517,7 @@ impl CodeService {
                     "source_id": sid,
                     "graph": "find_references",
                     "identifier": identifier,
+                    "target_id": self.resolve_structured_ref(&sid, ref_str, &identifier).ok().flatten(),
                 });
                 if let Some(s) = args.scope.as_deref() {
                     t["scope"] = json!(s);
@@ -617,23 +618,22 @@ impl CodeService {
         }
     }
 
-    /// Strict-ref check for `impact`. A structured ref (`path::Name#kind` or
+    /// Strict-ref check. A structured ref (`path::Name#kind` or
     /// `id:<stable_id>`) names one specific symbol, so it must resolve to an
-    /// indexed symbol before we walk references by bare name. Otherwise a
-    /// typo'd or deleted path would silently fall back to a name-only search
-    /// and could return `confidence: safe` for a symbol that does not exist.
-    /// Bare identifiers (no `::`) are unaffected.
-    ///
-    /// Returns `Some(NOT_FOUND)` when the ref cannot be resolved.
-    fn unresolved_structured_ref(
+    /// indexed symbol; a typo'd or deleted path never falls back to a
+    /// name-only search. Returns the symbol id, or `None` for a bare
+    /// identifier (every definition with the name is a target).
+    fn resolve_structured_ref(
         &self,
         sid: &str,
         ref_str: &str,
         identifier: &str,
-    ) -> Option<ToolError> {
+    ) -> Result<Option<String>, ToolError> {
         let trimmed = ref_str.trim();
         let stable_id = trimmed.strip_prefix("id:").unwrap_or(trimmed);
-        let (path, _) = stable_id.split_once("::")?;
+        let Some((path, _)) = stable_id.split_once("::") else {
+            return Ok(None);
+        };
         let not_found = |reason: &str| {
             ToolError::new(
                 ToolErrorCategory::NotFound,
@@ -642,23 +642,42 @@ impl CodeService {
                 json!({ "ref": ref_str, "path": path, "identifier": identifier }),
             )
         };
-        let store = match self.open_repo_store(sid) {
-            Ok(store) => store,
-            Err(e) => return Some(e),
-        };
+        let store = self.open_repo_store(sid)?;
         if matches!(store.symbol_record(stable_id), Ok(Some(_))) {
-            return None;
+            return Ok(Some(stable_id.to_owned()));
         }
         match store.file_exists(path) {
             Ok(true) => {}
-            Ok(false) => return Some(not_found("file is not in the index")),
-            Err(e) => return Some(not_found(&format!("index lookup failed: {e}"))),
+            Ok(false) => return Err(not_found("file is not in the index")),
+            Err(e) => return Err(not_found(&format!("index lookup failed: {e}"))),
         }
         match store.symbol_id_at_name(path, identifier) {
-            Ok(Some(_)) => None,
-            Ok(None) => Some(not_found("no symbol with that name in the file")),
-            Err(e) => Some(not_found(&format!("index lookup failed: {e}"))),
+            Ok(Some(id)) => Ok(Some(id)),
+            Ok(None) => Err(not_found("no symbol with that name in the file")),
+            Err(e) => Err(not_found(&format!("index lookup failed: {e}"))),
         }
+    }
+
+    /// Reference evidence for an impact ref, refusing unresolved structured refs.
+    fn impact_sets(
+        &self,
+        sid: &str,
+        ref_str: &str,
+        identifier: &str,
+    ) -> anyhow::Result<Result<super::graph::find_references::ImpactSets, ToolError>> {
+        let target = match self.resolve_structured_ref(sid, ref_str, identifier) {
+            Ok(target) => target,
+            Err(e) => return Ok(Err(e)),
+        };
+        let store = match self.open_repo_store(sid) {
+            Ok(store) => store,
+            Err(e) => return Ok(Err(e)),
+        };
+        Ok(Ok(super::graph::find_references::impact_sets(
+            &store,
+            identifier,
+            target.as_deref(),
+        )?))
     }
 
     fn cutplan_impact_blast_radius(&self, sid: &str, args: &ImpactArgs) -> anyhow::Result<Value> {
@@ -680,55 +699,23 @@ impl CodeService {
             }
         };
 
-        if let Some(err) = self.unresolved_structured_ref(sid, &args.r#ref, &identifier) {
-            return self.error_response(&MetaBuilder::new(0), err);
-        }
-
-        // Collect name-based identifier candidates and deduplicate by file.
-        let refs_response = self.inspect_graph(json!({
-            "source_id": sid,
-            "graph": "find_references",
-            "identifier": identifier,
-        }))?;
-
-        let mut files: rustc_hash::FxHashSet<String> = rustc_hash::FxHashSet::default();
-        let mut weak_files: rustc_hash::FxHashSet<String> = rustc_hash::FxHashSet::default();
-        if let Some(arr) = refs_response
-            .pointer("/data/identifier_references")
-            .and_then(Value::as_array)
-        {
-            for row in arr {
-                if let Some(file) = row.get("file").and_then(Value::as_str) {
-                    files.insert(file.to_string());
-                }
-            }
-        }
-        if let Some(arr) = refs_response
-            .pointer("/data/candidate_text_hits")
-            .and_then(Value::as_array)
-        {
-            for row in arr {
-                if let Some(file) = row.get("file").and_then(Value::as_str) {
-                    weak_files.insert(file.to_string());
-                }
-            }
-        }
-
-        // Classify the evidence before limiting it; an empty name search
-        // cannot establish that a change has no impact.
-        let confidence = if files.is_empty() && !weak_files.is_empty() {
+        let sets = match self.impact_sets(sid, &args.r#ref, &identifier)? {
+            Ok(sets) => sets,
+            Err(e) => return self.error_response(&MetaBuilder::new(0), e),
+        };
+        let mut sorted = sets.resolved;
+        let ambiguous = sets.ambiguous;
+        let weak_sorted = sets.lexical;
+        // An empty resolved set cannot establish that a change has no impact.
+        let confidence = if sorted.is_empty() && !(ambiguous.is_empty() && weak_sorted.is_empty()) {
             "unreliable"
         } else {
             "partial"
         };
-        let mut sorted: Vec<String> = files.into_iter().collect();
-        sorted.sort();
         if let Some(limit) = args.limit {
             sorted.truncate(limit);
         }
         let count = sorted.len();
-        let mut weak_sorted: Vec<String> = weak_files.into_iter().collect();
-        weak_sorted.sort();
 
         let mut body = json!({
             "analysis": "blast_radius",
@@ -738,16 +725,16 @@ impl CodeService {
             "symbol_scoped_files": sorted,
             "symbol_scoped_file_count": count,
         });
+        if !ambiguous.is_empty() {
+            body["ambiguous_files"] = json!(ambiguous);
+        }
         if !weak_sorted.is_empty() {
             body["weak_files_text_mentions"] = json!(weak_sorted);
         }
         let mut response = self.success_response_with_meta_extra(
             &MetaBuilder::new(0),
             body,
-            refs_response["warnings"]
-                .as_array()
-                .cloned()
-                .unwrap_or_default(),
+            vec![json!({"code": "PARTIAL_REFERENCES", "message": "Files come from resolved syntactic bindings; ambiguous_files and weak_files_text_mentions are unconfirmed name matches."})],
             [("confidence".to_string(), json!(confidence))],
         )?;
         freeze_envelope(&mut response);
@@ -787,34 +774,28 @@ impl CodeService {
             }
         };
 
-        if let Some(err) = self.unresolved_structured_ref(sid, &args.r#ref, &identifier) {
-            return self.error_response(&MetaBuilder::new(0), err);
-        }
-
-        // Walk the references graph for both the old and new names.
-        let old_refs = self.inspect_graph(json!({
-            "source_id": sid,
-            "graph": "find_references",
-            "identifier": identifier.clone(),
-        }))?;
-        let new_refs = self.inspect_graph(json!({
-            "source_id": sid,
-            "graph": "find_references",
-            "identifier": new_name,
-        }))?;
-
-        let identifier_count = old_refs
-            .pointer("/data/identifier_reference_count")
-            .and_then(Value::as_u64)
-            .unwrap_or(0);
-        let candidate_count = old_refs
-            .pointer("/data/candidate_text_hit_count")
-            .and_then(Value::as_u64)
-            .unwrap_or(0);
-        let collisions = new_refs
-            .pointer("/data/identifier_reference_count")
-            .and_then(Value::as_u64)
-            .unwrap_or(0);
+        let sets = match self.impact_sets(sid, &args.r#ref, &identifier)? {
+            Ok(sets) => sets,
+            Err(e) => return self.error_response(&MetaBuilder::new(0), e),
+        };
+        let identifier_count = sets.counts.0 as u64;
+        let ambiguous_count = sets.counts.1 as u64;
+        let lexical_count = sets.counts.2 as u64;
+        let candidate_count = ambiguous_count + lexical_count;
+        // A collision is an existing definition of the new name in a file the
+        // rename would touch.
+        let store = match self.open_repo_store(sid) {
+            Ok(store) => store,
+            Err(e) => return self.error_response(&MetaBuilder::new(0), e),
+        };
+        let mut collision_files: Vec<String> = store
+            .symbols_named(new_name)?
+            .into_iter()
+            .map(|symbol| symbol.file_path)
+            .filter(|file| sets.resolved.binary_search(file).is_ok())
+            .collect();
+        collision_files.dedup();
+        let collisions = collision_files.len();
 
         // Syntax coverage is not binding completeness or rename safety.
         let total = identifier_count + candidate_count;
@@ -832,13 +813,15 @@ impl CodeService {
             "complete": false,
             "identifier_match_pct": identifier_match_pct,
             "scanned_identifier_references": identifier_count,
-            "candidate_text_hits": candidate_count,
+            "ambiguous_references": ambiguous_count,
+            "candidate_text_hits": lexical_count,
             "collision_count_with_new_name": collisions,
+            "collision_files": collision_files,
         });
         let mut response = self.success_response_with_meta_extra(
             &MetaBuilder::new(0),
             body,
-            vec![json!({"code": "PARTIAL_REFERENCES", "message": "Name-based syntax candidates cannot establish complete bindings or rename safety; collision counts are also name-based."})],
+            vec![json!({"code": "PARTIAL_REFERENCES", "message": "Resolved references come from syntactic bindings (imports, qualifiers, same-file definitions), not type inference; ambiguous and lexical hits are unconfirmed, so rename safety stays undecided."})],
             [("confidence".to_string(), json!("partial"))],
         )?;
         freeze_envelope(&mut response);
@@ -1010,6 +993,20 @@ fn reshape_references_symbol(value: &mut Value, ref_str: Option<&str>, include_w
         let items = data.remove("identifier_references").unwrap();
         data.insert("items".to_string(), items);
     }
+
+    // Ambiguous name matches stay apart from resolved items.
+    if let Some(Value::Array(mut ambiguous)) = data.remove("ambiguous_references") {
+        for item in ambiguous.iter_mut() {
+            if let Some(o) = item.as_object_mut() {
+                o.insert("identifier".to_string(), json!(identifier));
+                o.remove("name");
+            }
+        }
+        if !ambiguous.is_empty() {
+            data.insert("ambiguous".to_string(), Value::Array(ambiguous));
+        }
+    }
+    data.remove("ambiguous_reference_count");
 
     // Move candidate_text_hits to weak_hits[] (opt-in only).
     if let Some(weak) = data.remove("candidate_text_hits")

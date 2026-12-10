@@ -61,6 +61,10 @@ fn build_env() -> ProbeEnv {
 }
 
 fn build_env_with_preindex(preindex: bool) -> ProbeEnv {
+    build_env_from(preindex, &[])
+}
+
+fn build_env_from(preindex: bool, extra: &[(&str, &str)]) -> ProbeEnv {
     let ws = tempdir().unwrap();
     let repo = ws.path().join("repo");
     fs::create_dir_all(&repo).unwrap();
@@ -116,6 +120,7 @@ fn build_env_with_preindex(preindex: bool) -> ProbeEnv {
             ("README.md", "# Probe fixture\n\nDescribes regex routing.\n"),
         ],
     );
+    write(&repo, extra);
 
     // The CUTPLAN adapters resolve source_id from cwd. Use a guard pattern.
     let cwd_guard = CWD_LOCK.lock().unwrap_or_else(|e| e.into_inner());
@@ -545,24 +550,17 @@ fn diagnostic_importers_caps_heuristic_guesses_without_resolved_claims() {
             json!({"kind":"importers", "path":"target.py", "limit":1}),
         )
         .unwrap();
-    assert_eq!(r["data"]["importers"], json!({}), "{r}");
-    let candidates: usize = r["data"]["candidate_usage_importers"]
+    // `from target import target` names target.py exactly: resolved, capped.
+    let importers: usize = r["data"]["importers"]
         .as_object()
         .unwrap()
         .values()
         .map(|names| names.as_array().unwrap().len())
         .sum();
-    assert_eq!(candidates, 1, "{r}");
+    assert_eq!(importers, 1, "{r}");
     assert_tier("diagnostic.importers", &r, 100.0);
     eprintln!("importers: {} ms", r["_probe_ms"]);
-    assert!(r["data"].get("total_importers").is_none(), "{r}");
-    assert!(
-        r["data"]["total_candidate_usage_importers"]
-            .as_u64()
-            .unwrap()
-            >= 2,
-        "{r}"
-    );
+    assert_eq!(r["data"]["total_importers"], 2, "{r}");
     assert!(
         r["warnings"]
             .as_array()
@@ -594,16 +592,13 @@ fn diagnostic_reference_and_impact_exclude_comment_string_only_files() {
         .unwrap();
     assert_tier("diagnostic.references", &r, 100.0);
     eprintln!("references: {} ms", r["_probe_ms"]);
-    assert!(
-        r["data"]["weak"].get("mentions.py").is_some(),
-        "weak mentions must remain accessible: {r}"
-    );
+    // Comments and strings are not references, not even weak ones.
+    assert!(!r.to_string().contains("mentions.py"), "{r}");
     assert!(
         !r["warnings"].to_string().contains("candidate_text_hits"),
         "public warning names an internal-only field: {r}"
     );
     let files = r["data"]["files"].as_object().unwrap();
-    assert!(!files.contains_key("mentions.py"), "{r}");
     assert!(files.contains_key("caller.py"), "{r}");
     assert!(
         files.contains_key("caller2.py"),
@@ -627,15 +622,7 @@ fn diagnostic_reference_and_impact_exclude_comment_string_only_files() {
         .call("impact", json!({"analysis":"blast_radius", "ref":"NEEDLE"}))
         .unwrap();
     assert_eq!(weak["data"]["files"], json!({}), "{weak}");
-    assert!(
-        weak["data"]["weak_files"][""]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|v| v == "lines.py"),
-        "{weak}"
-    );
-    assert_eq!(weak["_meta"]["confidence"], "unreliable", "{weak}");
+    assert!(weak["data"].get("weak_files").is_none(), "{weak}");
     assert_eq!(weak["data"]["status"], "incomplete", "{weak}");
 }
 
@@ -1067,4 +1054,120 @@ fn diagnostic_dart_and_ocaml_public_symbol_reads_include_complete_spans() {
         );
         assert!(r["data"]["items"].to_string().contains(body), "{r}");
     }
+}
+
+// ── Reference records ───────────────────────────────────────────────────────
+
+fn reference_env() -> ProbeEnv {
+    let many = format!("from .pinger import ping\n{}", "ping()\n".repeat(4_100));
+    let files: Vec<(&str, &str)> = vec![
+        ("refs/__init__.py", ""),
+        (
+            "refs/alpha.py",
+            "def helper():\n    return 1\n\ndef same_file_caller():\n    return helper()\n",
+        ),
+        ("refs/beta.py", "def helper():\n    return 2\n"),
+        ("refs/use_alpha.py", "from .alpha import helper\n\ndef run():\n    return helper()\n"),
+        ("refs/use_beta.py", "from .beta import helper\n\ndef run():\n    return helper()\n"),
+        ("refs/alias.py", "from .alpha import helper as assist\n\ndef run():\n    return assist()\n"),
+        (
+            "refs/shadow.py",
+            "from .alpha import helper\n\ndef run(helper):\n    return helper\n\ndef local():\n    helper = 3\n    return helper\n",
+        ),
+        ("refs/text.py", "# helper()\nNOTE = 'helper'\n"),
+        (
+            "refs/shapes.py",
+            "class Circle:\n    def area(self):\n        return self.scale()\n    def scale(self):\n        return 1\n\nclass Square:\n    def scale(self):\n        return 2\n\ndef measure(shape):\n    return shape.scale()\n",
+        ),
+        ("refs/pinger.py", "def ping():\n    pass\n"),
+        ("refs/many.py", many.leak()),
+    ];
+    build_env_from(false, &files)
+}
+
+/// (file, line) of grouped reference rows, definitions excluded.
+fn reference_rows(r: &Value, key: &str) -> Vec<(String, u64)> {
+    let mut rows = Vec::new();
+    for (file, list) in r["data"][key].as_object().into_iter().flatten() {
+        for row in list.as_array().unwrap() {
+            if row[2] != "def" {
+                rows.push((file.clone(), row[0].as_u64().unwrap()));
+            }
+        }
+    }
+    rows.sort();
+    rows
+}
+
+fn owned(rows: &[(&str, u64)]) -> Vec<(String, u64)> {
+    rows.iter().map(|(f, l)| (f.to_string(), *l)).collect()
+}
+
+#[test]
+fn references_resolve_homonyms_aliases_shadowing_and_same_file_callers() {
+    let env = reference_env();
+    let r = env
+        .call(
+            "references",
+            json!({"kind":"symbol", "ref":"refs/alpha.py::helper#function", "include_weak":true}),
+        )
+        .unwrap();
+    assert_eq!(
+        reference_rows(&r, "files"),
+        owned(&[
+            ("refs/alias.py", 1),
+            ("refs/alias.py", 4),
+            ("refs/alpha.py", 5),
+            ("refs/shadow.py", 1),
+            ("refs/use_alpha.py", 1),
+            ("refs/use_alpha.py", 4),
+        ]),
+        "{r}"
+    );
+    assert!(r["data"].get("ambiguous").is_none(), "{r}");
+    assert!(!r.to_string().contains("text.py"), "comments and strings are not references: {r}");
+    assert!(!r.to_string().contains("beta.py"), "homonym leaked: {r}");
+}
+
+#[test]
+fn references_label_unresolved_receivers_ambiguous() {
+    let env = reference_env();
+    let r = env
+        .call(
+            "references",
+            json!({"kind":"symbol", "ref":"refs/shapes.py::Circle.scale#method"}),
+        )
+        .unwrap();
+    assert_eq!(reference_rows(&r, "files"), owned(&[("refs/shapes.py", 3)]), "{r}");
+    assert_eq!(reference_rows(&r, "ambiguous"), owned(&[("refs/shapes.py", 12)]), "{r}");
+    let square = env
+        .call(
+            "references",
+            json!({"kind":"symbol", "ref":"refs/shapes.py::Square.scale#method"}),
+        )
+        .unwrap();
+    assert!(reference_rows(&square, "files").is_empty(), "{square}");
+}
+
+#[test]
+fn impact_counts_every_reference_without_a_row_cap() {
+    let env = reference_env();
+    let r = env
+        .call(
+            "impact",
+            json!({"analysis":"rename_safety", "ref":"refs/pinger.py::ping#function", "new_name":"pong"}),
+        )
+        .unwrap();
+    assert_eq!(r["data"]["references"], 4_101, "{r}");
+    let r = env
+        .call(
+            "impact",
+            json!({"analysis":"blast_radius", "ref":"refs/alpha.py::helper#function"}),
+        )
+        .unwrap();
+    assert_eq!(
+        r["data"]["files"]["refs"],
+        json!(["alias.py", "alpha.py", "shadow.py", "use_alpha.py"]),
+        "{r}"
+    );
 }

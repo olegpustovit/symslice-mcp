@@ -13,8 +13,6 @@ use symslice_language_support::packages::extract_root_package_from_specifier;
 use symslice_language_support::{FALLBACK_LANGUAGE, Language, builtin_registry};
 use symslice_storage::storage::IndexStore;
 
-use crate::graph as dep_graph;
-
 #[derive(Debug, Clone, Copy, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum EvidenceSource {
@@ -101,7 +99,7 @@ struct FileImportFacts {
 
 pub struct ReferenceEvidenceProvider {
     file_imports: Vec<FileImportFacts>,
-    symbol_sources: Vec<dep_graph::SymbolInfo>,
+    symbol_sources: Vec<symslice_storage::storage::SymbolSourceRecord>,
     raw_contents: Vec<(String, String)>,
 }
 

@@ -5,7 +5,6 @@ pub mod complexity;
 pub mod dead_code;
 pub mod evidence;
 pub mod graph;
-pub mod impact;
 pub mod quality;
 pub mod quality_signal;
 pub mod test_gaps;
