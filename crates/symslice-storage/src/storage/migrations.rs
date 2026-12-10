@@ -12,7 +12,7 @@ use crate::error::StorageResult;
 use super::schema::{EMBEDDING_DIM, INDEX_STORE_INIT_SQL};
 
 /// Bump when adding a migration; keep in sync with [`apply_code_index_migrations`].
-pub const CODE_INDEX_TARGET_USER_VERSION: i32 = 14;
+pub const CODE_INDEX_TARGET_USER_VERSION: i32 = 15;
 
 type MigrationStep = fn(&Connection) -> StorageResult<()>;
 
@@ -289,6 +289,14 @@ fn migrate_v14_dispatch_inputs(conn: &Connection) -> StorageResult<()> {
     Ok(())
 }
 
+fn migrate_v15_exact_names(conn: &Connection) -> StorageResult<()> {
+    conn.execute_batch(
+        "CREATE INDEX IF NOT EXISTS idx_symbols_name ON symbols(name);
+         CREATE INDEX IF NOT EXISTS idx_symbols_qualified_name ON symbols(qualified_name);",
+    )?;
+    Ok(())
+}
+
 const CODE_INDEX_MIGRATIONS: &[(i32, MigrationStep)] = &[
     (1, migrate_v1_initial),
     (2, migrate_v2_import_fact_quality),
@@ -304,6 +312,7 @@ const CODE_INDEX_MIGRATIONS: &[(i32, MigrationStep)] = &[
     (12, migrate_v12_symbol_refs),
     (13, migrate_v13_compact_symbol_bodies),
     (14, migrate_v14_dispatch_inputs),
+    (15, migrate_v15_exact_names),
 ];
 
 /// Verdict from probing an existing index file. Callers (the engine's index
@@ -481,6 +490,30 @@ mod tests {
 
     use super::CODE_INDEX_TARGET_USER_VERSION;
     use crate::storage::IndexStore;
+
+    #[test]
+    fn exact_name_lookup_uses_both_symbol_indexes() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("index.sqlite3");
+        IndexStore::open(path.clone()).unwrap();
+        let conn = crate::db::open_ro(&path).unwrap();
+        let mut stmt = conn.prepare(
+            "EXPLAIN QUERY PLAN SELECT id FROM symbols WHERE name=?1 OR qualified_name=?2 OR qualified_name=?3",
+        ).unwrap();
+        let plan = stmt
+            .query_map(["Scheduler", "Scheduler", "pkg.Scheduler"], |row| {
+                row.get::<_, String>(3)
+            })
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap()
+            .join("\n");
+        assert!(plan.contains("USING INDEX idx_symbols_name"), "{plan}");
+        assert!(
+            plan.contains("USING INDEX idx_symbols_qualified_name"),
+            "{plan}"
+        );
+    }
 
     #[test]
     fn body_terms_survive_compaction_and_disappear_on_delete() {

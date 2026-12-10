@@ -14,7 +14,7 @@ use super::row_utils::{
 use super::types::SearchCandidate;
 
 impl IndexStore {
-    /// Use the name postings to narrow candidates, then check literal equality.
+    /// Look up the literal name or qualified name in the generation's symbol indexes.
     #[tracing::instrument(level = "debug", name = "query_sql_exact", skip_all)]
     pub fn search_exact_symbols(
         &self,
@@ -23,19 +23,15 @@ impl IndexStore {
         scope: Option<&str>,
         exclude: &[String],
     ) -> anyhow::Result<Vec<SearchSymbol>> {
-        let tokens = db::tokenize(query);
-        if tokens.is_empty() {
+        if query.is_empty() {
             return Ok(Vec::new());
         }
-        let phrase = format!("{{name qualified_name}}: \"{}\"", tokens.join(" "));
         let mut sql = String::from(
             "SELECT id, kind, name, file_path, start_line, signature, summary
              FROM symbols s
-             WHERE s.row_id IN (SELECT rowid FROM symbol_fts WHERE symbol_fts MATCH ?)
-               AND (s.name = ? OR s.qualified_name = ? OR s.qualified_name = ?)",
+             WHERE (s.name = ? OR s.qualified_name = ? OR s.qualified_name = ?)",
         );
         let mut params = vec![
-            phrase.into(),
             query.to_owned().into(),
             query.to_owned().into(),
             query.replace("::", ".").into(),
