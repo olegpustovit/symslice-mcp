@@ -7,6 +7,8 @@
 
 mod live;
 mod search_output;
+#[cfg(test)]
+mod search_tests;
 pub(in crate::service) use live::dispatch_live;
 
 use serde::Deserialize;

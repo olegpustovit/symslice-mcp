@@ -2,35 +2,34 @@
   {
     "name": "search",
     "capabilities_version": "v3",
-    "description": "Find symbols by name (keyword), behavior (nl), or file text (regex). Compact results list files once and ranked rows as [file index, line, kind, name, signature, id, optional body].",
+    "description": "Search names, behavior (nl), or lines (regex). Rows are [file index, line, kind, name, signature, id, body?, flags?].",
     "inputSchema": {
       "type": "object",
       "required": ["query"],
       "properties": {
-        "query": { "type": "string", "description": "Search text (or regex pattern when `mode=regex`)." },
+        "query": { "type": "string", "description": "Text, regex, or stack trace." },
         "mode": {
           "type": "string",
           "enum": ["keyword", "regex", "nl"],
-          "default": "keyword",
-          "description": "`keyword` (default): identifier / BM25. `regex`: file-text scan. `nl`: dense / hybrid retrieval, code-only by default."
+          "default": "keyword"
         },
         "scope": {
           "type": "string",
-          "description": "Glob narrowing path *and* unit kind in one knob. `*.md` → docs only; `crates/foo/**` → that crate; omit for the whole repo."
+          "description": "Path glob, e.g. crates/foo/**."
         },
-        "limit": { "type": "integer", "default": 25, "description": "Global cap on items returned (across all files)." },
-        "per_file_limit": { "type": "integer", "description": "`mode=regex` only: optional ripgrep-style per-file cap on hits. When set, no single file contributes more than this many hits even if `limit` would allow it. Ignored for keyword/NL." },
-        "max_tokens": { "type": "integer", "description": "Soft cap on serialized item bytes (~4 bytes/token)." },
+        "limit": { "type": "integer", "default": 25 },
+        "per_file_limit": { "type": "integer", "description": "Regex hits per file." },
+        "max_tokens": { "type": "integer", "description": "Output budget (~4 bytes/token)." },
         "fuzzy": { "type": "boolean", "description": "Allow approximate names." },
-        "exact_names": { "type": "boolean", "description": "Prefer exact declaration matches (default true)." },
-        "identifier_matching": { "type": "boolean", "description": "Split compound identifiers (default true)." },
-        "nl_ranking": { "type": "boolean", "description": "Use code-aware NL ranking (default true)." },
-        "trace_frames": { "type": "boolean", "description": "Prioritize indexed file:line frames (default true)." },
-        "score_gap": { "type": "boolean", "description": "Cut off low-scoring hits (default true)." },
-        "compact": { "type": "boolean", "description": "Use ranked compact rows (default true)." },
+        "exact_names": { "type": "boolean" },
+        "identifier_matching": { "type": "boolean" },
+        "nl_ranking": { "type": "boolean" },
+        "trace_frames": { "type": "boolean" },
+        "score_gap": { "type": "boolean" },
+        "compact": { "type": "boolean" },
         "diagnostics": { "type": "boolean", "description": "Show timings, savings and warning details." },
-        "with_neighbors": { "type": "boolean", "description": "Add signatures of structurally related declarations." },
-        "cursor": { "type": "string", "description": "Continue a page with the same search arguments." }
+        "with_neighbors": { "type": "boolean", "description": "Add related signatures." },
+        "cursor": { "type": "string", "description": "Continue with the same arguments." }
       }
     },
     "examples": [

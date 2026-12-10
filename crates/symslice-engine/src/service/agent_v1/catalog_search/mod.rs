@@ -637,14 +637,21 @@ impl CodeService {
                     .chars()
                     .any(|c| c.is_uppercase() || c.is_ascii_digit())
             {
-                let hits: Vec<_> = rows
+                let mut hits: Vec<_> = rows
                     .iter()
                     .map(|row| {
                         self.checked_symbol_hit(store, &args.source_id, row, rows.len() == 1, 0)
                     })
                     .collect();
+                hits.sort_by_key(item_file_class);
+                let confidence = if rows.len() > 1 {
+                    warnings.push(json!({"code":"AMBIGUOUS_IDENTIFIER"}));
+                    Confidence::Partial
+                } else {
+                    Confidence::Safe
+                };
                 let mut result = self.success_response_with_meta_extra(
-                    &MetaBuilder::new(0).with_confidence(Confidence::Safe),
+                    &MetaBuilder::new(0).with_confidence(confidence),
                     json!({"items":hits}),
                     warnings,
                     Vec::new(),
@@ -652,8 +659,8 @@ impl CodeService {
                 if rows.is_empty() {
                     result["warnings"] = json!([{"code":"NO_MATCH"}]);
                 }
-                if before == generation(Some(store), None) {
-                    result["_search_generation"] = json!(before);
+                if before.is_some() && before == generation(Some(store), None) {
+                    result["_search_generation"] = json!([args.source_id, before]);
                 }
                 if args.search_neighbors {
                     result["data"]["neighbors"] = json!(ranking::neighbors(store, &hits));
@@ -894,7 +901,7 @@ impl CodeService {
             response["data"]["neighbors"] = json!(neighbors);
         }
         if before.is_some() && before == generation(code_store.as_ref(), doc_store.as_ref()) {
-            response["_search_generation"] = json!(before);
+            response["_search_generation"] = json!([args.source_id, before]);
         }
         Ok(response)
     }

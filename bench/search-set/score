@@ -58,17 +58,24 @@ def is_answer(path, symbol, line, row):
 
 
 def rank_search(mcp, row, mode, query, options):
-    payload, _ = mcp.call("search", {"mode": mode, "query": query, "limit": LIMIT, **options})
+    arguments = {"mode": mode, "query": query, "limit": LIMIT, **options}
+    result, _ = mcp.rpc("tools/call", {"name": "search", "arguments": arguments})
+    payload = json.loads(result["content"][0]["text"])
+    if payload.get("error", {}).get("code") == "TIMEOUT":
+        return None, ["TIMEOUT"], []
+    if not payload.get("ok") or payload.get("index") == "building":
+        raise RuntimeError(f"search {arguments}: {payload}")
     data = payload["data"]
     if "rows" in data:
         hits = [(data["files"][file], name, line) for file, line, _, name, *_ in data["rows"]]
     else:
         hits = [(item["ref"]["path"], item["ref"].get("title", ""), item.get("line"))
                 for item in data.get("items", [])]
-    for rank, (path, title, line) in enumerate(hits, 1):
-        if is_answer(path, title.split("::")[-1], line or 0, row):
-            return rank, [warning["code"] for warning in payload.get("warnings", [])]
-    return None, [warning["code"] for warning in payload.get("warnings", [])]
+    rank = next((rank for rank, (path, title, line) in enumerate(hits, 1)
+                 if is_answer(path, title.split("::")[-1], line or 0, row)), None)
+    warnings = [warning["code"] if isinstance(warning, dict) else warning
+                for warning in payload.get("warnings", [])]
+    return rank, warnings, hits[:5]
 
 
 def rank_grep(repo, row):
@@ -114,16 +121,21 @@ def score(binary, repo, rows, index, options):
     assert json.loads(result.stdout)["ok"], result.stdout
     results = []
     with Session([str(binary)], repo, env) as mcp:
+        # Graph tools wait for publication. Otherwise the first lookup can
+        # accidentally score the live file scanner during server startup.
+        first_path = rows[0]["answer"].split("::", 1)[0]
+        mcp.call("references", {"kind": "imports", "path": first_path})
         for row in rows:
             path, symbol = row["answer"].split("::", 1)
             lines = (repo / path).read_text().splitlines()[row["start"] - 1:row["end"]]
             assert re.search(rf"\b(?:fn|def)\s+{re.escape(symbol)}\b", "\n".join(lines)), row
             ranks = {}
             warnings = {}
+            top_five = {}
             for mode, query in [("nl", row["question"]), ("keyword", " ".join(row["keywords"]))]:
-                ranks[mode], warnings[mode] = rank_search(mcp, row, mode, query, options)
+                ranks[mode], warnings[mode], top_five[mode] = rank_search(mcp, row, mode, query, options)
             ranks["grep"] = rank_grep(repo, row)
-            results.append({"repo": row["repo"], "answer": row["answer"], "rank": ranks, "warnings": warnings})
+            results.append({"repo": row["repo"], "answer": row["answer"], "rank": ranks, "warnings": warnings, "top_five": top_five})
     return results
 
 

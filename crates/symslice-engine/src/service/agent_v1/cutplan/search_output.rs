@@ -8,9 +8,6 @@ pub(super) fn render(mut response: Value, args: &SearchArgs, mut query: Value) -
     let generation = response
         .as_object_mut()
         .and_then(|object| object.remove("_search_generation"));
-    if response["ok"] != true {
-        return response;
-    }
     let diagnostics = args.diagnostics.unwrap_or(false);
     let compact = args.compact.unwrap_or(true);
     if !diagnostics {
@@ -22,6 +19,9 @@ pub(super) fn render(mut response: Value, args: &SearchArgs, mut query: Value) -
                 *warning = json!({"code":warning["code"]});
             }
         }
+    }
+    if response["ok"] != true {
+        return response;
     }
     let mut hits = response["data"]["items"]
         .as_array_mut()
@@ -61,10 +61,12 @@ pub(super) fn render(mut response: Value, args: &SearchArgs, mut query: Value) -
         hits.len()
     };
     query.as_object_mut().unwrap().remove("cursor");
-    let binding = generation.and_then(|g| g.as_u64()).map(|g| {
-        let payload = json!([query, g, hits]);
-        blake3::hash(payload.to_string().as_bytes()).to_hex()[..24].to_owned()
-    });
+    let binding = generation
+        .filter(|stamp| stamp.is_array() && end > 1)
+        .map(|stamp| {
+            let payload = json!([query, stamp, hits]);
+            blake3::hash(payload.to_string().as_bytes()).to_hex()[..24].to_owned()
+        });
     let offset = match args.cursor.as_deref() {
         None => 0,
         Some(cursor) => {
@@ -141,8 +143,9 @@ fn compact_rows(hits: &[Value]) -> Value {
                 files.push(path);
                 files.len() - 1
             });
-        let id = reference["id"]
+        let id = hit["symbol"]
             .as_str()
+            .or_else(|| reference["id"].as_str())
             .or_else(|| reference["stable_id"].as_str());
         let kind = id
             .and_then(|id| id.rsplit_once('#'))

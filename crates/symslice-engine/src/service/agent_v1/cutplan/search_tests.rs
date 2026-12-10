@@ -1,5 +1,5 @@
+use crate::{config::AppConfig, service::CodeService};
 use serde_json::{Value, json};
-use symslice_engine::{config::AppConfig, service::CodeService};
 
 fn fixture() -> (tempfile::TempDir, CodeService) {
     let tmp = tempfile::tempdir().unwrap();
@@ -37,6 +37,7 @@ def parse_packet():
         .unwrap();
     assert_eq!(ingested["ok"], true, "{ingested}");
     service.set_workspace(root);
+    service.warm_selected_workspace();
     (tmp, service)
 }
 

@@ -102,9 +102,18 @@ pub(super) fn prioritize(items: &mut [Value], query: &[String], nl: bool) {
             + 0.10 * overlaps(item.pointer("/ref/path").and_then(Value::as_str))
             + 0.20 * item["score"].as_f64().unwrap_or_default()
             + 0.10 / (1.0 + rank as f64 / 8.0);
+        let path = item
+            .pointer("/ref/path")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let generated = path.split('/').any(|part| part == "generated")
+            || path.contains(".generated.")
+            || path.contains("_generated.");
         let penalty: f64 = match item_file_class(item) {
+            _ if generated => 0.35,
             FileClass::Vendored | FileClass::Fixture => 0.35,
             FileClass::Test | FileClass::Bench if !mentions_tests => 0.72,
+            _ if path.starts_with("docs/") => 0.8,
             _ => 1.0,
         };
         item["score"] = json!(score * if nl { penalty } else { penalty.max(0.9) });
