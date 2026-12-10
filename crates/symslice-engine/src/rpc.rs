@@ -104,6 +104,7 @@ pub fn serve(
     explicit_root: Option<PathBuf>,
     start: PathBuf,
 ) -> anyhow::Result<()> {
+    service.install_arc_handle();
     let (events_tx, events_rx) = mpsc::sync_channel(MAX_CALLS * 3);
     let (output_tx, output_rx) = mpsc::channel::<Value>();
     let (jobs_tx, jobs_rx) = mpsc::sync_channel::<Job>(MAX_CALLS);

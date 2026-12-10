@@ -254,7 +254,6 @@ fn run(workspace: Option<&Path>) -> anyhow::Result<()> {
     }).transpose()?;
     tracing::info!(version = symslice_engine::config::BUILD_VERSION, "symslice-mcp starting");
     let service = Arc::new(build_service()?);
-    service.install_arc_handle();
     stdio_io::run(service, workspace, start)
 }
 
