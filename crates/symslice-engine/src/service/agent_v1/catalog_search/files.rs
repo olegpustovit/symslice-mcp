@@ -17,7 +17,6 @@ use serde_json::{Value, json};
 
 use crate::service::CodeService;
 use crate::service::helpers::{normalize_search_scope, to_repo_relative};
-use symslice_storage::storage::IndexStore;
 
 /// Hard cap on individual file size for text search. Anything above this is
 /// treated as binary regardless of contents: loading a multi-MB blob into a
@@ -164,7 +163,7 @@ impl CodeService {
     #[allow(clippy::too_many_arguments)]
     pub(in crate::service) fn search_code_files_text(
         &self,
-        store: &IndexStore,
+        root: &Path,
         source_id: &str,
         query: &str,
         scope: Option<String>,
@@ -174,7 +173,6 @@ impl CodeService {
         context_lines: usize,
         per_file_limit: Option<usize>,
     ) -> anyhow::Result<FileTextSearchResult> {
-        let root = store.root_path()?;
         let max = max_results.clamp(1, 50);
         let ctx = context_lines.min(50);
         let per_file = per_file_limit.unwrap_or(usize::MAX);
@@ -229,12 +227,12 @@ impl CodeService {
         // (e.g. `include/` before `src/`). `ignore::Walk` itself is not
         // guaranteed to be sorted, so we collect-then-sort rather than stream.
         let mut files: Vec<(String, std::path::PathBuf)> = Vec::new();
-        for entry in build_walker(&root).flatten() {
+        for entry in build_walker(root).flatten() {
             if !entry.file_type().is_some_and(|ft| ft.is_file()) {
                 continue;
             }
             let path = entry.path();
-            let rel = match to_repo_relative(path, &root) {
+            let rel = match to_repo_relative(path, root) {
                 Ok(r) => r,
                 Err(_) => continue,
             };
@@ -249,6 +247,7 @@ impl CodeService {
         files.sort_by(|a, b| a.0.cmp(&b.0));
 
         for (rel, path) in files {
+            crate::rpc::check_cancelled()?;
             let Some(content) = read_text_file(&path) else {
                 continue;
             };

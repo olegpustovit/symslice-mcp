@@ -17,7 +17,7 @@ edition = "2024"
 description = "Local MCP server for indexed source-code search and reading"
 license = "Apache-2.0"
 # Every tests/*.rs would otherwise compile as its own binary (85 link steps,
-# each pulling the full engine+tokio+rmcp graph). One consolidated binary
+# each pulling the full engine graph). One consolidated binary
 # re-uses the link once; each test still appears individually in nextest as
 # `integration::<file>::<fn>`.
 autotests = false
@@ -28,20 +28,17 @@ path = "tests/all.rs"
 
 [dependencies]
 anyhow = "1"
-clap = { version = "4", features = ["derive", "env"] }
 symslice-analysis = { path = "crates/symslice-analysis" }
 symslice-core = { path = "crates/symslice-core" }
 symslice-engine = { path = "crates/symslice-engine" }
 symslice-language-support = { path = "crates/symslice-language-support" }
 symslice-retrieval = { path = "crates/symslice-retrieval" }
 symslice-storage = { path = "crates/symslice-storage" }
-rmcp = { version = "3.6", default-features = false, features = ["server", "transport-io", "macros"] }
 rustc-hash = "2"
 chrono = { version = "0.4", features = ["serde"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"
-tokio = { version = "1.52.1", features = ["rt", "macros", "io-util", "io-std", "signal", "time", "sync"] }
 toml = "0.8"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
@@ -50,11 +47,6 @@ walkdir = "2"
 [dev-dependencies]
 cargo_metadata = "0.19"
 tempfile = "3"
-# `test-util` enables `#[tokio::test(start_paused = true)]` so timeout /
-# drain tests can use virtual time instead of real sleeps (saves ~2 s off
-# the full test suite). Dev-only: the feature exposes time manipulation
-# that must not ship in the production binary.
-tokio = { version = "1.52.1", features = ["test-util"] }
 
 [profile.dev]
 # Full DWARF dominates link time when fanned across many test binaries.

@@ -15,11 +15,9 @@ symslice-core = { path = "../symslice-core" }
 symslice-language-support = { path = "../symslice-language-support" }
 symslice-retrieval = { path = "../symslice-retrieval" }
 symslice-storage = { path = "../symslice-storage" }
-rmcp = { version = "3.6", default-features = false, features = ["server", "transport-io", "macros"] }
 dirs = "6.0.0"
 globset = "0.4"
 ignore = "0.4"
-jsonschema = { version = "0.26", default-features = false }
 notify = "8"
 notify-debouncer-full = "0.5"
 parking_lot = "0.12"
@@ -32,11 +30,9 @@ serde_json = "1"
 similar = "2"
 strum = { version = "0.26", features = ["derive"] }
 thiserror = "2"
-tokio = { version = "1", features = ["rt", "macros", "io-util", "io-std", "signal", "time", "sync"] }
 tracing = "0.1"
 uuid = { version = "1", features = ["v4"] }
 walkdir = "2"
 
 [dev-dependencies]
 tempfile = "3"
-tokio = { version = "1", features = ["test-util"] }

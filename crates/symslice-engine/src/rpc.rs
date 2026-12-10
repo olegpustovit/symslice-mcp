@@ -1,158 +1,397 @@
-//! `rmcp` `ServerHandler` implementation for `CodeService`. The binary
-//! wraps this with stdio + SIGINT/SIGTERM drain.
+//! Blocking newline-delimited MCP transport. The coordinator owns request
+//! lifetimes; a worker keeps its slot until dispatch actually returns.
 
-use std::borrow::Cow;
-use std::sync::{Arc, LazyLock};
-use std::time::Duration;
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::io::{self, BufRead, Write};
+use std::path::{Path, PathBuf};
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::{Arc, Mutex, atomic::{AtomicBool, Ordering}, mpsc};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
 
-use rmcp::{
-    ErrorData, ServerHandler,
-    model::{
-        CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, Implementation,
-        ListToolsResult, PaginatedRequestParams, ProtocolVersion, ServerCapabilities, ServerConfig,
-        Tool, ToolsCapability,
-    },
-    service::{RequestContext, RoleServer},
-};
 use serde_json::{Value, json};
-use tokio::sync::Semaphore;
-use tokio::task;
-use tokio::time::timeout;
 
 use crate::config::{BUILD_VERSION, defaults::DISPATCH_CONCURRENCY};
-use crate::service::CodeService;
-use crate::service::agent_v1::registry;
-use crate::service::agent_v1::validate::tool_definitions;
-use crate::service::helpers::{ToolError, ToolErrorCategory};
+use crate::service::{CodeService, agent_v1::{registry, validate::tool_definitions}};
 
-static DISPATCH_SEM: LazyLock<Arc<Semaphore>> =
-    LazyLock::new(|| Arc::new(Semaphore::new(DISPATCH_CONCURRENCY)));
+const PROTOCOLS: &[&str] = &["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
+const ROOTS_ID: &str = "symslice-roots";
+const ROOTS_WAIT: Duration = Duration::from_secs(2);
+const MAX_CALLS: usize = DISPATCH_CONCURRENCY * 5;
+const INSTRUCTIONS: &str = "Use Symslice instead of grep, find and whole-file reads for code: search finds symbols and text, outline lists a file's symbols, read returns exact symbols or line ranges (batch refs in one call), references and impact show who uses a symbol and what a change breaks. Use grep only for raw text outside code. Answers marked index: building come from current files while the index builds.";
 
-static TOOLS: LazyLock<Vec<Tool>> = LazyLock::new(build_tool_catalog);
-
-fn build_tool_catalog() -> Vec<Tool> {
-    let raw = tool_definitions();
-    let mut out = Vec::with_capacity(raw.len());
-    for entry in raw {
-        let name = entry
-            .get("name")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .to_string();
-        let description = entry
-            .get("description")
-            .and_then(Value::as_str)
-            .map(|s| Cow::Owned(s.to_string()));
-        let input_schema = entry
-            .get("inputSchema")
-            .and_then(Value::as_object)
-            .cloned()
-            .unwrap_or_default();
-        out.push(Tool::new_with_raw(
-            Cow::Owned(name),
-            description,
-            Arc::new(input_schema),
-        ));
-    }
-    out
+pub(crate) struct Cancellation {
+    stopped: AtomicBool,
+    deadline: Option<Instant>,
 }
 
-impl ServerHandler for CodeService {
-    fn get_info(&self) -> ServerConfig {
-        let mut capabilities = ServerCapabilities::default();
-        let mut tools = ToolsCapability::default();
-        tools.list_changed = Some(false);
-        capabilities.tools = Some(tools);
-        ServerConfig::new(capabilities)
-            .with_protocol_version(ProtocolVersion::V_2024_11_05)
-            .with_server_info(Implementation::new(env!("CARGO_PKG_NAME"), BUILD_VERSION))
+impl Cancellation {
+    fn new(deadline: Option<Instant>) -> Self {
+        Self { stopped: AtomicBool::new(false), deadline }
     }
 
-    async fn list_tools(
-        &self,
-        _request: Option<PaginatedRequestParams>,
-        _context: RequestContext<RoleServer>,
-    ) -> Result<ListToolsResult, ErrorData> {
-        Ok(ListToolsResult::with_all_items(TOOLS.clone()))
+    fn stop(&self) {
+        self.stopped.store(true, Ordering::Relaxed);
     }
 
-    async fn call_tool(
-        &self,
-        request: CallToolRequestParams,
-        _context: RequestContext<RoleServer>,
-    ) -> Result<CallToolResponse, ErrorData> {
-        let tool_name = request.name.to_string();
-        let arguments = request.arguments.map(Value::Object).unwrap_or(Value::Null);
-        let payload = dispatch_tool(self, tool_name, arguments).await?;
-        let is_error = payload.get("error").is_some();
-        let body = serde_json::to_string(&payload).map_err(|err| {
-            ErrorData::internal_error(format!("failed to serialize tool response: {err}"), None)
-        })?;
-        let mut result = CallToolResult::default();
-        result.content = vec![ContentBlock::text(body)];
-        result.is_error = Some(is_error);
-        Ok(result.into())
+    fn stopped(&self) -> bool {
+        self.stopped.load(Ordering::Relaxed) || self.deadline.is_some_and(|t| t <= Instant::now())
+    }
+
+    fn enter(self: &Arc<Self>) -> CancelScope {
+        CancelScope(CURRENT.with(|slot| slot.replace(Some(self.clone()))))
     }
 }
 
-async fn dispatch_tool(
-    service: &CodeService,
+thread_local! {
+    static CURRENT: RefCell<Option<Arc<Cancellation>>> = const { RefCell::new(None) };
+}
+
+struct CancelScope(Option<Arc<Cancellation>>);
+
+impl Drop for CancelScope {
+    fn drop(&mut self) {
+        CURRENT.with(|slot| slot.replace(self.0.take()));
+    }
+}
+
+/// Cooperative checkpoint for loops and phase boundaries inside a tool.
+pub(crate) fn check_cancelled() -> anyhow::Result<()> {
+    anyhow::ensure!(!CURRENT.with(|slot| slot.borrow().as_ref().is_some_and(|flag| flag.stopped())), "request cancelled");
+    Ok(())
+}
+
+struct Job {
+    id: Value,
     tool: String,
-    arguments: Value,
-) -> Result<Value, ErrorData> {
-    let permit = DISPATCH_SEM.clone().acquire_owned().await.map_err(|err| {
-        ErrorData::internal_error(format!("dispatch semaphore closed: {err}"), None)
-    })?;
-    let budget_ms = registry::timeout_ms(&tool);
-    let svc = service.shared_handle().ok_or_else(|| {
-        ErrorData::internal_error(
-            "CodeService Arc handle missing; call install_arc_handle before serving".to_string(),
-            None,
-        )
-    })?;
-    let tool_for_err = tool.clone();
-    let work = task::spawn_blocking(move || svc.dispatch(&tool, arguments));
-    let joined = if budget_ms == 0 {
-        work.await
-    } else {
-        match timeout(Duration::from_millis(budget_ms), work).await {
-            Ok(inner) => inner,
-            Err(_) => {
-                drop(permit);
-                return Ok(tool_error_payload(&tool_for_err, budget_ms));
+    args: Value,
+    cancel: Arc<Cancellation>,
+}
+
+struct Active {
+    id: Value,
+    tool: String,
+    budget_ms: u64,
+    cancel: Arc<Cancellation>,
+    answered: bool,
+}
+
+impl Active {
+    fn expire(&mut self, now: Instant) -> Option<Value> {
+        if !self.answered && self.cancel.deadline.is_some_and(|d| d <= now) {
+            self.cancel.stop();
+            self.answered = true;
+            Some(tool_result(&self.id, tool_error(&self.tool, "TIMEOUT", format!("handler '{}' exceeded {}ms timeout", self.tool, self.budget_ms), json!({"budget_ms": self.budget_ms, "hint":"narrow the query and retry"}))))
+        } else {
+            None
+        }
+    }
+}
+
+enum Event {
+    Input(Instant, String),
+    Done(Value, Option<Value>),
+    Eof,
+    Io(io::Error),
+}
+
+/// Run one MCP session on blocking reader/writer streams.
+pub fn serve(
+    service: Arc<CodeService>,
+    mut input: Box<dyn BufRead + Send>,
+    mut output: Box<dyn Write + Send>,
+    explicit_root: Option<PathBuf>,
+    start: PathBuf,
+) -> anyhow::Result<()> {
+    let (events_tx, events_rx) = mpsc::sync_channel(MAX_CALLS * 3);
+    let (output_tx, output_rx) = mpsc::channel::<Value>();
+    let (jobs_tx, jobs_rx) = mpsc::sync_channel::<Job>(MAX_CALLS);
+    let jobs_rx = Arc::new(Mutex::new(jobs_rx));
+    let input_tx = events_tx.clone();
+    let reader = thread::spawn(move || {
+        let mut line = String::new();
+        loop {
+            line.clear();
+            let event = match input.read_line(&mut line) {
+                Ok(0) => Event::Eof,
+                Ok(_) => Event::Input(Instant::now(), std::mem::take(&mut line)),
+                Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
+                Err(err) => Event::Io(err),
+            };
+            let terminal = !matches!(event, Event::Input(..));
+            if input_tx.send(event).is_err() || terminal { break; }
+        }
+    });
+    let io_tx = events_tx.clone();
+    let writer = thread::spawn(move || {
+        for value in output_rx {
+            let result = serde_json::to_writer(&mut output, &value)
+                .map_err(io::Error::from)
+                .and_then(|()| output.write_all(b"\n"))
+                .and_then(|()| output.flush());
+            if let Err(err) = result {
+                let kind = err.kind();
+                let _ = io_tx.try_send(Event::Io(io::Error::new(kind, err.to_string())));
+                return Err(err);
             }
         }
+        Ok(())
+    });
+    let mut workers = Vec::new();
+    for _ in 0..DISPATCH_CONCURRENCY {
+        let jobs = jobs_rx.clone();
+        let events = events_tx.clone();
+        let svc = service.clone();
+        workers.push(thread::spawn(move || {
+            loop {
+                let Ok(job) = jobs.lock().unwrap_or_else(std::sync::PoisonError::into_inner).recv() else { break; };
+                let response = run_job(&svc, &job);
+                if events.send(Event::Done(job.id, response)).is_err() { break; }
+            }
+        }));
+    }
+    drop(events_tx);
+    let mut session = Session {
+        service: &service, output: output_tx, jobs: jobs_tx,
+        explicit_root, start, active: HashMap::new(), waiting: Vec::new(),
+        roots_by: None, wants_roots: false, initialized: false, warm: None,
     };
-    drop(permit);
-    let payload = joined.map_err(|join_err| {
-        ErrorData::internal_error(
-            format!("dispatch worker crashed for '{tool_for_err}': {join_err}"),
-            None,
-        )
-    })?;
-    payload.map_err(|err| {
-        ErrorData::internal_error(format!("tool '{tool_for_err}' failed: {err}"), None)
+    let io_result = session.run(&events_rx);
+    for request in session.active.values() { request.cancel.stop(); }
+    let warm = session.warm.take();
+    drop(session);
+    drop(events_rx);
+    for worker in workers { worker.join().map_err(|_| anyhow::anyhow!("MCP worker panicked"))?; }
+    if let Some((cancel, index)) = warm {
+        cancel.stop();
+        index.join().map_err(|_| anyhow::anyhow!("workspace worker panicked"))?;
+    }
+    if io_result.is_ok() { let _ = reader.join(); }
+    let out_result = writer.join().map_err(|_| anyhow::anyhow!("MCP writer panicked"))?;
+    service.config().checkpoint_all_wal();
+    tracing::info!("shutdown_complete");
+    match io_result.and(out_result) {
+        Err(err) if err.kind() == io::ErrorKind::BrokenPipe => Ok(()),
+        result => Ok(result?),
+    }
+}
+
+struct Session<'a> {
+    service: &'a Arc<CodeService>,
+    output: mpsc::Sender<Value>,
+    jobs: mpsc::SyncSender<Job>,
+    explicit_root: Option<PathBuf>,
+    start: PathBuf,
+    active: HashMap<String, Active>,
+    waiting: Vec<Job>,
+    roots_by: Option<Instant>,
+    wants_roots: bool,
+    initialized: bool,
+    warm: Option<(Arc<Cancellation>, JoinHandle<()>)>,
+}
+
+impl Session<'_> {
+    fn run(&mut self, events: &mpsc::Receiver<Event>) -> io::Result<()> {
+        loop {
+            let now = Instant::now();
+            for call in self.active.values_mut() {
+                if let Some(response) = call.expire(now) { let _ = self.output.send(response); }
+            }
+            if self.roots_by.is_some_and(|when| when <= now) { self.select_root(None); }
+            let next = self.active.values().filter(|call| !call.answered)
+                .filter_map(|call| call.cancel.deadline).chain(self.roots_by).min();
+            let event = match next {
+                Some(t) => match events.recv_timeout(t.saturating_duration_since(Instant::now())) {
+                    Ok(event) => event,
+                    Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                    Err(mpsc::RecvTimeoutError::Disconnected) => return Ok(()),
+                },
+                None => match events.recv() { Ok(event) => event, Err(_) => return Ok(()) },
+            };
+            match event {
+                Event::Input(at, line) => self.message(at, &line),
+                Event::Done(id, response) => {
+                    if let Some(mut call) = self.active.remove(&id.to_string())
+                        && !call.answered
+                        && let Some(reply) = call.expire(Instant::now()).or(response)
+                    {
+                        let _ = self.output.send(reply);
+                    }
+                }
+                Event::Eof => return Ok(()),
+                Event::Io(err) => return Err(err),
+            }
+        }
+    }
+
+    fn message(&mut self, at: Instant, line: &str) {
+        let Ok(value) = serde_json::from_str::<Value>(line) else {
+            self.send(rpc_error(&Value::Null, -32700, "Parse error"));
+            return;
+        };
+        let id = &value["id"];
+        if value["jsonrpc"] != "2.0" || (!id.is_null() && !id.is_string() && !id.is_i64() && !id.is_u64()) {
+            self.send(rpc_error(&Value::Null, -32600, "Invalid Request"));
+            return;
+        }
+        let Some(method) = value["method"].as_str() else {
+            if self.roots_by.is_some() && id == ROOTS_ID {
+                let root = value.pointer("/result/roots").and_then(Value::as_array).and_then(|roots| pick_root(roots, &self.start));
+                self.select_root(root);
+            } else if value.get("method").is_some() || (value.get("result").is_none() && value.get("error").is_none()) {
+                self.send(rpc_error(id, -32600, "Invalid Request"));
+            }
+            return;
+        };
+        let params = &value["params"];
+        if id.is_null() {
+            match method {
+                "notifications/initialized" if self.initialized && self.warm.is_none() && self.roots_by.is_none() => {
+                    if self.wants_roots {
+                        self.roots_by = Some(Instant::now() + ROOTS_WAIT);
+                        self.send(json!({"jsonrpc":"2.0", "id":ROOTS_ID, "method":"roots/list"}));
+                    } else { self.select_root(None); }
+                }
+                "notifications/cancelled" => {
+                    if let Some(call) = self.active.get_mut(&params["requestId"].to_string()) {
+                        call.cancel.stop();
+                        call.answered = true;
+                    }
+                }
+                _ => {}
+            }
+            return;
+        }
+        let response = match method {
+            "initialize" if !self.initialized => {
+                let Some(version) = params["protocolVersion"].as_str() else {
+                    self.send(rpc_error(id, -32602, "initialize requires protocolVersion"));
+                    return;
+                };
+                self.initialized = true;
+                self.wants_roots = self.explicit_root.is_none() && params.pointer("/capabilities/roots").is_some_and(Value::is_object);
+                result(id, json!({
+                    "protocolVersion": if PROTOCOLS.contains(&version) { version } else { PROTOCOLS[0] },
+                    "capabilities":{"tools":{"listChanged":false}},
+                    "serverInfo":{"name":"symslice-engine", "version":BUILD_VERSION},
+                    "instructions":INSTRUCTIONS,
+                }))
+            }
+            "initialize" => rpc_error(id, -32600, "Already initialized"),
+            "ping" => result(id, json!({})),
+            "tools/list" if self.initialized => {
+                let tools: Vec<Value> = tool_definitions().iter().map(|tool| json!({"name":tool["name"],"description":tool["description"],"inputSchema":tool["inputSchema"]})).collect();
+                result(id, json!({"tools":tools}))
+            }
+            "tools/call" if self.initialized => { self.submit(at, id, params); return; }
+            "tools/list" | "tools/call" => rpc_error(id, -32002, "Server not initialized"),
+            _ => rpc_error(id, -32601, "Method not found"),
+        };
+        self.send(response);
+    }
+
+    fn select_root(&mut self, client: Option<PathBuf>) {
+        self.roots_by = None;
+        let root = self.explicit_root.take().or(client).unwrap_or_else(|| nearest_workspace(&self.start));
+        let cancel = Arc::new(Cancellation::new(None));
+        let flag = cancel.clone();
+        let svc = self.service.clone();
+        svc.set_workspace(root);
+        let job = thread::spawn(move || {
+            let _scope = flag.enter();
+            svc.warm_selected_workspace();
+        });
+        self.warm = Some((cancel, job));
+        for job in self.waiting.drain(..) {
+            // active bounds the sum of waiting, queued and running jobs.
+            let _ = self.jobs.try_send(job);
+        }
+    }
+
+    fn submit(&mut self, at: Instant, id: &Value, params: &Value) {
+        let args = &params["arguments"];
+        let Some(tool) = params["name"].as_str().filter(|_| args.is_null() || args.is_object()) else {
+            self.send(rpc_error(id, -32602, "tools/call requires a name and object arguments"));
+            return;
+        };
+        let key = id.to_string();
+        if self.active.contains_key(&key) {
+            self.send(rpc_error(id, -32600, "Request id is already in use"));
+            return;
+        }
+        if self.active.len() >= MAX_CALLS {
+            self.send(tool_result(id, tool_error(tool, "BUSY", "tool queue is full; retry".into(), json!({}))));
+            return;
+        }
+        let budget_ms = registry::timeout_ms(tool);
+        let cancel = Arc::new(Cancellation::new((budget_ms > 0).then(|| at + Duration::from_millis(budget_ms))));
+        self.active.insert(key, Active { id: id.clone(), tool: tool.into(), budget_ms, cancel: cancel.clone(), answered: false });
+        let job = Job { id: id.clone(), tool: tool.into(), args: args.clone(), cancel };
+        if self.roots_by.is_some() {
+            self.waiting.push(job);
+        } else {
+            if self.warm.is_none() { self.select_root(None); }
+            let _ = self.jobs.try_send(job);
+        }
+    }
+
+    fn send(&self, value: Value) { let _ = self.output.send(value); }
+}
+
+fn run_job(service: &CodeService, job: &Job) -> Option<Value> {
+    let _scope = job.cancel.enter();
+    if job.cancel.stopped() { return None; }
+    let outcome = catch_unwind(AssertUnwindSafe(|| service.dispatch(&job.tool, job.args.clone())));
+    if job.cancel.stopped() { return None; }
+    Some(match outcome {
+        Ok(Ok(payload)) => tool_result(&job.id, payload),
+        Ok(Err(err)) => rpc_error(&job.id, -32603, &format!("tool '{}' failed: {err:#}", job.tool)),
+        Err(_) => {
+            tracing::error!(tool = %job.tool, "dispatch worker panicked");
+            tool_result(&job.id, tool_error(&job.tool, "HANDLER_PANIC", "dispatch worker panicked".into(), json!({})))
+        }
     })
 }
 
-fn tool_error_payload(tool: &str, budget_ms: u64) -> Value {
-    let err = ToolError::new(
-        ToolErrorCategory::Transient,
-        "TIMEOUT",
-        format!("handler '{tool}' exceeded {budget_ms}ms timeout"),
-        json!({
-            "tool": tool,
-            "budget_ms": budget_ms,
-            "hint": "narrow the query (scope, unit_kinds, limit), or if a reindex is in progress wait for it to settle and retry.",
-        }),
-    );
-    json!({
-        "ok": false,
-        "error": {
-            "category": format!("{:?}", err.category).to_ascii_lowercase(),
-            "code": err.code,
-            "message": err.message,
-            "detail": err.detail,
-        }
-    })
+fn result(id: &Value, value: Value) -> Value {
+    json!({"jsonrpc":"2.0", "id":id, "result":value})
+}
+
+fn rpc_error(id: &Value, code: i32, message: &str) -> Value {
+    json!({"jsonrpc":"2.0", "id":id, "error":{"code":code,"message":message}})
+}
+
+fn tool_result(id: &Value, payload: Value) -> Value {
+    result(id, json!({"content":[{"type":"text","text":payload.to_string()}],"isError":payload.get("error").is_some()}))
+}
+
+fn tool_error(tool: &str, code: &str, message: String, mut detail: Value) -> Value {
+    detail["tool"] = json!(tool);
+    json!({"ok":false,"error":{"category":if code == "HANDLER_PANIC" {"internal"} else {"transient"},"code":code,"message":message,"detail":detail}})
+}
+
+pub(crate) fn nearest_workspace(start: &Path) -> PathBuf {
+    start.ancestors().find(|dir| dir.join(".git").exists()).unwrap_or(start).to_path_buf()
+}
+
+fn pick_root(roots: &[Value], start: &Path) -> Option<PathBuf> {
+    let roots: Vec<PathBuf> = roots.iter().filter_map(|r| file_uri(r["uri"].as_str()?)).collect();
+    roots.iter().filter(|r| start.starts_with(r)).max_by_key(|r| r.components().count()).or_else(|| roots.first()).cloned()
+}
+
+fn file_uri(uri: &str) -> Option<PathBuf> {
+    let path = uri.strip_prefix("file://")?;
+    let path = path.strip_prefix("localhost/").map(|_| &path[9..]).unwrap_or(path);
+    if !path.starts_with('/') || path.contains(['?', '#']) { return None; }
+    let mut decoded = Vec::with_capacity(path.len());
+    let mut bytes = path.bytes();
+    while let Some(b) = bytes.next() {
+        decoded.push(if b == b'%' { (bytes.next()? as char).to_digit(16)? as u8 * 16 + (bytes.next()? as char).to_digit(16)? as u8 } else { b });
+    }
+    let decoded = String::from_utf8(decoded).ok()?;
+    #[cfg(windows)]
+    let decoded = decoded.strip_prefix('/').unwrap_or(&decoded);
+    let path = PathBuf::from(decoded);
+    path.is_absolute().then_some(path)
 }

@@ -5,6 +5,9 @@
 //! shape, calls the existing handler, then post-processes the response to
 //! enforce the frozen envelope and the 8 reliability invariants.
 
+mod live;
+pub(in crate::service) use live::dispatch_live;
+
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -99,33 +102,16 @@ pub struct HealthArgs {
 
 // ── Source resolution (P1.3) ────────────────────────────────────────────────
 
-/// Resolve an implicit source_id from the current working directory.
-/// Auto-indexes the cwd if it isn't already known. Returns the canonical
-/// `source_id` ready to feed to underlying handlers.
+/// A stdio session fixes the root before dispatch. Direct engine callers
+/// still get synchronous indexing and the real store-open error.
 fn resolve_implicit_source_id(svc: &CodeService) -> Result<(String, String), ToolError> {
-    let cwd = std::env::current_dir().map_err(|e| {
-        ToolError::new(
-            ToolErrorCategory::Internal,
-            "CWD_UNREADABLE",
-            format!("could not read current working directory: {e}"),
-            json!({}),
-        )
-    })?;
-    let canonical = cwd.canonicalize().map_err(|e| {
-        ToolError::new(
-            ToolErrorCategory::Internal,
-            "CWD_UNREADABLE",
-            format!("could not canonicalize cwd: {e}"),
-            json!({ "cwd": cwd.display().to_string() }),
-        )
-    })?;
-    let source_id = normalize_repo_id(&canonical);
-    let path_str = canonical.to_string_lossy().to_string();
-    // Touch ensure_repo_store to lazily auto-index when missing. We discard
-    // the store handle — the downstream handler will reopen via its own
-    // `ensure_repo_store` call but find the index already populated.
-    let _ = svc.ensure_repo_store(&source_id, Some(&path_str));
-    Ok((source_id, path_str))
+    let (root, managed) = svc.workspace_root()?;
+    let source_id = normalize_repo_id(&root);
+    let path = root.to_string_lossy().into_owned();
+    if !managed {
+        svc.ensure_repo_store(&source_id, Some(&path))?;
+    }
+    Ok((source_id, path))
 }
 
 // ── Envelope normalization (P3) ─────────────────────────────────────────────

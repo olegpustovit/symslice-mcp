@@ -430,7 +430,7 @@ impl CodeService {
             let qmode = args.query_mode.as_deref().unwrap_or("keyword");
             let result = self
                 .search_code_files_text(
-                    store,
+                    &store.root_path().map_err(index_error)?,
                     &args.source_id,
                     &args.query,
                     scope.cloned(),

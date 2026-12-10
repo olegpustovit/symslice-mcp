@@ -6,6 +6,7 @@ mod envelope;
 pub(crate) mod file_watcher;
 pub(crate) mod helpers;
 pub mod savings;
+mod workspace;
 
 use rustc_hash::FxHashMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -99,6 +100,7 @@ use crate::server_support::agent_readiness_cache;
 
 pub struct CodeService {
     config: AppConfig,
+    workspace: OnceLock<workspace::Workspace>,
     ledger: SavingsLedger,
     ledger_guard: Mutex<()>,
     reindex_states: Arc<ReindexStateManager>,
@@ -144,6 +146,7 @@ impl CodeService {
         Ok(Self {
             indexer: Arc::new(Indexer::new()),
             config,
+            workspace: OnceLock::new(),
             ledger,
             ledger_guard: Mutex::new(()),
             reindex_states,
@@ -599,7 +602,8 @@ impl CodeService {
             _ => None,
         };
         let result = catch_unwind(AssertUnwindSafe(|| {
-            agent_v1::dispatch(self, tool_name, arguments)
+            crate::rpc::check_cancelled()?;
+            self.dispatch_workspace(tool_name, arguments)
         }));
         let dispatched = match result {
             Ok(inner) => inner,
@@ -621,6 +625,7 @@ impl CodeService {
                 .into())
             }
         };
+        crate::rpc::check_cancelled()?;
         match dispatched {
             Ok(mut value) => {
                 let tokens_saved = value

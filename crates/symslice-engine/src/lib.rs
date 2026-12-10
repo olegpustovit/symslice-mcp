@@ -6,7 +6,7 @@
 
 pub mod config;
 pub mod indexing;
-mod rpc;
+pub mod rpc;
 pub mod security;
 pub mod server_support;
 pub mod service;

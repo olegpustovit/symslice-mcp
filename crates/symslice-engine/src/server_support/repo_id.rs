@@ -4,7 +4,8 @@ use std::{
 };
 
 pub fn normalize_repo_id(root: &Path) -> String {
-    discover_remote_repo(root).unwrap_or_else(|| {
+    // Linked git worktrees share origin but never share index state.
+    (!root.join(".git").is_file()).then(|| discover_remote_repo(root)).flatten().unwrap_or_else(|| {
         let name = root
             .file_name()
             .and_then(|value| value.to_str())

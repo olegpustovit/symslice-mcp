@@ -1,0 +1,124 @@
+//! Answers from the current files while the workspace index is building.
+//! search walks the tree; outline and read parse only the files they touch.
+
+use std::path::{Path, PathBuf};
+
+use serde_json::{Value, json};
+
+use super::{OutlineArgs, ReadArgs, SearchArgs, parse_ref_string};
+use crate::service::CodeService;
+use crate::service::agent_v1::validate::coerce_and_validate;
+use crate::service::helpers::{ToolError, ToolErrorCategory};
+use crate::service::savings::MetaBuilder;
+use symslice_core::StoredSymbol;
+
+const MAX_LIVE_LINES: usize = 400;
+
+/// `None` means the tool needs the finished index.
+pub(in crate::service) fn dispatch_live(svc: &CodeService, root: &Path, tool: &str, args: Value) -> anyhow::Result<Option<Value>> {
+    let args = coerce_and_validate(tool, args)?;
+    let data = match tool {
+        "search" => search(svc, root, serde_json::from_value(args)?)?,
+        "outline" if args["view"] == "file" => outline(svc, root, serde_json::from_value(args)?)?,
+        "read" => read(svc, root, serde_json::from_value(args)?)?,
+        _ => return Ok(None),
+    };
+    let mut value = svc.success_response(&MetaBuilder::new(0), data)?;
+    value["index"] = json!("building");
+    Ok(Some(value))
+}
+
+fn search(svc: &CodeService, root: &Path, args: SearchArgs) -> anyhow::Result<Value> {
+    let mode = args.mode.as_deref().unwrap_or("keyword");
+    let (query, query_mode) = match mode {
+        "regex" => (args.query.clone(), "regex"),
+        "nl" => {
+            let words: Vec<String> = args.query.split(|c: char| !c.is_alphanumeric() && c != '_')
+                .filter(|w| w.len() > 2).map(regex::escape).collect();
+            if words.is_empty() { (args.query.clone(), "keyword") } else { (format!("(?i){}", words.join("|")), "regex") }
+        }
+        _ => (args.query.clone(), "keyword"),
+    };
+    let glob = args.scope.as_deref().filter(|s| s.contains(['*', '?'])).map(|s| globset::Glob::new(s).map(|g| g.compile_matcher())).transpose()?;
+    // A glob narrows by its literal prefix during the walk, then exactly.
+    let scope = args.scope.as_deref().map(|s| s.split(['*', '?']).next().unwrap_or_default().to_owned()).filter(|s| !s.is_empty());
+    let limit = args.limit.unwrap_or(25);
+    let found = svc.search_code_files_text(root, "live", &query, scope, &[], limit, query_mode, 0, args.per_file_limit)?;
+    let mut items = found.items;
+    if let Some(glob) = glob { items.retain(|item| item["ref"]["path"].as_str().is_some_and(|p| glob.is_match(p))); }
+    let mut parsed: Option<(String, Vec<StoredSymbol>)> = None;
+    for item in &mut items {
+        let (Some(path), Some(line)) = (item["ref"]["path"].as_str().map(str::to_owned), item["line"].as_u64()) else { continue };
+        if parsed.as_ref().is_none_or(|(p, _)| *p != path) {
+            crate::rpc::check_cancelled()?;
+            parsed = Some((path.clone(), symbols(svc, root, &path).unwrap_or_default()));
+        }
+        let line = line as u32;
+        let enclosing = parsed.as_ref().into_iter().flat_map(|(_, s)| s)
+            .filter(|s| s.start_line <= line && line <= s.end_line)
+            .min_by_key(|s| s.end_line - s.start_line);
+        if let Some(sym) = enclosing { item["symbol"] = json!(sym.id); }
+    }
+    Ok(json!({"items": items, "total_matches": found.total_matches, "total_files_with_matches": found.files_with_matches}))
+}
+
+fn outline(svc: &CodeService, root: &Path, args: OutlineArgs) -> anyhow::Result<Value> {
+    let mut items = Vec::new();
+    for path in args.path.into_iter().chain(args.paths.unwrap_or_default()) {
+        crate::rpc::check_cancelled()?;
+        items.push(match symbols(svc, root, &path) {
+            Ok(found) => json!({"path": path, "symbols": found.iter().map(|s| json!({
+                "id": s.id, "name": s.qualified_name, "kind": s.kind, "start_line": s.start_line, "end_line": s.end_line, "signature": s.signature,
+            })).collect::<Vec<_>>()}),
+            Err(err) => json!({"path": path, "error": err.message}),
+        });
+    }
+    Ok(json!({"items": items}))
+}
+
+fn read(svc: &CodeService, root: &Path, args: ReadArgs) -> anyhow::Result<Value> {
+    let mut items = Vec::new();
+    for text in &args.refs {
+        crate::rpc::check_cancelled()?;
+        let parsed = parse_ref_string(text);
+        let item = match (parsed["kind"].as_str(), parsed["path"].as_str()) {
+            (Some("file"), Some(path)) => file_slice(root, path, parsed["start_line"].as_u64(), parsed["end_line"].as_u64()),
+            (Some("symbol"), Some(path)) => symbols(svc, root, path).and_then(|found| {
+                let want = parsed["stable_id"].as_str().unwrap_or_default();
+                found.into_iter().find(|s| s.id == want || want.ends_with(&format!("::{}#{}", s.qualified_name, <&str>::from(s.kind))))
+                    .map(|s| json!({"ref": {"path": path, "start_line": s.start_line, "end_line": s.end_line, "stable_id": s.id}, "text": s.source_text}))
+                    .ok_or_else(|| not_found(format!("symbol '{want}' not found in current file")))
+            }),
+            _ => Err(ToolError::new(ToolErrorCategory::Transient, "INDEX_BUILDING", "this ref needs the index; retry shortly", json!({}))),
+        };
+        items.push(item.unwrap_or_else(|err| json!({"ref": text, "error": {"code": err.code, "message": err.message}})));
+    }
+    Ok(json!({"items": items}))
+}
+
+fn file_slice(root: &Path, rel: &str, start: Option<u64>, end: Option<u64>) -> Result<Value, ToolError> {
+    let text = std::fs::read_to_string(inside(root, rel)?).map_err(|e| not_found(format!("cannot read '{rel}': {e}")))?;
+    let start = start.unwrap_or(1).max(1) as usize;
+    let end = (end.map_or(usize::MAX, |e| e as usize)).min(start + MAX_LIVE_LINES - 1);
+    let lines: Vec<&str> = text.lines().skip(start - 1).take(end + 1 - start).collect();
+    let last = start + lines.len().saturating_sub(1);
+    Ok(json!({"ref": {"path": rel, "start_line": start, "end_line": last}, "text": lines.join("\n")}))
+}
+
+fn symbols(svc: &CodeService, root: &Path, rel: &str) -> Result<Vec<StoredSymbol>, ToolError> {
+    let path = inside(root, rel)?;
+    let source = std::fs::read_to_string(&path).map_err(|e| not_found(format!("cannot read '{rel}': {e}")))?;
+    Ok(svc.indexer().extract_symbols(root, &path, &source))
+}
+
+fn inside(root: &Path, rel: &str) -> Result<PathBuf, ToolError> {
+    let path = root.join(rel).canonicalize().map_err(|e| not_found(format!("cannot open '{rel}': {e}")))?;
+    if !path.starts_with(root) {
+        return Err(ToolError::new(ToolErrorCategory::InvalidArgument, "PATH_OUTSIDE_WORKSPACE", format!("'{rel}' is outside the workspace"), json!({"path": rel})));
+    }
+    Ok(path)
+}
+
+fn not_found(message: String) -> ToolError {
+    ToolError::new(ToolErrorCategory::NotFound, "NOT_FOUND", message, json!({}))
+}

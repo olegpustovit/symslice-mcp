@@ -25,6 +25,9 @@ fn semantic_embed_warning(message: impl Into<String>) -> Value {
 }
 
 impl CodeService {
+    pub(super) fn warm_workspace(&self, root: &std::path::Path) -> Result<(), ToolError> {
+        self.ensure_repo_store(&normalize_repo_id(root), Some(&root.to_string_lossy())).map(drop)
+    }
     /// Index a local folder, returning the result plus any warnings generated
     /// during crawl (e.g. gitignore absence warnings).
     pub(crate) fn do_index_folder(&self, root: &std::path::Path) -> anyhow::Result<IndexResult> {

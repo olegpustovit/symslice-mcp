@@ -1,117 +1,151 @@
-use std::path::PathBuf;
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use clap::{Parser, Subcommand, ValueEnum};
 use symslice_engine::{config::AppConfig, service::CodeService};
 use symslice_mcp::cli::{check, hooks, init};
 use tracing_subscriber::{EnvFilter, fmt, prelude::*};
 
 mod stdio_io;
 
-#[derive(Copy, Clone, Debug, Default, ValueEnum)]
-enum LogFormat {
-    #[default]
-    Pretty,
-    Json,
-}
+#[derive(Clone, Copy)]
+enum LogFormat { Pretty, Json }
 
-#[derive(Parser)]
-#[command(name = "symslice-mcp", version, about = "MCP server (stdio JSON-RPC)")]
-struct Args {
-    /// Log output format (stderr only; JSON-RPC stays on stdout).
-    #[arg(long, value_enum, default_value_t = LogFormat::Pretty, env = "SYMSLICE_LOG_FORMAT")]
-    log_format: LogFormat,
+struct Args { log_format: LogFormat, command: Option<Command> }
 
-    #[command(subcommand)]
-    command: Option<Command>,
-}
-
-#[derive(Debug, Subcommand)]
 enum Command {
-    /// Serve the MCP protocol over stdio (default when no subcommand is given).
     Serve {
-        /// Repository to serve. Tools resolve the index from the process
-        /// working directory; this flag changes into PATH first, for clients
-        /// that do not launch MCP servers from the project root.
-        #[arg(long, value_name = "PATH")]
         workspace: Option<PathBuf>,
     },
-    /// Operator health check: storage, schema, query packs, project config.
     Check {
-        /// Optional workspace path whose `.symslice.toml` and readability are checked.
-        #[arg(long)]
         workspace: Option<PathBuf>,
-        /// Instead of the health checks, print the cumulative token + cost
-        /// savings recorded in the `_savings.json` ledger.
-        #[arg(long)]
         savings: bool,
-        /// Run the premium-release gate. Ingests the workspace, probes every
-        /// P0 trust invariant (module-tree reachability, strict-ref resolution,
-        /// reference provenance, latency budgets) and fails on any regression.
-        /// Required before shipping structural-analysis claims.
-        #[arg(long = "premium-gate")]
         premium_gate: bool,
     },
-    /// Diagnostic: call `ingest_sources` against a local path and print the JSON envelope.
     Ingest {
-        /// Local path to index.
         path: PathBuf,
-        /// Domain filter: code, docs, or auto.
-        #[arg(long, default_value = "auto")]
         domains: String,
-        /// Force a full (non-incremental) reindex.
-        #[arg(long)]
         full: bool,
     },
-    /// Diagnostic: call `search_catalog` against an indexed source and print the JSON envelope.
     Search {
-        /// Source id (usually printed by `ingest`).
         source_id: String,
-        /// Query string.
         query: String,
-        /// Max results.
-        #[arg(long, default_value_t = 10)]
         limit: usize,
-        /// Restrict domain: code, docs, or hybrid.
-        #[arg(long)]
         domain: Option<String>,
     },
-    /// Run the full regression test matrix locally (ROADMAP P3.4).
-    /// Today this is the premium-gate path — same probes, clearer name.
-    /// Intended as a pre-release smoke test that surfaces every P0/P1
-    /// trust invariant in a single command.
-    #[command(name = "self-check")]
     SelfCheck {
-        /// Optional workspace path. Defaults to the current directory.
-        #[arg(long)]
         workspace: Option<PathBuf>,
     },
-    /// Claude Code hook: PreToolUse interceptor for Read/Grep/Glob/Bash.
-    #[command(name = "hook-pretooluse")]
     HookPreToolUse,
-    /// Claude Code hook: PostToolUse auto-reindex after Edit/Write.
-    #[command(name = "hook-posttooluse")]
     HookPostToolUse,
-    /// Claude Code hook: PreCompact session snapshot injection.
-    #[command(name = "hook-precompact")]
     HookPreCompact,
-    /// Generate a commented config template or wire this binary into Claude Code.
     Init {
-        /// Write to `./.symslice.toml` (current workspace). Default scope.
-        #[arg(long)]
         workspace: bool,
-        /// Write/merge a `symslice` entry into `./.mcp.json` so Claude Code
-        /// discovers this binary in the current workspace.
-        #[arg(long = "claude-code")]
         claude_code: bool,
-        /// Overwrite an existing file.
-        #[arg(long)]
         force: bool,
     },
 }
 
+const HELP: &str = "Usage: symslice-mcp [--log-format pretty|json] [COMMAND]\n\
+  serve [--workspace PATH]                         Start the MCP server (default)\n\
+  check [--workspace PATH] [--savings|--premium-gate]\n\
+  self-check [--workspace PATH]\n\
+  ingest PATH [--domains code|docs|auto] [--full]\n\
+  search SOURCE_ID QUERY [--limit N] [--domain DOMAIN]\n\
+  init [--workspace] [--claude-code] [--force]\n\
+  hook-pretooluse | hook-posttooluse | hook-precompact";
+
+fn parse_args() -> anyhow::Result<Option<Args>> {
+    let mut args: Vec<OsString> = std::env::args_os().skip(1).collect();
+    if matches!(args.first().and_then(|s| s.to_str()), Some("-V" | "--version")) {
+        println!("symslice-mcp {}", env!("CARGO_PKG_VERSION"));
+        return Ok(None);
+    }
+    let log_format = take_option(&mut args, "--log-format")?.or_else(|| std::env::var_os("SYMSLICE_LOG_FORMAT"));
+    let log_format = match log_format.as_deref().map(|s| s.to_str()) {
+        None | Some(Some("pretty")) => LogFormat::Pretty,
+        Some(Some("json")) => LogFormat::Json,
+        _ => anyhow::bail!("--log-format must be pretty or json"),
+    };
+    if matches!(args.first().and_then(|s| s.to_str()), Some("help" | "-h" | "--help"))
+        || matches!(args.get(1).and_then(|s| s.to_str()), Some("-h" | "--help"))
+    {
+        println!("{HELP}");
+        return Ok(None);
+    }
+    let subcommand = if args.is_empty() { OsString::from("serve") } else { args.remove(0) };
+    let command = match subcommand.to_str() {
+        Some("serve") => Command::Serve { workspace: take_option(&mut args, "--workspace")?.map(PathBuf::from) },
+        Some("check") => Command::Check {
+            workspace: take_option(&mut args, "--workspace")?.map(PathBuf::from),
+            savings: take_flag(&mut args, "--savings"),
+            premium_gate: take_flag(&mut args, "--premium-gate"),
+        },
+        Some("self-check") => Command::SelfCheck { workspace: take_option(&mut args, "--workspace")?.map(PathBuf::from) },
+        Some("ingest") => {
+            let domains = option_string(&mut args, "--domains")?.unwrap_or_else(|| "auto".into());
+            let full = take_flag(&mut args, "--full");
+            anyhow::ensure!(args.len() == 1, "ingest requires PATH");
+            Command::Ingest { path: args.remove(0).into(), domains, full }
+        }
+        Some("search") => {
+            let limit = option_string(&mut args, "--limit")?.map(|s| s.parse::<usize>()).transpose()?.unwrap_or(10);
+            let domain = option_string(&mut args, "--domain")?;
+            anyhow::ensure!(args.len() == 2, "search requires SOURCE_ID and QUERY");
+            let source_id = arg_string(args.remove(0))?;
+            let query = arg_string(args.remove(0))?;
+            Command::Search { source_id, query, limit, domain }
+        }
+        Some("init") => Command::Init {
+            workspace: take_flag(&mut args, "--workspace"),
+            claude_code: take_flag(&mut args, "--claude-code"),
+            force: take_flag(&mut args, "--force"),
+        },
+        Some("hook-pretooluse") => Command::HookPreToolUse,
+        Some("hook-posttooluse") => Command::HookPostToolUse,
+        Some("hook-precompact") => Command::HookPreCompact,
+        _ => anyhow::bail!("unknown command {:?}", subcommand),
+    };
+    anyhow::ensure!(args.is_empty(), "unexpected arguments: {:?}", args);
+    Ok(Some(Args { log_format, command: Some(command) }))
+}
+
+fn take_flag(args: &mut Vec<OsString>, name: &str) -> bool {
+    if let Some(i) = args.iter().take_while(|arg| *arg != "--").position(|arg| arg == name) {
+        args.remove(i);
+        true
+    } else { false }
+}
+
+fn take_option(args: &mut Vec<OsString>, name: &str) -> anyhow::Result<Option<OsString>> {
+    let equals = format!("{name}=");
+    let Some(i) = args.iter().take_while(|arg| *arg != "--").position(|arg| arg == name || arg.as_encoded_bytes().starts_with(equals.as_bytes())) else { return Ok(None); };
+    let arg = args.remove(i);
+    if arg == name {
+        anyhow::ensure!(args.get(i).is_some_and(|s| !s.as_encoded_bytes().starts_with(b"-")), "{name} requires a value");
+        return Ok(Some(args.remove(i)));
+    }
+    let arg = arg_string(arg)?;
+    Ok(Some(arg[equals.len()..].into()))
+}
+
+fn option_string(args: &mut Vec<OsString>, name: &str) -> anyhow::Result<Option<String>> {
+    take_option(args, name)?.map(arg_string).transpose()
+}
+
+fn arg_string(arg: OsString) -> anyhow::Result<String> {
+    arg.into_string().map_err(|arg| anyhow::anyhow!("expected a UTF-8 argument, got {arg:?}"))
+}
+
 fn main() {
-    let args = Args::parse();
+    let args = match parse_args() {
+        Ok(Some(args)) => args,
+        Ok(None) => return,
+        Err(err) => {
+            eprintln!("symslice-mcp: {err:#}\nUse --help for usage.");
+            std::process::exit(2);
+        }
+    };
     init_tracing(args.log_format);
     let exit_code = match args.command.unwrap_or(Command::Serve { workspace: None }) {
         Command::Serve { workspace } => match run(workspace.as_deref()) {
@@ -211,95 +245,17 @@ fn init_tracing(log_format: LogFormat) {
     }
 }
 
-fn run(workspace: Option<&std::path::Path>) -> anyhow::Result<()> {
-    if let Some(dir) = workspace {
-        std::env::set_current_dir(dir)
-            .map_err(|err| anyhow::anyhow!("cannot use --workspace {}: {err}", dir.display()))?;
-    }
-    tracing::info!(
-        version = symslice_engine::config::BUILD_VERSION,
-        sha = symslice_engine::config::BUILD_SHA,
-        build_time = symslice_engine::config::BUILD_TIME,
-        "symslice-mcp starting"
-    );
-    let config = AppConfig::load();
-    let service = CodeService::new(config)?;
-    let service = Arc::new(service);
+fn run(workspace: Option<&Path>) -> anyhow::Result<()> {
+    let start = std::env::current_dir()?.canonicalize()?;
+    let workspace = workspace.map(|dir| {
+        let resolved = dir.canonicalize().map_err(|err| anyhow::anyhow!("cannot use --workspace {}: {err}", dir.display()))?;
+        anyhow::ensure!(resolved.is_dir(), "--workspace {} is not a directory", dir.display());
+        Ok::<PathBuf, anyhow::Error>(resolved)
+    }).transpose()?;
+    tracing::info!(version = symslice_engine::config::BUILD_VERSION, "symslice-mcp starting");
+    let service = Arc::new(build_service()?);
     service.install_arc_handle();
-
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()?;
-    runtime.block_on(run_rmcp_stdio(service))
-}
-
-async fn run_rmcp_stdio(service: Arc<CodeService>) -> anyhow::Result<()> {
-    use rmcp::ServiceExt;
-    use rmcp::transport::stdio_pipes;
-    use symslice_engine::config::defaults::SHUTDOWN_DRAIN_SECS;
-
-    let transport = stdio_pipes();
-    #[cfg(debug_assertions)]
-    let running = if std::env::var_os("SYMSLICE_TEST_BLOCKING_STDIO").is_some() {
-        service
-            .clone()
-            .serve((
-                tokio::io::stdin(),
-                stdio_io::ObservedWriter(tokio::io::stdout()),
-            ))
-            .await
-    } else {
-        service
-            .clone()
-            .serve((transport.0, stdio_io::ObservedWriter(transport.1)))
-            .await
-    };
-    #[cfg(not(debug_assertions))]
-    let running = service
-        .clone()
-        .serve((transport.0, stdio_io::ObservedWriter(transport.1)))
-        .await;
-    let running = running.map_err(|err| anyhow::anyhow!("rmcp stdio serve failed: {err}"))?;
-    let cancel = running.cancellation_token();
-
-    tokio::spawn(async move {
-        shutdown_signal().await;
-        tracing::info!("shutdown signal received, cancelling rmcp service");
-        cancel.cancel();
-    });
-
-    let quit = running
-        .waiting()
-        .await
-        .map_err(|err| anyhow::anyhow!("rmcp service join error: {err}"))?;
-    tracing::info!(reason = ?quit, "rmcp service exited");
-
-    let _ = SHUTDOWN_DRAIN_SECS; // preserved for documentation parity with the old drain budget
-    service.config().checkpoint_all_wal();
-    tracing::info!("shutdown_complete");
-    Ok(())
-}
-
-#[cfg(unix)]
-async fn shutdown_signal() {
-    use tokio::signal::unix::{SignalKind, signal};
-    match signal(SignalKind::terminate()) {
-        Ok(mut term) => {
-            tokio::select! {
-                _ = tokio::signal::ctrl_c() => {}
-                _ = term.recv() => {}
-            }
-        }
-        Err(err) => {
-            tracing::warn!(error = %err, "failed to install SIGTERM handler, falling back to ctrl_c");
-            let _ = tokio::signal::ctrl_c().await;
-        }
-    }
-}
-
-#[cfg(not(unix))]
-async fn shutdown_signal() {
-    let _ = tokio::signal::ctrl_c().await;
+    stdio_io::run(service, workspace, start)
 }
 
 fn build_service() -> anyhow::Result<CodeService> {

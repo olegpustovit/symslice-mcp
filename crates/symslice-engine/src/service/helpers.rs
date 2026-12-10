@@ -17,7 +17,7 @@ pub enum ToolErrorCategory {
     Internal,
 }
 
-#[derive(Debug, thiserror::Error)]
+#[derive(Clone, Debug, thiserror::Error)]
 #[error("[{code}] {message}")]
 pub struct ToolError {
     pub category: ToolErrorCategory,

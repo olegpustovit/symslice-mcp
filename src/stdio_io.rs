@@ -1,32 +1,9 @@
-//! Opt-in stdio progress tracing; payloads never enter these events.
-use std::io;
-use std::pin::Pin;
-use std::task::{Context, Poll};
+use std::io::{BufReader, stdin, stdout};
+use std::path::PathBuf;
+use std::sync::Arc;
 
-use tokio::io::AsyncWrite;
+use symslice_engine::{rpc, service::CodeService};
 
-pub(super) struct ObservedWriter<W>(pub(super) W);
-
-impl<W: AsyncWrite + Unpin> AsyncWrite for ObservedWriter<W> {
-    fn poll_write(
-        self: Pin<&mut Self>,
-        cx: &mut Context<'_>,
-        bytes: &[u8],
-    ) -> Poll<io::Result<usize>> {
-        tracing::trace!(target: "symslice_mcp::stdio_io", bytes = bytes.len(), "poll_write entered");
-        let result = Pin::new(&mut self.get_mut().0).poll_write(cx, bytes);
-        tracing::trace!(target: "symslice_mcp::stdio_io", ?result, "poll_write returned");
-        result
-    }
-
-    fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        tracing::trace!(target: "symslice_mcp::stdio_io", "poll_flush entered");
-        let result = Pin::new(&mut self.get_mut().0).poll_flush(cx);
-        tracing::trace!(target: "symslice_mcp::stdio_io", ?result, "poll_flush returned");
-        result
-    }
-
-    fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        Pin::new(&mut self.get_mut().0).poll_shutdown(cx)
-    }
+pub(super) fn run(service: Arc<CodeService>, root: Option<PathBuf>, start: PathBuf) -> anyhow::Result<()> {
+    rpc::serve(service, Box::new(BufReader::new(stdin())), Box::new(stdout()), root, start)
 }

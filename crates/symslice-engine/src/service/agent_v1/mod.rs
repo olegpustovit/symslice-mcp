@@ -5,7 +5,7 @@ mod catalog;
 mod catalog_search;
 mod content;
 mod coverage;
-mod cutplan;
+pub(super) mod cutplan;
 mod freshness;
 mod graph;
 mod index_admin;
