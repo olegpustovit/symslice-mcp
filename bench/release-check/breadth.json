@@ -1,0 +1,2031 @@
+{
+  "binary_sha256": "3cd468ef96bec492f028301fb50625212ab44d54cca37d97288ed0c5c870d6f7",
+  "commit": "1ff2fdc734f11b7a5606453981ebd0cd3bce9d02",
+  "recorded_at_utc": "2026-12-10T17:19:42.725954+00:00",
+  "machine": "Linux-6.18.33.2-microsoft-standard-WSL2-x86_64-with-glibc2.39",
+  "rayon_threads": "4",
+  "repos": {
+    "aho-corasick": {
+      "language": "Rust",
+      "commit": "6c0abf5681bfc30bb9d8f7f52b68a350b436fffa",
+      "origin": "https://github.com/BurntSushi/aho-corasick.git",
+      "calls": {
+        "keyword": {
+          "tool": "search",
+          "args": {
+            "mode": "keyword",
+            "query": "AhoCorasick",
+            "scope": "src/ahocorasick.rs",
+            "limit": 10
+          },
+          "deadline_ms": 5000,
+          "ms": 0.9954650013241917,
+          "warnings": [],
+          "status": "ok",
+          "evidence": {
+            "file": "src/ahocorasick.rs",
+            "line": 177,
+            "id": "src/ahocorasick.rs::AhoCorasick#class"
+          }
+        },
+        "natural": {
+          "tool": "search",
+          "args": {
+            "mode": "nl",
+            "query": "find overlapping matches",
+            "limit": 12
+          },
+          "deadline_ms": 5000,
+          "ms": 23.199919000035152,
+          "warnings": [
+            {
+              "code": "INDEX_FILES_SKIPPED"
+            },
+            {
+              "code": "TRUNCATED"
+            }
+          ],
+          "status": "ok",
+          "evidence": {
+            "file": "src/ahocorasick.rs",
+            "line": 609,
+            "name": "find_overlapping_iter",
+            "rank": 6
+          }
+        },
+        "largest_outline": {
+          "tool": "outline",
+          "args": {
+            "view": "file",
+            "path": "src/ahocorasick.rs",
+            "max_tokens": 2400
+          },
+          "deadline_ms": 5000,
+          "ms": 1.410987984854728,
+          "warnings": [],
+          "status": "ok",
+          "evidence": {
+            "file": "src/ahocorasick.rs",
+            "rows": 72,
+            "first": [
+              177,
+              214,
+              "AhoCorasick#class",
+              "pub struct AhoCorasick"
+            ]
+          }
+        },
+        "read": {
+          "tool": "read",
+          "args": {
+            "refs": [
+              "src/ahocorasick.rs::AhoCorasick#class"
+            ],
+            "max_tokens": 10000
+          },
+          "deadline_ms": 3000,
+          "ms": 1.2120720057282597,
+          "warnings": [],
+          "status": "ok",
+          "evidence": {
+            "file": "src/ahocorasick.rs",
+            "lines": [
+              177,
+              214
+            ],
+            "first_line": "pub struct AhoCorasick {"
+          }
+        },
+        "references": {
+          "tool": "references",
+          "args": {
+            "kind": "symbol",
+            "ref": "src/ahocorasick.rs::AhoCorasick#class",
+            "limit": 40
+          },
+          "deadline_ms": 5000,
+          "ms": 1.3956390030216426,
+          "warnings": [
+            "PARTIAL_REFERENCES",
+            "TRUNCATED"
+          ],
+          "status": "ok",
+          "evidence": {
+            "confirmed_uses": 26,
+            "sample": [
+              [
+                "aho-corasick-debug/main.rs",
+                3,
+                20,
+                "import"
+              ],
+              [
+                "aho-corasick-debug/main.rs",
+                139,
+                46,
+                "use"
+              ],
+              [
+                "aho-corasick-debug/main.rs",
+                146,
+                18,
+                "use"
+              ]
+            ]
+          }
+        },
+        "impact": {
+          "tool": "impact",
+          "args": {
+            "analysis": "blast_radius",
+            "ref": "src/ahocorasick.rs::AhoCorasick#class",
+            "limit": 40
+          },
+          "deadline_ms": 15000,
+          "ms": 1.4675039856228977,
+          "warnings": [
+            "PARTIAL_REFERENCES"
+          ],
+          "status": "ok",
+          "evidence": {
+            "files": 6,
+            "sample": [
+              "aho-corasick-debug/main.rs",
+              "benchmarks/engines/rust-aho-corasick/main.rs",
+              "benchmarks/engines/rust-old-aho-corasick/main.rs"
+            ],
+            "references": null
+          }
+        },
+        "health": {
+          "tool": "health",
+          "args": {
+            "analysis": "repo_health"
+          },
+          "deadline_ms": 15000,
+          "ms": 1.0875680018216372,
+          "warnings": [
+            "INDEX_SCOPE_ONLY"
+          ],
+          "status": "ok",
+          "evidence": {
+            "keys": [
+              "avg_complexity",
+              "coverage",
+              "cycle_count",
+              "cycles_sample",
+              "dead_code_pct",
+              "dead_count",
+              "dead_count_pending",
+              "findings",
+              "fn_method_count",
+              "index_stale",
+              "repo",
+              "summary",
+              "top_hotspots",
+              "total_files",
+              "total_symbols"
+            ]
+          }
+        }
+      },
+      "largest_tracked_source": {
+        "path": "src/ahocorasick.rs",
+        "bytes": 107521
+      },
+      "status": "ok",
+      "cold_seconds": 0.6627496180008166,
+      "peak_rss_bytes": 66179072,
+      "index_bytes": 5046996,
+      "health_warmup": {
+        "first_ms": 0.8812829910311848,
+        "ready_seconds": 0.2526678889989853,
+        "warm_timeouts": 0
+      },
+      "edit": {
+        "seconds": 0.07352777899359353,
+        "query_ms": 1.742312975693494
+      }
+    },
+    "ripgrep": {
+      "language": "Rust",
+      "commit": "3e85c6c148fdce38a99ceeb9d2780dc7b03b4a4f",
+      "origin": "https://github.com/BurntSushi/ripgrep.git",
+      "calls": {
+        "keyword": {
+          "tool": "search",
+          "args": {
+            "mode": "keyword",
+            "query": "Searcher",
+            "scope": "crates/searcher/src/searcher/mod.rs",
+            "limit": 10
+          },
+          "deadline_ms": 5000,
+          "ms": 0.7808099908288568,
+          "warnings": [],
+          "status": "ok",
+          "evidence": {
+            "file": "crates/searcher/src/searcher/mod.rs",
+            "line": 612,
+            "id": "crates/searcher/src/searcher/mod.rs::Searcher#class"
+          }
+        },
+        "natural": {
+          "tool": "search",
+          "args": {
+            "mode": "nl",
+            "query": "search a reader byte by byte for matching lines",
+            "limit": 12
+          },
+          "deadline_ms": 5000,
+          "ms": 24.79036699514836,
+          "warnings": [
+            {
+              "code": "TRUNCATED"
+            }
+          ],
+          "status": "ok",
+          "evidence": {
+            "file": "crates/searcher/src/searcher/mod.rs",
+            "line": 775,
+            "name": "search_reader_impl",
+            "rank": 2
+          }
+        },
+        "largest_outline": {
+          "tool": "outline",
+          "args": {
+            "view": "file",
+            "path": "crates/core/flags/defs.rs",
+            "max_tokens": 2400
+          },
+          "deadline_ms": 5000,
+          "ms": 4.618125996785238,
+          "warnings": [],
+          "status": "ok",
+          "evidence": {
+            "file": "crates/core/flags/defs.rs",
+            "rows": 1021,
+            "first": [
+              44,
+              156,
+              "FLAGS#constant",
+              "pub(super) const FLAGS: &[&dyn Flag] = &["
+            ]
+          }
+        },
+        "read": {
+          "tool": "read",
+          "args": {
+            "refs": [
+              "crates/searcher/src/searcher/mod.rs::Searcher#class"
+            ],
+            "max_tokens": 10000
+          },
+          "deadline_ms": 3000,
+          "ms": 0.7035330054350197,
+          "warnings": [],
+          "status": "ok",
+          "evidence": {
+            "file": "crates/searcher/src/searcher/mod.rs",
+            "lines": [
+              612,
+              640
+            ],
+            "first_line": "pub struct Searcher {"
+          }
+        },
+        "references": {
+          "tool": "references",
+          "args": {
+            "kind": "symbol",
+            "ref": "crates/searcher/src/searcher/mod.rs::Searcher#class",
+            "limit": 40
+          },
+          "deadline_ms": 5000,
+          "ms": 1.8648199911694974,
+          "warnings": [
+            "PARTIAL_REFERENCES",
+            "TRUNCATED"
+          ],
+          "status": "ok",
+          "evidence": {
+            "confirmed_uses": 39,
+            "sample": [
+              [
+                "crates/core/flags/hiargs.rs",
+                718,
+                35,
+                "use"
+              ],
+              [
+                "crates/core/flags/hiargs.rs",
+                732,
+                69,
+                "use"
+              ],
+              [
+                "crates/core/search.rs",
+                66,
+                35,
+                "use"
+              ]
+            ]
+          }
+        },
+        "impact": {
+          "tool": "impact",
+          "args": {
+            "analysis": "blast_radius",
+            "ref": "crates/searcher/src/searcher/mod.rs::Searcher#class",
+            "limit": 40
+          },
+          "deadline_ms": 15000,
+          "ms": 1.482288003899157,
+          "warnings": [
+            "PARTIAL_REFERENCES"
+          ],
+          "status": "ok",
+          "evidence": {
+            "files": 13,
+            "sample": [
+              "crates/core/search.rs",
+              "crates/core/flags/hiargs.rs",
+              "crates/printer/src/json.rs"
+            ],
+            "references": null
+          }
+        },
+        "health": {
+          "tool": "health",
+          "args": {
+            "analysis": "repo_health"
+          },
+          "deadline_ms": 15000,
+          "ms": 0.5733860016334802,
+          "warnings": [
+            "INDEX_SCOPE_ONLY"
+          ],
+          "status": "ok",
+          "evidence": {
+            "keys": [
+              "avg_complexity",
+              "coverage",
+              "cycle_count",
+              "cycles_sample",
+              "dead_code_pct",
+              "dead_count",
+              "dead_count_pending",
+              "findings",
+              "fn_method_count",
+              "index_stale",
+              "repo",
+              "summary",
+              "top_hotspots",
+              "total_files",
+              "total_symbols"
+            ]
+          }
+        }
+      },
+      "largest_tracked_source": {
+        "path": "crates/core/flags/defs.rs",
+        "bytes": 246963
+      },
+      "status": "ok",
+      "cold_seconds": 0.9492163160175551,
+      "peak_rss_bytes": 104325120,
+      "index_bytes": 12853972,
+      "health_warmup": {
+        "first_ms": 0.6481150048784912,
+        "ready_seconds": 0.2519841709872708,
+        "warm_timeouts": 0
+      },
+      "edit": {
+        "seconds": 0.051913228002376854,
+        "query_ms": 0.9780479886103421
+      }
+    },
+    "click": {
+      "language": "Python",
+      "commit": "656c391b60c93f2cb052967f7e9c66a8d678900d",
+      "origin": "https://github.com/pallets/click.git",
+      "calls": {
+        "keyword": {
+          "tool": "search",
+          "args": {
+            "mode": "keyword",
+            "query": "Context",
+            "scope": "src/click/core.py",
+            "limit": 10
+          },
+          "deadline_ms": 5000,
+          "ms": 1.0007570090238005,
+          "warnings": [
+            {
+              "code": "BODY_OMITTED"
+            }
+          ],
+          "status": "ok",
+          "evidence": {
+            "file": "src/click/core.py",
+            "line": 239,
+            "id": "src/click/core.py::Context#class"
+          }
+        },
+        "natural": {
+          "tool": "search",
+          "args": {
+            "mode": "nl",
+            "query": "store the state of a command invocation",
+            "limit": 12
+          },
+          "deadline_ms": 5000,
+          "ms": 20.724130008602515,
+          "warnings": [
+            {
+              "code": "TRUNCATED"
+            }
+          ],
+          "status": "ok",
+          "evidence": {
+            "file": "src/click/core.py",
+            "line": 621,
+            "name": "meta",
+            "rank": 3
+          }
+        },
+        "largest_outline": {
+          "tool": "outline",
+          "args": {
+            "view": "file",
+            "path": "src/click/core.py",
+            "max_tokens": 2400
+          },
+          "deadline_ms": 5000,
+          "ms": 1.2933130201417953,
+          "warnings": [],
+          "status": "ok",
+          "evidence": {
+            "file": "src/click/core.py",
+            "rows": 160,
+            "first": [
+              65,
+              81,
+              "_complete_visible_commands#function",
+              "def _complete_visible_commands("
+            ]
+          }
+        },
+        "read": {
+          "tool": "read",
+          "args": {
+            "refs": [
+              "src/click/core.py::Context#class"
+            ],
+            "max_tokens": 10000
+          },
+          "deadline_ms": 3000,
+          "ms": 0.8655150013510138,
+          "warnings": [],
+          "status": "ok",
+          "evidence": {
+            "file": "src/click/core.py",
+            "lines": [
+              239,
+              968
+            ],
+            "first_line": "class Context:"
+          }
+        },
+        "references": {
+          "tool": "references",
+          "args": {
+            "kind": "symbol",
+            "ref": "src/click/core.py::Context#class",
+            "limit": 40
+          },
+          "deadline_ms": 5000,
+          "ms": 2.596730017103255,
+          "warnings": [
+            "PARTIAL_REFERENCES",
+            "TRUNCATED"
+          ],
+          "status": "ok",
+          "evidence": {
+            "confirmed_uses": 39,
+            "sample": [
+              [
+                "src/click/__init__.py",
+                13,
+                19,
+                "import"
+              ],
+              [
+                "src/click/core.py",
+                66,
+                10,
+                "use"
+              ],
+              [
+                "src/click/core.py",
+                156,
+                10,
+                "use"
+              ]
+            ]
+          }
+        },
+        "impact": {
+          "tool": "impact",
+          "args": {
+            "analysis": "blast_radius",
+            "ref": "src/click/core.py::Context#class",
+            "limit": 40
+          },
+          "deadline_ms": 15000,
+          "ms": 2.2140900255180895,
+          "warnings": [
+            "PARTIAL_REFERENCES"
+          ],
+          "status": "ok",
+          "evidence": {
+            "files": 16,
+            "sample": [
+              "src/click/__init__.py",
+              "src/click/core.py",
+              "src/click/decorators.py"
+            ],
+            "references": null
+          }
+        },
+        "health": {
+          "tool": "health",
+          "args": {
+            "analysis": "repo_health"
+          },
+          "deadline_ms": 15000,
+          "ms": 0.5536340177059174,
+          "warnings": [
+            "INDEX_SCOPE_ONLY"
+          ],
+          "status": "ok",
+          "evidence": {
+            "keys": [
+              "avg_complexity",
+              "coverage",
+              "cycle_count",
+              "cycles_sample",
+              "dead_code_pct",
+              "dead_count",
+              "dead_count_pending",
+              "findings",
+              "fn_method_count",
+              "index_stale",
+              "repo",
+              "summary",
+              "top_hotspots",
+              "total_files",
+              "total_symbols"
+            ]
+          }
+        }
+      },
+      "largest_tracked_source": {
+        "path": "src/click/core.py",
+        "bytes": 172109
+      },
+      "status": "ok",
+      "cold_seconds": 0.5124267979990691,
+      "peak_rss_bytes": 85241856,
+      "index_bytes": 8794836,
+      "health_warmup": {
+        "first_ms": 0.5181510059628636,
+        "ready_seconds": 0.2518624810036272,
+        "warm_timeouts": 0
+      },
+      "edit": {
+        "seconds": 0.12321066399454139,
+        "query_ms": 1.0440530022606254
+      }
+    },
+    "pflag": {
+      "language": "Go",
+      "commit": "226db18e8810b68265da42f89c7d1df79ce5e067",
+      "origin": "https://github.com/spf13/pflag.git",
+      "calls": {
+        "keyword": {
+          "tool": "search",
+          "args": {
+            "mode": "keyword",
+            "query": "FlagSet",
+            "scope": "flag.go",
+            "limit": 10
+          },
+          "deadline_ms": 5000,
+          "ms": 1.0305980104021728,
+          "warnings": [],
+          "status": "ok",
+          "evidence": {
+            "file": "flag.go",
+            "line": 175,
+            "id": "flag.go::FlagSet#class"
+          }
+        },
+        "natural": {
+          "tool": "search",
+          "args": {
+            "mode": "nl",
+            "query": "define and parse command line flags",
+            "limit": 12
+          },
+          "deadline_ms": 5000,
+          "ms": 21.615509991534054,
+          "warnings": [
+            {
+              "code": "TRUNCATED"
+            }
+          ],
+          "status": "ok",
+          "evidence": {
+            "file": "flag.go",
+            "line": 778,
+            "name": "FlagUsagesWrapped",
+            "rank": 2
+          }
+        },
+        "largest_outline": {
+          "tool": "outline",
+          "args": {
+            "view": "file",
+            "path": "flag_test.go",
+            "max_tokens": 2400
+          },
+          "deadline_ms": 5000,
+          "ms": 51.39518101350404,
+          "warnings": [],
+          "status": "ok",
+          "evidence": {
+            "file": "flag_test.go",
+            "rows": 73,
+            "first": [
+              36,
+              41,
+              "boolString#function",
+              "func boolString(s string) string"
+            ]
+          }
+        },
+        "read": {
+          "tool": "read",
+          "args": {
+            "refs": [
+              "flag.go::FlagSet#class"
+            ],
+            "max_tokens": 10000
+          },
+          "deadline_ms": 3000,
+          "ms": 57.45742199360393,
+          "warnings": [],
+          "status": "ok",
+          "evidence": {
+            "file": "flag.go",
+            "lines": [
+              175,
+              210
+            ],
+            "first_line": "type FlagSet struct {"
+          }
+        },
+        "references": {
+          "tool": "references",
+          "args": {
+            "kind": "symbol",
+            "ref": "flag.go::FlagSet#class",
+            "limit": 40
+          },
+          "deadline_ms": 5000,
+          "ms": 3.5064050171058625,
+          "warnings": [
+            "PARTIAL_REFERENCES",
+            "TRUNCATED"
+          ],
+          "status": "ok",
+          "evidence": {
+            "confirmed_uses": 39,
+            "sample": [
+              [
+                "flag.go",
+                207,
+                28,
+                "use"
+              ],
+              [
+                "flag.go",
+                268,
+                10,
+                "use"
+              ],
+              [
+                "flag.go",
+                268,
+                46,
+                "use"
+              ]
+            ]
+          }
+        },
+        "impact": {
+          "tool": "impact",
+          "args": {
+            "analysis": "blast_radius",
+            "ref": "flag.go::FlagSet#class",
+            "limit": 40
+          },
+          "deadline_ms": 15000,
+          "ms": 25.54803600651212,
+          "warnings": [
+            "PARTIAL_REFERENCES"
+          ],
+          "status": "ok",
+          "evidence": {
+            "files": 1,
+            "sample": [
+              "flag.go"
+            ],
+            "references": null
+          }
+        },
+        "health": {
+          "tool": "health",
+          "args": {
+            "analysis": "repo_health"
+          },
+          "deadline_ms": 15000,
+          "ms": 0.6677640194538981,
+          "warnings": [
+            "INDEX_SCOPE_ONLY"
+          ],
+          "status": "ok",
+          "evidence": {
+            "keys": [
+              "avg_complexity",
+              "coverage",
+              "cycle_count",
+              "cycles_sample",
+              "dead_code_pct",
+              "dead_count",
+              "dead_count_pending",
+              "findings",
+              "fn_method_count",
+              "index_stale",
+              "repo",
+              "summary",
+              "top_hotspots",
+              "total_files",
+              "total_symbols"
+            ]
+          }
+        }
+      },
+      "largest_tracked_source": {
+        "path": "flag_test.go",
+        "bytes": 52474
+      },
+      "status": "ok",
+      "cold_seconds": 0.2774317389994394,
+      "peak_rss_bytes": 62263296,
+      "index_bytes": 3961556,
+      "health_warmup": {
+        "first_ms": 0.8329670235980302,
+        "ready_seconds": 0.932675823016325,
+        "warm_timeouts": 0
+      },
+      "edit": {
+        "seconds": 0.06294212900684215,
+        "query_ms": 1.4853369793854654
+      }
+    },
+    "uuid": {
+      "language": "Go",
+      "commit": "4b51a80e7f5eab23f6f5f430b6a7d99b823e0265",
+      "origin": "https://github.com/gofrs/uuid.git",
+      "calls": {
+        "keyword": {
+          "tool": "search",
+          "args": {
+            "mode": "keyword",
+            "query": "UUID",
+            "scope": "uuid.go",
+            "limit": 10
+          },
+          "deadline_ms": 5000,
+          "ms": 1.0064519883599132,
+          "warnings": [],
+          "status": "ok",
+          "evidence": {
+            "file": "uuid.go",
+            "line": 51,
+            "id": "uuid.go::UUID#type"
+          }
+        },
+        "natural": {
+          "tool": "search",
+          "args": {
+            "mode": "nl",
+            "query": "generate a random version 4 UUID",
+            "limit": 12
+          },
+          "deadline_ms": 5000,
+          "ms": 18.772215000353754,
+          "warnings": [
+            {
+              "code": "TRUNCATED"
+            }
+          ],
+          "status": "ok",
+          "evidence": {
+            "file": "generator.go",
+            "line": 334,
+            "name": "NewV4",
+            "rank": 11
+          }
+        },
+        "largest_outline": {
+          "tool": "outline",
+          "args": {
+            "view": "file",
+            "path": "generator_test.go",
+            "max_tokens": 2400
+          },
+          "deadline_ms": 5000,
+          "ms": 1.3453960127662867,
+          "warnings": [],
+          "status": "ok",
+          "evidence": {
+            "file": "generator_test.go",
+            "rows": 79,
+            "first": [
+              37,
+              45,
+              "TestGenerator#function",
+              "func TestGenerator(t *testing.T)"
+            ]
+          }
+        },
+        "read": {
+          "tool": "read",
+          "args": {
+            "refs": [
+              "uuid.go::UUID#type"
+            ],
+            "max_tokens": 10000
+          },
+          "deadline_ms": 3000,
+          "ms": 0.7331079978030175,
+          "warnings": [],
+          "status": "ok",
+          "evidence": {
+            "file": "uuid.go",
+            "lines": [
+              51,
+              51
+            ],
+            "first_line": "type UUID [Size]byte"
+          }
+        },
+        "references": {
+          "tool": "references",
+          "args": {
+            "kind": "symbol",
+            "ref": "uuid.go::UUID#type",
+            "limit": 40
+          },
+          "deadline_ms": 5000,
+          "ms": 2.9582649876829237,
+          "warnings": [
+            "PARTIAL_REFERENCES",
+            "TRUNCATED"
+          ],
+          "status": "ok",
+          "evidence": {
+            "confirmed_uses": 17,
+            "sample": [
+              [
+                "uuid.go",
+                107,
+                24,
+                "use"
+              ],
+              [
+                "uuid.go",
+                122,
+                24,
+                "use"
+              ],
+              [
+                "uuid.go",
+                136,
+                24,
+                "use"
+              ]
+            ]
+          }
+        },
+        "impact": {
+          "tool": "impact",
+          "args": {
+            "analysis": "blast_radius",
+            "ref": "uuid.go::UUID#type",
+            "limit": 40
+          },
+          "deadline_ms": 15000,
+          "ms": 1.9813939870800823,
+          "warnings": [
+            "PARTIAL_REFERENCES"
+          ],
+          "status": "ok",
+          "evidence": {
+            "files": 1,
+            "sample": [
+              "uuid.go"
+            ],
+            "references": null
+          }
+        },
+        "health": {
+          "tool": "health",
+          "args": {
+            "analysis": "repo_health"
+          },
+          "deadline_ms": 15000,
+          "ms": 0.782431015977636,
+          "warnings": [
+            "INDEX_SCOPE_ONLY"
+          ],
+          "status": "ok",
+          "evidence": {
+            "keys": [
+              "avg_complexity",
+              "coverage",
+              "cycle_count",
+              "cycles_sample",
+              "dead_code_pct",
+              "dead_count",
+              "dead_count_pending",
+              "findings",
+              "fn_method_count",
+              "index_stale",
+              "repo",
+              "summary",
+              "top_hotspots",
+              "total_files",
+              "total_symbols"
+            ]
+          }
+        }
+      },
+      "largest_tracked_source": {
+        "path": "generator_test.go",
+        "bytes": 47018
+      },
+      "status": "ok",
+      "cold_seconds": 0.15828693998628296,
+      "peak_rss_bytes": 53112832,
+      "index_bytes": 1827540,
+      "health_warmup": {
+        "first_ms": 0.7279069977812469,
+        "ready_seconds": 0.25223567499779165,
+        "warm_timeouts": 0
+      },
+      "edit": {
+        "seconds": 0.04233138798736036,
+        "query_ms": 1.3418649905361235
+      }
+    },
+    "ky": {
+      "language": "TypeScript",
+      "commit": "1feef4d0774c3704a5bf1e36f3c9f4e10367b72a",
+      "origin": "https://github.com/sindresorhus/ky.git",
+      "calls": {
+        "keyword": {
+          "tool": "search",
+          "args": {
+            "mode": "keyword",
+            "query": "Ky",
+            "scope": "source/core/Ky.ts",
+            "limit": 10
+          },
+          "deadline_ms": 5000,
+          "ms": 1.0186069994233549,
+          "warnings": [
+            {
+              "code": "BODY_OMITTED"
+            }
+          ],
+          "status": "ok",
+          "evidence": {
+            "file": "source/core/Ky.ts",
+            "line": 376,
+            "id": "source/core/Ky.ts::Ky#class"
+          }
+        },
+        "natural": {
+          "tool": "search",
+          "args": {
+            "mode": "nl",
+            "query": "retry an HTTP request with backoff",
+            "limit": 12
+          },
+          "deadline_ms": 5000,
+          "ms": 27.299745997879654,
+          "warnings": [
+            {
+              "code": "TRUNCATED"
+            }
+          ],
+          "status": "ok",
+          "evidence": {
+            "file": "source/types/retry.ts",
+            "line": 21,
+            "name": "RetryOptions",
+            "rank": 1
+          }
+        },
+        "largest_outline": {
+          "tool": "outline",
+          "args": {
+            "view": "file",
+            "path": "test/hooks.ts",
+            "max_tokens": 2400
+          },
+          "deadline_ms": 5000,
+          "ms": 5.267503001959994,
+          "warnings": [],
+          "status": "ok",
+          "evidence": {
+            "file": "test/hooks.ts",
+            "rows": 807,
+            "first": [
+              18,
+              19,
+              "noResponseMessage#constant",
+              "noResponseMessage = 'The request resolved without a response, so there is no body to read.'"
+            ]
+          }
+        },
+        "read": {
+          "tool": "read",
+          "args": {
+            "refs": [
+              "source/core/Ky.ts::Ky#class"
+            ],
+            "max_tokens": 10000
+          },
+          "deadline_ms": 3000,
+          "ms": 1.6949550190474838,
+          "warnings": [],
+          "status": "ok",
+          "evidence": {
+            "file": "source/core/Ky.ts",
+            "lines": [
+              376,
+              1358
+            ],
+            "first_line": "class Ky {"
+          }
+        },
+        "references": {
+          "tool": "references",
+          "args": {
+            "kind": "symbol",
+            "ref": "source/core/Ky.ts::Ky#class",
+            "limit": 40
+          },
+          "deadline_ms": 5000,
+          "ms": 15.310382994357497,
+          "warnings": [
+            "PARTIAL_REFERENCES",
+            "TRUNCATED"
+          ],
+          "status": "ok",
+          "evidence": {
+            "confirmed_uses": 3,
+            "sample": [
+              [
+                "source/core/Ky.ts",
+                385,
+                18,
+                "use"
+              ],
+              [
+                "source/index.ts",
+                3,
+                9,
+                "import"
+              ],
+              [
+                "source/index.ts",
+                19,
+                10,
+                "use"
+              ]
+            ]
+          }
+        },
+        "impact": {
+          "tool": "impact",
+          "args": {
+            "analysis": "blast_radius",
+            "ref": "source/core/Ky.ts::Ky#class",
+            "limit": 40
+          },
+          "deadline_ms": 15000,
+          "ms": 13.987534999614581,
+          "warnings": [
+            "PARTIAL_REFERENCES"
+          ],
+          "status": "ok",
+          "evidence": {
+            "files": 2,
+            "sample": [
+              "source/index.ts",
+              "source/core/Ky.ts"
+            ],
+            "references": null
+          }
+        },
+        "health": {
+          "tool": "health",
+          "args": {
+            "analysis": "repo_health"
+          },
+          "deadline_ms": 15000,
+          "ms": 1.0002100025303662,
+          "warnings": [
+            "INDEX_SCOPE_ONLY"
+          ],
+          "status": "ok",
+          "evidence": {
+            "keys": [
+              "avg_complexity",
+              "coverage",
+              "cycle_count",
+              "cycles_sample",
+              "dead_code_pct",
+              "dead_count",
+              "dead_count_pending",
+              "findings",
+              "fn_method_count",
+              "index_stale",
+              "repo",
+              "summary",
+              "top_hotspots",
+              "total_files",
+              "total_symbols"
+            ]
+          }
+        }
+      },
+      "largest_tracked_source": {
+        "path": "test/hooks.ts",
+        "bytes": 195390
+      },
+      "status": "ok",
+      "cold_seconds": 0.9678928070061374,
+      "peak_rss_bytes": 92987392,
+      "index_bytes": 11113171,
+      "health_warmup": {
+        "first_ms": 1.114423997933045,
+        "ready_seconds": 0.25300561101175845,
+        "warm_timeouts": 0
+      },
+      "edit": {
+        "seconds": 0.11376656297943555,
+        "query_ms": 1.4799040218349546
+      }
+    },
+    "jsoup": {
+      "language": "Java",
+      "commit": "d90d57521d931db7bf7ee464a4c0a1a9293db088",
+      "origin": "https://github.com/jhy/jsoup.git",
+      "calls": {
+        "keyword": {
+          "tool": "search",
+          "args": {
+            "mode": "keyword",
+            "query": "Node",
+            "scope": "src/main/java/org/jsoup/nodes/Node.java",
+            "limit": 10
+          },
+          "deadline_ms": 5000,
+          "ms": 1.327106001554057,
+          "warnings": [
+            {
+              "code": "AMBIGUOUS_IDENTIFIER"
+            }
+          ],
+          "status": "ok",
+          "evidence": {
+            "file": "src/main/java/org/jsoup/nodes/Node.java",
+            "line": 26,
+            "id": "src/main/java/org/jsoup/nodes/Node.java::Node#class"
+          }
+        },
+        "natural": {
+          "tool": "search",
+          "args": {
+            "mode": "nl",
+            "query": "select elements using a CSS query",
+            "limit": 12
+          },
+          "deadline_ms": 5000,
+          "ms": 38.92858501058072,
+          "warnings": [
+            {
+              "code": "INDEX_FILES_SKIPPED"
+            },
+            {
+              "code": "TRUNCATED"
+            }
+          ],
+          "status": "ok",
+          "evidence": {
+            "file": "src/main/java/org/jsoup/select/Selector.java",
+            "line": 272,
+            "name": "Selector",
+            "rank": 1
+          }
+        },
+        "largest_outline": {
+          "tool": "outline",
+          "args": {
+            "view": "file",
+            "path": "src/test/java/org/jsoup/parser/HtmlParserTest.java",
+            "max_tokens": 2400
+          },
+          "deadline_ms": 5000,
+          "ms": 3.5901960218325257,
+          "warnings": [],
+          "status": "ok",
+          "evidence": {
+            "file": "src/test/java/org/jsoup/parser/HtmlParserTest.java",
+            "rows": 323,
+            "first": [
+              36,
+              3488,
+              "HtmlParserTest#class",
+              "public class HtmlParserTest"
+            ]
+          }
+        },
+        "read": {
+          "tool": "read",
+          "args": {
+            "refs": [
+              "src/main/java/org/jsoup/nodes/Node.java::Node#class"
+            ],
+            "max_tokens": 10000
+          },
+          "deadline_ms": 3000,
+          "ms": 1.1574960080906749,
+          "warnings": [],
+          "status": "ok",
+          "evidence": {
+            "file": "src/main/java/org/jsoup/nodes/Node.java",
+            "lines": [
+              26,
+              1097
+            ],
+            "first_line": "public abstract class Node implements Cloneable {"
+          }
+        },
+        "references": {
+          "tool": "references",
+          "args": {
+            "kind": "symbol",
+            "ref": "src/main/java/org/jsoup/nodes/Node.java::Node#class",
+            "limit": 40
+          },
+          "deadline_ms": 5000,
+          "ms": 11.32876001065597,
+          "warnings": [
+            "PARTIAL_REFERENCES",
+            "TRUNCATED"
+          ],
+          "status": "ok",
+          "evidence": {
+            "confirmed_uses": 39,
+            "sample": [
+              [
+                "src/main/java/org/jsoup/nodes/Node.java",
+                27,
+                23,
+                "use"
+              ],
+              [
+                "src/main/java/org/jsoup/nodes/Node.java",
+                160,
+                12,
+                "use"
+              ],
+              [
+                "src/main/java/org/jsoup/nodes/Node.java",
+                191,
+                12,
+                "use"
+              ]
+            ]
+          }
+        },
+        "impact": {
+          "tool": "impact",
+          "args": {
+            "analysis": "blast_radius",
+            "ref": "src/main/java/org/jsoup/nodes/Node.java::Node#class",
+            "limit": 40
+          },
+          "deadline_ms": 15000,
+          "ms": 8.686883986229077,
+          "warnings": [
+            "PARTIAL_REFERENCES"
+          ],
+          "status": "ok",
+          "evidence": {
+            "files": 1,
+            "sample": [
+              "src/main/java/org/jsoup/nodes/Node.java"
+            ],
+            "references": null
+          }
+        },
+        "health": {
+          "tool": "health",
+          "args": {
+            "analysis": "repo_health"
+          },
+          "deadline_ms": 15000,
+          "ms": 0.7139930094126612,
+          "warnings": [
+            "INDEX_SCOPE_ONLY"
+          ],
+          "status": "ok",
+          "evidence": {
+            "keys": [
+              "avg_complexity",
+              "coverage",
+              "cycle_count",
+              "cycles_sample",
+              "dead_code_pct",
+              "dead_count",
+              "dead_count_pending",
+              "findings",
+              "fn_method_count",
+              "index_stale",
+              "repo",
+              "summary",
+              "top_hotspots",
+              "total_files",
+              "total_symbols"
+            ]
+          }
+        }
+      },
+      "largest_tracked_source": {
+        "path": "src/test/java/org/jsoup/parser/HtmlParserTest.java",
+        "bytes": 171639
+      },
+      "status": "ok",
+      "cold_seconds": 1.1670582260121591,
+      "peak_rss_bytes": 103731200,
+      "index_bytes": 18834133,
+      "health_warmup": {
+        "first_ms": 0.9947090002242476,
+        "ready_seconds": 0.2529998040117789,
+        "warm_timeouts": 0
+      },
+      "edit": {
+        "seconds": 0.05312785899150185,
+        "query_ms": 1.7082580015994608
+      }
+    },
+    "cjson": {
+      "language": "C",
+      "commit": "6d9f2443ab071f86e5d9b43025a40929ec41c46c",
+      "origin": "https://github.com/DaveGamble/cJSON.git",
+      "calls": {
+        "keyword": {
+          "tool": "search",
+          "args": {
+            "mode": "keyword",
+            "query": "cJSON_IsString",
+            "scope": "cJSON.c",
+            "limit": 10
+          },
+          "deadline_ms": 5000,
+          "ms": 1.3367990031838417,
+          "warnings": [],
+          "status": "ok",
+          "evidence": {
+            "file": "cJSON.c",
+            "line": 3032,
+            "id": "cJSON.c::cJSON_IsString#function"
+          }
+        },
+        "natural": {
+          "tool": "search",
+          "args": {
+            "mode": "nl",
+            "query": "test whether a JSON value is a string",
+            "limit": 12
+          },
+          "deadline_ms": 5000,
+          "ms": 22.06350801861845,
+          "warnings": [
+            {
+              "code": "TRUNCATED"
+            }
+          ],
+          "status": "ok",
+          "evidence": {
+            "file": "cJSON.c",
+            "line": 3032,
+            "name": "cJSON_IsString",
+            "rank": 10
+          }
+        },
+        "largest_outline": {
+          "tool": "outline",
+          "args": {
+            "view": "file",
+            "path": "tests/unity/test/tests/testunity.c",
+            "max_tokens": 2400
+          },
+          "deadline_ms": 5000,
+          "ms": 0.9479879809077829,
+          "warnings": [
+            "NOT_INDEXED_PATH"
+          ],
+          "status": "excluded",
+          "reason": ".gitignore:2:test\ttests/unity/test/tests/testunity.c"
+        },
+        "largest_indexed_outline": {
+          "tool": "outline",
+          "args": {
+            "view": "file",
+            "path": "cJSON.c",
+            "max_tokens": 2400
+          },
+          "deadline_ms": 5000,
+          "ms": 1.4537219831254333,
+          "warnings": [],
+          "status": "ok",
+          "evidence": {
+            "file": "cJSON.c",
+            "rows": 115,
+            "first": [
+              94,
+              97,
+              "cJSON_GetErrorPtr#function",
+              "cJSON_GetErrorPtr(void)"
+            ]
+          }
+        },
+        "read": {
+          "tool": "read",
+          "args": {
+            "refs": [
+              "cJSON.c::cJSON_IsString#function"
+            ],
+            "max_tokens": 10000
+          },
+          "deadline_ms": 3000,
+          "ms": 1.0062629880849272,
+          "warnings": [],
+          "status": "ok",
+          "evidence": {
+            "file": "cJSON.c",
+            "lines": [
+              3032,
+              3040
+            ],
+            "first_line": "cJSON_IsString(const cJSON * const item)"
+          }
+        },
+        "references": {
+          "tool": "references",
+          "args": {
+            "kind": "symbol",
+            "ref": "cJSON.c::cJSON_IsString#function",
+            "limit": 40
+          },
+          "deadline_ms": 5000,
+          "ms": 0.9636750037316233,
+          "warnings": [
+            "PARTIAL_REFERENCES"
+          ],
+          "status": "ok",
+          "evidence": {
+            "confirmed_uses": 1,
+            "sample": [
+              [
+                "cJSON.c",
+                101,
+                10,
+                "call"
+              ]
+            ]
+          }
+        },
+        "impact": {
+          "tool": "impact",
+          "args": {
+            "analysis": "blast_radius",
+            "ref": "cJSON.c::cJSON_IsString#function",
+            "limit": 40
+          },
+          "deadline_ms": 15000,
+          "ms": 1.0159040102735162,
+          "warnings": [
+            "PARTIAL_REFERENCES"
+          ],
+          "status": "ok",
+          "evidence": {
+            "files": 1,
+            "sample": [
+              "cJSON.c"
+            ],
+            "references": null
+          }
+        },
+        "health": {
+          "tool": "health",
+          "args": {
+            "analysis": "repo_health"
+          },
+          "deadline_ms": 15000,
+          "ms": 1.0295080137439072,
+          "warnings": [
+            "INDEX_SCOPE_ONLY"
+          ],
+          "status": "ok",
+          "evidence": {
+            "keys": [
+              "avg_complexity",
+              "coverage",
+              "cycle_count",
+              "cycles_sample",
+              "dead_code_pct",
+              "dead_count",
+              "dead_count_pending",
+              "findings",
+              "fn_method_count",
+              "index_stale",
+              "repo",
+              "summary",
+              "top_hotspots",
+              "total_files",
+              "total_symbols"
+            ]
+          }
+        }
+      },
+      "largest_tracked_source": {
+        "path": "tests/unity/test/tests/testunity.c",
+        "bytes": 123592
+      },
+      "status": "ok",
+      "cold_seconds": 0.46114769601263106,
+      "peak_rss_bytes": 78684160,
+      "index_bytes": 3740372,
+      "health_warmup": {
+        "first_ms": 0.9140880138147622,
+        "ready_seconds": 0.2521962200116832,
+        "warm_timeouts": 0
+      },
+      "edit": {
+        "seconds": 0.11399063601857051,
+        "query_ms": 1.5923169848974794
+      }
+    },
+    "django": {
+      "language": "Python",
+      "commit": "53155300b4967a7adff142b73b32add8ade44563",
+      "origin": "https://github.com/django/django.git",
+      "calls": {
+        "keyword": {
+          "tool": "search",
+          "args": {
+            "mode": "keyword",
+            "query": "URLResolver",
+            "scope": "django/urls/resolvers.py",
+            "limit": 10
+          },
+          "deadline_ms": 5000,
+          "ms": 1.9109999993816018,
+          "warnings": [],
+          "status": "ok",
+          "evidence": {
+            "file": "django/urls/resolvers.py",
+            "line": 504,
+            "id": "django/urls/resolvers.py::URLResolver#class"
+          }
+        },
+        "natural": {
+          "tool": "search",
+          "args": {
+            "mode": "nl",
+            "query": "resolve an incoming URL path",
+            "limit": 12
+          },
+          "deadline_ms": 5000,
+          "ms": 119.994204986142,
+          "warnings": [
+            {
+              "code": "INDEX_FILES_SKIPPED"
+            },
+            {
+              "code": "TRUNCATED"
+            }
+          ],
+          "status": "ok",
+          "evidence": {
+            "file": "django/urls/base.py",
+            "line": 22,
+            "name": "resolve",
+            "rank": 6
+          }
+        },
+        "largest_outline": {
+          "tool": "outline",
+          "args": {
+            "view": "file",
+            "path": "tests/admin_views/tests.py",
+            "max_tokens": 2400
+          },
+          "deadline_ms": 5000,
+          "ms": 5.397539003752172,
+          "warnings": [],
+          "status": "ok",
+          "evidence": {
+            "file": "tests/admin_views/tests.py",
+            "rows": 568,
+            "first": [
+              153,
+              154,
+              "ERROR_MESSAGE#constant",
+              "ERROR_MESSAGE = \"Please enter the correct username and password \\"
+            ]
+          }
+        },
+        "read": {
+          "tool": "read",
+          "args": {
+            "refs": [
+              "django/urls/resolvers.py::URLResolver#class"
+            ],
+            "max_tokens": 10000
+          },
+          "deadline_ms": 3000,
+          "ms": 4.574021004373208,
+          "warnings": [],
+          "status": "ok",
+          "evidence": {
+            "file": "django/urls/resolvers.py",
+            "lines": [
+              504,
+              843
+            ],
+            "first_line": "class URLResolver:"
+          }
+        },
+        "references": {
+          "tool": "references",
+          "args": {
+            "kind": "symbol",
+            "ref": "django/urls/resolvers.py::URLResolver#class",
+            "limit": 40
+          },
+          "deadline_ms": 5000,
+          "ms": 4.116449010325596,
+          "warnings": [],
+          "status": "ok",
+          "evidence": {
+            "confirmed_uses": 20,
+            "sample": [
+              [
+                "django/conf/urls/i18n.py",
+                4,
+                46,
+                "import"
+              ],
+              [
+                "django/conf/urls/i18n.py",
+                16,
+                9,
+                "call"
+              ],
+              [
+                "django/urls/__init__.py",
+                21,
+                5,
+                "import"
+              ]
+            ]
+          }
+        },
+        "impact": {
+          "tool": "impact",
+          "args": {
+            "analysis": "blast_radius",
+            "ref": "django/urls/resolvers.py::URLResolver#class",
+            "limit": 40
+          },
+          "deadline_ms": 15000,
+          "ms": 1.676477986620739,
+          "warnings": [
+            "PARTIAL_REFERENCES"
+          ],
+          "status": "ok",
+          "evidence": {
+            "files": 6,
+            "sample": [
+              "django/conf/urls/i18n.py",
+              "django/urls/__init__.py",
+              "django/urls/conf.py"
+            ],
+            "references": null
+          }
+        },
+        "health": {
+          "tool": "health",
+          "args": {
+            "analysis": "repo_health"
+          },
+          "deadline_ms": 15000,
+          "ms": 34.482807997846976,
+          "warnings": [
+            "INDEX_SCOPE_ONLY"
+          ],
+          "status": "ok",
+          "evidence": {
+            "keys": [
+              "avg_complexity",
+              "coverage",
+              "cycle_count",
+              "cycles_sample",
+              "dead_code_pct",
+              "dead_count",
+              "dead_count_pending",
+              "findings",
+              "fn_method_count",
+              "index_stale",
+              "repo",
+              "summary",
+              "top_hotspots",
+              "total_files",
+              "total_symbols"
+            ]
+          }
+        }
+      },
+      "largest_tracked_source": {
+        "path": "tests/admin_views/tests.py",
+        "bytes": 405398
+      },
+      "status": "ok",
+      "cold_seconds": 13.945308379014023,
+      "peak_rss_bytes": 277950464,
+      "index_bytes": 146068182,
+      "health_warmup": {
+        "first_ms": 2.5636060163378716,
+        "ready_seconds": 2.7971028460015077,
+        "warm_timeouts": 0
+      },
+      "edit": {
+        "seconds": 0.20686372398631647,
+        "query_ms": 1.4262909826356918
+      }
+    },
+    "kubernetes": {
+      "language": "Go",
+      "commit": "b63bb470f728d1215ebf2aa9c11c91ca3cdcd210",
+      "origin": "https://github.com/kubernetes/kubernetes.git",
+      "calls": {
+        "keyword": {
+          "tool": "search",
+          "args": {
+            "mode": "keyword",
+            "query": "Scheduler",
+            "scope": "pkg/scheduler/scheduler.go",
+            "limit": 10
+          },
+          "deadline_ms": 5000,
+          "ms": 2.5412149843759835,
+          "warnings": [],
+          "status": "ok",
+          "evidence": {
+            "file": "pkg/scheduler/scheduler.go",
+            "line": 67,
+            "id": "pkg/scheduler/scheduler.go::Scheduler#class"
+          }
+        },
+        "natural": {
+          "tool": "search",
+          "args": {
+            "mode": "nl",
+            "query": "schedule a pending pod",
+            "limit": 12
+          },
+          "deadline_ms": 5000,
+          "ms": 32.36881300108507,
+          "warnings": [
+            {
+              "code": "INDEX_FILES_SKIPPED"
+            },
+            {
+              "code": "NL_DEGRADED"
+            },
+            {
+              "code": "SEARCH_CANDIDATES_BOUNDED"
+            }
+          ],
+          "status": "ok",
+          "evidence": {
+            "file": "pkg/scheduler/schedule_one_podgroup.go",
+            "line": 45,
+            "name": "scheduleOnePodGroup",
+            "rank": 1
+          }
+        },
+        "largest_outline": {
+          "tool": "outline",
+          "args": {
+            "view": "file",
+            "path": "pkg/generated/openapi/zz_generated.openapi.go",
+            "max_tokens": 2400
+          },
+          "deadline_ms": 5000,
+          "ms": 0.8600699948146939,
+          "warnings": [
+            "NOT_INDEXED_PATH"
+          ],
+          "status": "excluded",
+          "reason": "exceeds the 1 MiB source cap"
+        },
+        "largest_indexed_outline": {
+          "tool": "outline",
+          "args": {
+            "view": "file",
+            "path": "vendor/golang.org/x/text/encoding/simplifiedchinese/tables.go",
+            "max_tokens": 2400
+          },
+          "deadline_ms": 5000,
+          "ms": 2.706288010813296,
+          "warnings": [],
+          "status": "ok",
+          "evidence": {
+            "file": "vendor/golang.org/x/text/encoding/simplifiedchinese/tables.go",
+            "rows": 6,
+            "first": [
+              22094,
+              22094,
+              "numEncodeTables#constant",
+              "const numEncodeTables = 5"
+            ]
+          }
+        },
+        "read": {
+          "tool": "read",
+          "args": {
+            "refs": [
+              "pkg/scheduler/scheduler.go::Scheduler#class"
+            ],
+            "max_tokens": 10000
+          },
+          "deadline_ms": 3000,
+          "ms": 0.6439030112233013,
+          "warnings": [],
+          "status": "ok",
+          "evidence": {
+            "file": "pkg/scheduler/scheduler.go",
+            "lines": [
+              67,
+              125
+            ],
+            "first_line": "type Scheduler struct {"
+          }
+        },
+        "references": {
+          "tool": "references",
+          "args": {
+            "kind": "symbol",
+            "ref": "pkg/scheduler/scheduler.go::Scheduler#class",
+            "limit": 40
+          },
+          "deadline_ms": 5000,
+          "ms": 59.39639700227417,
+          "warnings": [
+            "PARTIAL_REFERENCES",
+            "TRUNCATED"
+          ],
+          "status": "ok",
+          "evidence": {
+            "confirmed_uses": 24,
+            "sample": [
+              [
+                "cmd/kube-scheduler/app/server.go",
+                184,
+                91,
+                "use"
+              ],
+              [
+                "cmd/kube-scheduler/app/server.go",
+                440,
+                144,
+                "use"
+              ],
+              [
+                "pkg/scheduler/scheduler.go",
+                129,
+                14,
+                "use"
+              ]
+            ]
+          }
+        },
+        "impact": {
+          "tool": "impact",
+          "args": {
+            "analysis": "blast_radius",
+            "ref": "pkg/scheduler/scheduler.go::Scheduler#class",
+            "limit": 40
+          },
+          "deadline_ms": 15000,
+          "ms": 8.329775999300182,
+          "warnings": [
+            "PARTIAL_REFERENCES"
+          ],
+          "status": "ok",
+          "evidence": {
+            "files": 10,
+            "sample": [
+              "cmd/kube-scheduler/app/server.go",
+              "pkg/scheduler/scheduler.go",
+              "test/integration/scheduler/util.go"
+            ],
+            "references": null
+          }
+        },
+        "health": {
+          "tool": "health",
+          "args": {
+            "analysis": "repo_health"
+          },
+          "deadline_ms": 15000,
+          "ms": 2.2728400072082877,
+          "warnings": [
+            "INDEX_SCOPE_ONLY"
+          ],
+          "status": "ok",
+          "evidence": {
+            "keys": [
+              "avg_complexity",
+              "coverage",
+              "cycle_count",
+              "cycles_sample",
+              "dead_code_pct",
+              "dead_count",
+              "dead_count_pending",
+              "findings",
+              "fn_method_count",
+              "index_stale",
+              "repo",
+              "summary",
+              "top_hotspots",
+              "total_files",
+              "total_symbols"
+            ]
+          }
+        }
+      },
+      "largest_tracked_source": {
+        "path": "pkg/generated/openapi/zz_generated.openapi.go",
+        "bytes": 4174388
+      },
+      "status": "ok",
+      "cold_seconds": 117.36809140100377,
+      "peak_rss_bytes": 793174016,
+      "index_bytes": 1976558295,
+      "health_warmup": {
+        "first_ms": 6.629598996369168,
+        "ready_seconds": 53.22552014401299,
+        "warm_timeouts": 0
+      },
+      "edit": {
+        "seconds": 0.288049050985137,
+        "query_ms": 1.3848780072294176
+      }
+    }
+  }
+}

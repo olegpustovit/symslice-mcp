@@ -1,0 +1,165 @@
+{
+  "candidate": "1ff2fdc734f11b7a5606453981ebd0cd3bce9d02",
+  "threshold_pct": 10,
+  "comparisons": {
+    "committed": {
+      "baseline": "06a3d7a971ec145aee0b9b290b9489a4b2e7e624",
+      "passes": false,
+      "failures": [
+        {
+          "group": "django/search_keyword",
+          "metric": "p95_ms",
+          "baseline": 1.1579820129554719,
+          "candidate": 1.308190985582769,
+          "change_pct": 12.971615357299427
+        },
+        {
+          "group": "django/read_symbol",
+          "metric": "p95_ms",
+          "baseline": 0.7204370049294084,
+          "candidate": 0.9978720045182854,
+          "change_pct": 38.50926558333316
+        },
+        {
+          "group": "django/impact",
+          "metric": "median_ms",
+          "baseline": 0.6921119929756969,
+          "candidate": 0.8393099851673469,
+          "change_pct": 21.26794416013229
+        },
+        {
+          "group": "django/impact",
+          "metric": "p95_ms",
+          "baseline": 0.7442969945259392,
+          "candidate": 1.210335991345346,
+          "change_pct": 62.61465520443734
+        },
+        {
+          "group": "django/health",
+          "metric": "median_ms",
+          "baseline": 0.5399099900387228,
+          "candidate": 0.6706649874104187,
+          "change_pct": 24.217925169770993
+        },
+        {
+          "group": "django/health",
+          "metric": "p95_ms",
+          "baseline": 0.6235240143723786,
+          "candidate": 4.086525994352996,
+          "change_pct": 555.3919175777659
+        },
+        {
+          "group": "kubernetes",
+          "metric": "cold_seconds",
+          "baseline": 86.6369915700052,
+          "candidate": 129.43451795901638,
+          "change_pct": 49.39867556969535
+        },
+        {
+          "group": "kubernetes",
+          "metric": "one_file_seconds",
+          "baseline": 0.21513239899650216,
+          "candidate": 0.2635852320236154,
+          "change_pct": 22.522331946803153
+        },
+        {
+          "group": "kubernetes/search_keyword",
+          "metric": "median_ms",
+          "baseline": 0.5344904930097982,
+          "candidate": 0.6463799945777282,
+          "change_pct": 20.933861879911642
+        },
+        {
+          "group": "kubernetes/search_keyword",
+          "metric": "p95_ms",
+          "baseline": 0.6297180079855025,
+          "candidate": 0.8409130095969886,
+          "change_pct": 33.53802796383556
+        },
+        {
+          "group": "kubernetes/search_nl",
+          "metric": "p95_ms",
+          "baseline": 29.945540009066463,
+          "candidate": 34.28513399558142,
+          "change_pct": 14.491620405579852
+        }
+      ]
+    },
+    "control_rerun": {
+      "baseline": "06a3d7a971ec145aee0b9b290b9489a4b2e7e624",
+      "passes": false,
+      "failures": [
+        {
+          "group": "django/health",
+          "metric": "p95_ms",
+          "baseline": 1.2118840240873396,
+          "candidate": 4.086525994352996,
+          "change_pct": 237.20437873009564
+        },
+        {
+          "group": "kubernetes",
+          "metric": "one_file_seconds",
+          "baseline": 0.19390635000308976,
+          "candidate": 0.2635852320236154,
+          "change_pct": 35.93429612770049
+        },
+        {
+          "group": "kubernetes/search_keyword",
+          "metric": "median_ms",
+          "baseline": 0.5140685098012909,
+          "candidate": 0.6463799945777282,
+          "change_pct": 25.738103434419912
+        },
+        {
+          "group": "kubernetes/search_keyword",
+          "metric": "p95_ms",
+          "baseline": 0.5707219825126231,
+          "candidate": 0.8409130095969886,
+          "change_pct": 47.34196953389465
+        },
+        {
+          "group": "kubernetes/outline_file",
+          "metric": "p95_ms",
+          "baseline": 0.6768679886590689,
+          "candidate": 0.7761080050840974,
+          "change_pct": 14.661650142686034
+        },
+        {
+          "group": "kubernetes/read_symbol",
+          "metric": "p95_ms",
+          "baseline": 0.42268101242370903,
+          "candidate": 0.561188004212454,
+          "change_pct": 32.76868080601194
+        },
+        {
+          "group": "kubernetes/references",
+          "metric": "median_ms",
+          "baseline": 10.07022948761005,
+          "candidate": 11.213112986297347,
+          "change_pct": 11.349130624018544
+        },
+        {
+          "group": "kubernetes/references",
+          "metric": "p95_ms",
+          "baseline": 11.076615017373115,
+          "candidate": 12.702309002634138,
+          "change_pct": 14.676812209426826
+        },
+        {
+          "group": "kubernetes/impact",
+          "metric": "median_ms",
+          "baseline": 8.431594003923237,
+          "candidate": 9.325867998995818,
+          "change_pct": 10.606226944234676
+        },
+        {
+          "group": "kubernetes/impact",
+          "metric": "p95_ms",
+          "baseline": 8.966889989096671,
+          "candidate": 12.95862000552006,
+          "change_pct": 44.51632641057435
+        }
+      ]
+    }
+  }
+}

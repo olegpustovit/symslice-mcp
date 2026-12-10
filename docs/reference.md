@@ -12,8 +12,8 @@ curl -fsSL https://github.com/olegpustovit/symslice-mcp/releases/latest/download
 To pin a version, download that release's installer and run it with the version:
 
 ```sh
-curl -fL https://github.com/olegpustovit/symslice-mcp/releases/download/v0.2.0/install.sh -o /tmp/symslice-install.sh
-sh /tmp/symslice-install.sh v0.2.0
+curl -fL https://github.com/olegpustovit/symslice-mcp/releases/download/v0.3.0/install.sh -o /tmp/symslice-install.sh
+sh /tmp/symslice-install.sh v0.3.0
 "$HOME/.local/bin/symslice-mcp" --version
 ```
 
@@ -38,12 +38,12 @@ and cannot run these glibc builds directly.
 ### Manual download and updates
 
 All archives, per-file checksums and `SHA256SUMS` are on the
-[v0.2.0 release page](https://github.com/olegpustovit/symslice-mcp/releases/tag/v0.2.0).
+[v0.3.0 release page](https://github.com/olegpustovit/symslice-mcp/releases/tag/v0.3.0).
 For example, on Linux x86_64:
 
 ```sh
-archive=symslice-mcp-v0.2.0-x86_64-unknown-linux-gnu.tar.gz
-base=https://github.com/olegpustovit/symslice-mcp/releases/download/v0.2.0
+archive=symslice-mcp-v0.3.0-x86_64-unknown-linux-gnu.tar.gz
+base=https://github.com/olegpustovit/symslice-mcp/releases/download/v0.3.0
 curl -fLO "$base/$archive"
 curl -fLO "$base/$archive.sha256"
 sha256sum -c "$archive.sha256"   # macOS: shasum -a 256 -c "$archive.sha256"
@@ -54,63 +54,44 @@ install -m 755 symslice-mcp "$HOME/.local/bin/symslice-mcp"
 
 There is no automatic update. To update, download the installer from the desired
 release and run it with that same version. Running the commands above again
-reinstalls v0.2.0. Restart your MCP client after an update. Archives include the
+reinstalls v0.3.0. Restart your MCP client after an update. Archives include the
 license, third-party notices and `BUILD-INFO.txt` with the exact source commit.
 
 ## Add Symslice to your coding agent
 
-Choose the repository you want the agent to work on and index it first. Replace
-`/absolute/path/to/your/repo` below. The server keeps its SQLite index outside
-your repository and makes no network or model API calls.
+Open your coding agent from a checkout or one of its subfolders. The installer
+registers Symslice with Claude Code and Codex. The server uses the client's MCP
+root or finds the git root above its start folder, then builds the index in the
+background. While indexing, search, file outlines and reads can answer from
+current files. For an explicit workspace, start the server with `serve --workspace PATH`.
 
-```sh
-cd /absolute/path/to/your/repo
-"$HOME/.local/bin/symslice-mcp" ingest "$PWD"
-"$HOME/.local/bin/symslice-mcp" check --workspace "$PWD"
-```
-
-The first tool call can index automatically, but pre-indexing avoids a cold-call
-timeout on a large repository. By default the index is under
-`~/.local/share/symslice-mcp` on Linux and
-`~/Library/Application Support/symslice-mcp` on macOS;
+The SQLite index lives outside the repository. The server makes no network or
+model API calls. By default, index files live under `~/.local/share/symslice-mcp`
+on Linux and `~/Library/Application Support/symslice-mcp` on macOS.
 `SYMSLICE_INDEX_DIR` overrides that location.
 
 ### Claude Code
 
-Run this from the target repository:
+To register manually, run:
 
 ```sh
-claude mcp add --transport stdio --scope local symslice -- \
-  "$HOME/.local/bin/symslice-mcp" serve --workspace "$PWD"
-claude mcp get symslice
+claude mcp add --transport stdio --scope user symslice -- "$HOME/.local/bin/symslice-mcp"
 ```
 
-Restart Claude Code and check `/mcp`. The server is configured for this
-repository. See [Claude Code's MCP documentation](https://code.claude.com/docs/en/mcp).
-Optional routing hooks are in
+Restart Claude Code and check `/mcp`. Optional routing hooks are in
 [`plugins/symslice-hooks`](../plugins/symslice-hooks/README.md).
 
 ### Codex
 
-Run this from the target repository:
+To register manually, run:
 
 ```sh
-codex mcp add symslice -- "$HOME/.local/bin/symslice-mcp" serve --workspace "$PWD"
+codex mcp add symslice -- "$HOME/.local/bin/symslice-mcp"
 codex mcp list
 ```
 
-This adds a server to Codex's user configuration, pinned to this repository.
-Use a different server name for each repository if you keep several configured.
-Restart Codex after adding it. You can instead add this to the repository's
-trusted `.codex/config.toml`, replacing both absolute paths:
+Restart Codex after adding it.
 
-```toml
-[mcp_servers.symslice]
-command = "/absolute/path/to/.local/bin/symslice-mcp"
-args = ["serve", "--workspace", "/absolute/path/to/your/repo"]
-```
-
-See [Codex's MCP documentation](https://learn.chatgpt.com/docs/extend/mcp?surface=cli).
 
 ### Cursor
 
@@ -134,8 +115,8 @@ Restart Cursor, then check the server under MCP settings. See
 
 ## Build from source
 
-Requirements: stable Rust with edition 2024 support, a C and C++ compiler
-(`cc`/`c++`, for tree-sitter grammars and `esaxx-rs`), and `git` on `PATH`.
+Requirements: the pinned Rust toolchain from `rust-toolchain.toml`, a C and C++ compiler
+(`cc`/`c++`, for tree-sitter grammars), and `git` on `PATH`.
 SQLite is bundled. From a checkout of this repository:
 
 ```sh
@@ -144,7 +125,7 @@ cargo install --locked --path .   # installs ~/.cargo/bin/symslice-mcp
 cargo build --locked --release --bin symslice-mcp
 ```
 
-The release profile uses LTO with one codegen unit. No profile overrides are
+The release profile uses thin LTO with 16 codegen units. No profile overrides are
 applied to the prebuilt releases. Native release builds run in GitHub Actions;
 each binary must pass version, fresh-index, MCP handshake, six-tool discovery,
 outline/read content and installer checks before publication.
@@ -157,9 +138,9 @@ reproduction archive and checksums. The reported study uses revision
 `5d0f620adda96e2d39b2259e188a48e318ad4208`. GitHub’s automatic **Source code**
 downloads on that release, and the tag `evaluated-5d0f620`, contain that revision
 with only the project's names changed to their current form. Later fixes, v0.1.1
-and v0.2.0 have not been reevaluated in that study. This is a submission
+and v0.3.0 have not been reevaluated in that study. This is a submission
 candidate, with no claim of submission or acceptance. Use that release’s source
-download to reproduce the paper and v0.2.0 for the current installable tool.
+download to reproduce the paper and v0.3.0 for the current installable tool.
 
 ## Tools
 

@@ -1,0 +1,118 @@
+{
+  "binary": {
+    "sha256": "3cd468ef96bec492f028301fb50625212ab44d54cca37d97288ed0c5c870d6f7"
+  },
+  "fixtures": {
+    "head": "3e85c6c148fdce38a99ceeb9d2780dc7b03b4a4f",
+    "old_tag": "af6b6c543b224d348a8876f0c06245d9ea7929c5",
+    "changed_paths": 171
+  },
+  "versions": {
+    "claude": "2.1.334 (Claude Code)",
+    "codex": "codex-cli 0.169.0"
+  },
+  "subfolder_and_concurrent_clients": {
+    "status": "ok",
+    "evidence": {
+      "claude": {
+        "file": "crates/core/main.rs",
+        "line": 43,
+        "signature": "fn main() -> ExitCode",
+        "answer": "The `main` function is at **line 43** of `crates/core/main.rs` and runs to line 66. Its exact signature is:\n\n```rust\nfn main() -> ExitCode\n```\n\nI used ToolSearch first, but only to load the outline tool so I could call it."
+      },
+      "codex": {
+        "file": "crates/core/main.rs",
+        "line": 43,
+        "signature": "fn main() -> ExitCode"
+      }
+    },
+    "seconds": 5.735999785014428
+  },
+  "codex_model_question": {
+    "status": "ok",
+    "evidence": {
+      "file": "crates/core/main.rs",
+      "line": 43,
+      "signature": "fn main() -> ExitCode"
+    },
+    "seconds": 4.412050257000374
+  },
+  "claude_cancel": {
+    "status": "ok",
+    "evidence": {
+      "interrupted_turn": "error_during_execution",
+      "recovery": {
+        "file": "crates/core/main.rs",
+        "line": 43,
+        "signature": "fn main() -> ExitCode",
+        "answer": "The `main` function starts at **line 43** of `crates/core/main.rs` and ends at line 66. Its exact signature is:\n\n```rust\nfn main() -> ExitCode\n```\n\nThis comes from a new outline call made only with Symslice outline (`view=file`, `fresh=true`)."
+      }
+    },
+    "seconds": 5.301588541013189
+  },
+  "codex_cancel": {
+    "status": "ok",
+    "evidence": {
+      "interrupted_turn": "interrupted",
+      "recovery": {
+        "file": "crates/core/main.rs",
+        "line": 43,
+        "signature": "fn main() -> ExitCode"
+      }
+    },
+    "seconds": 2.9310339039948303
+  },
+  "claude_restart_same_session": {
+    "status": "ok",
+    "evidence": {
+      "file": "crates/core/main.rs",
+      "line": 43,
+      "signature": "fn main() -> ExitCode",
+      "answer": "The `main` function starts at **line 43** of `crates/core/main.rs` and ends at line 66. Its exact signature is:\n\n```rust\nfn main() -> ExitCode\n```\n\nThis comes from a new call to Symslice outline only (`view=file`, `fresh=true`)."
+    },
+    "seconds": 4.621181691996753
+  },
+  "codex_restart": {
+    "status": "ok",
+    "evidence": {
+      "file": "crates/core/main.rs",
+      "line": 43,
+      "signature": "fn main() -> ExitCode"
+    },
+    "seconds": 0.65645820699865
+  },
+  "branch_switch": {
+    "status": "ok",
+    "evidence": {
+      "claude": {
+        "file": "crates/core/main.rs",
+        "line": 48,
+        "signature": "fn main()",
+        "answer": "The `main` function now starts at **line 48** of `crates/core/main.rs` and ends at line 53. Its exact signature is:\n\n```rust\nfn main()\n```\n\nThis doesn't match my earlier answers (line 43, `fn main() -> ExitCode`). This fresh outline shows a different version of the file: `main` now hands off to `try_main(args: Args) -> Result<()>` and uses the `jemallocator` crate instead of `tikv_jemallocator`. S"
+      },
+      "codex": {
+        "file": "crates/core/main.rs",
+        "line": 48,
+        "signature": "fn main()"
+      }
+    },
+    "seconds": 4.593419887998607
+  },
+  "large_rebase": {
+    "status": "ok",
+    "evidence": {
+      "claude": {
+        "file": "crates/core/main.rs",
+        "line": 43,
+        "signature": "fn main() -> ExitCode",
+        "answer": "The `main` function starts at **line 43** of `crates/core/main.rs` and ends at line 66. Its exact signature is:\n\n```rust\nfn main() -> ExitCode\n```\n\nThis comes only from this call to Symslice outline (`view=file`, `fresh=true`)."
+      },
+      "codex": {
+        "file": "crates/core/main.rs",
+        "line": 43,
+        "signature": "fn main() -> ExitCode"
+      }
+    },
+    "seconds": 4.27855622000061
+  }
+}

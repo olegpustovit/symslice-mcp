@@ -1,0 +1,230 @@
+{
+  "commit": "1ff2fdc734f11b7a5606453981ebd0cd3bce9d02",
+  "binary_sha256": "3cd468ef96bec492f028301fb50625212ab44d54cca37d97288ed0c5c870d6f7",
+  "recorded_at_utc": "2026-12-10T17:14:48.943907+00:00",
+  "machine": "Linux-6.18.33.2-microsoft-standard-WSL2-x86_64-with-glibc2.39",
+  "tool_samples": 20,
+  "cold_timeout_seconds": 180,
+  "repos": {
+    "aho-corasick": {
+      "fixture_sha": "6c0abf5681bfc30bb9d8f7f52b68a350b436fffa",
+      "tracked_files": 122,
+      "status": "ok",
+      "cold_seconds": 0.29675054000108503,
+      "peak_rss_bytes": 71086080,
+      "index_bytes": 5046996,
+      "index_sqlite_bytes": 5046272,
+      "tools": {
+        "search_keyword": {
+          "median_ms": 0.5756790051236749,
+          "p95_ms": 0.8060410036705434
+        },
+        "search_nl": {
+          "median_ms": 6.744998492649756,
+          "p95_ms": 8.004686009371653,
+          "first_ms": 15.228280011797324,
+          "ready_seconds": 0.015256904996931553,
+          "warm_timeouts": 0
+        },
+        "outline_file": {
+          "median_ms": 0.9279520018026233,
+          "p95_ms": 1.2440080172382295
+        },
+        "read_symbol": {
+          "median_ms": 0.4044459928991273,
+          "p95_ms": 0.5240369937382638
+        },
+        "references": {
+          "median_ms": 1.044641001499258,
+          "p95_ms": 1.6762560117058456
+        },
+        "impact": {
+          "median_ms": 0.7790950039634481,
+          "p95_ms": 1.1189229844603688
+        },
+        "health": {
+          "median_ms": 0.6035740079823881,
+          "p95_ms": 0.8091759809758514,
+          "first_ms": 0.4871760029345751,
+          "ready_seconds": 0.25184641999658197,
+          "warm_timeouts": 0
+        }
+      },
+      "one_file_seconds": 0.05100518700783141,
+      "index_components_bytes": {
+        "edges": 172032,
+        "dispatch": 180224,
+        "other": 65536,
+        "references": 1531904,
+        "symbols_and_lookup_indexes": 618496,
+        "vectors": 2154496,
+        "text_index": 323584
+      }
+    },
+    "ripgrep": {
+      "fixture_sha": "3e85c6c148fdce38a99ceeb9d2780dc7b03b4a4f",
+      "tracked_files": 231,
+      "status": "ok",
+      "cold_seconds": 0.9072603570239153,
+      "peak_rss_bytes": 105689088,
+      "index_bytes": 12853972,
+      "index_sqlite_bytes": 12853248,
+      "tools": {
+        "search_keyword": {
+          "median_ms": 0.7516269979532808,
+          "p95_ms": 0.9871660149656236
+        },
+        "search_nl": {
+          "median_ms": 9.113841500948183,
+          "p95_ms": 9.877762000542134,
+          "first_ms": 19.238113978644833,
+          "ready_seconds": 0.019259791006334126,
+          "warm_timeouts": 0
+        },
+        "outline_file": {
+          "median_ms": 0.5561350117204711,
+          "p95_ms": 0.7301690056920052
+        },
+        "read_symbol": {
+          "median_ms": 0.46979301259852946,
+          "p95_ms": 0.5571770016103983
+        },
+        "references": {
+          "median_ms": 0.422396493377164,
+          "p95_ms": 0.46148200635798275
+        },
+        "impact": {
+          "median_ms": 0.3792850038735196,
+          "p95_ms": 0.4700989811681211
+        },
+        "health": {
+          "median_ms": 0.5039765092078596,
+          "p95_ms": 0.6150619883555919,
+          "first_ms": 0.5033189954701811,
+          "ready_seconds": 0.25188392400741577,
+          "warm_timeouts": 0
+        }
+      },
+      "one_file_seconds": 0.04061282900511287,
+      "index_components_bytes": {
+        "edges": 442368,
+        "dispatch": 413696,
+        "other": 81920,
+        "references": 4399104,
+        "symbols_and_lookup_indexes": 2252800,
+        "vectors": 4313088,
+        "text_index": 958464
+      }
+    },
+    "django": {
+      "fixture_sha": "53155300b4967a7adff142b73b32add8ade44563",
+      "tracked_files": 7109,
+      "status": "ok",
+      "cold_seconds": 9.247559331997763,
+      "peak_rss_bytes": 275492864,
+      "index_bytes": 146068181,
+      "index_sqlite_bytes": 146067456,
+      "tools": {
+        "search_keyword": {
+          "median_ms": 0.8573759987484664,
+          "p95_ms": 1.308190985582769
+        },
+        "search_nl": {
+          "median_ms": 52.10215749684721,
+          "p95_ms": 58.85115801356733,
+          "first_ms": 80.55757699185051,
+          "ready_seconds": 0.08059310799580999,
+          "warm_timeouts": 0
+        },
+        "outline_file": {
+          "median_ms": 0.7764159963699058,
+          "p95_ms": 0.9162579954136163
+        },
+        "read_symbol": {
+          "median_ms": 0.7047394901746884,
+          "p95_ms": 0.9978720045182854
+        },
+        "references": {
+          "median_ms": 0.8877335058059543,
+          "p95_ms": 1.1048450251109898
+        },
+        "impact": {
+          "median_ms": 0.8393099851673469,
+          "p95_ms": 1.210335991345346
+        },
+        "health": {
+          "median_ms": 0.6706649874104187,
+          "p95_ms": 4.086525994352996,
+          "first_ms": 2.265098999487236,
+          "ready_seconds": 1.8176067940075882,
+          "warm_timeouts": 0
+        }
+      },
+      "one_file_seconds": 0.05099210501066409,
+      "index_components_bytes": {
+        "edges": 8220672,
+        "dispatch": 2641920,
+        "other": 684032,
+        "references": 31051776,
+        "symbols_and_lookup_indexes": 33460224,
+        "vectors": 52580352,
+        "text_index": 15630336
+      }
+    },
+    "kubernetes": {
+      "fixture_sha": "b63bb470f728d1215ebf2aa9c11c91ca3cdcd210",
+      "tracked_files": 32119,
+      "status": "ok",
+      "cold_seconds": 129.43451795901638,
+      "peak_rss_bytes": 707964928,
+      "index_bytes": 1976558295,
+      "index_sqlite_bytes": 1976557568,
+      "tools": {
+        "search_keyword": {
+          "median_ms": 0.6463799945777282,
+          "p95_ms": 0.8409130095969886
+        },
+        "search_nl": {
+          "median_ms": 25.5890809930861,
+          "p95_ms": 34.28513399558142,
+          "first_ms": 101.63754300447181,
+          "ready_seconds": 7.849080246989615,
+          "warm_timeouts": 1
+        },
+        "outline_file": {
+          "median_ms": 0.6569614924956113,
+          "p95_ms": 0.7761080050840974
+        },
+        "read_symbol": {
+          "median_ms": 0.3944509808206931,
+          "p95_ms": 0.561188004212454
+        },
+        "references": {
+          "median_ms": 11.213112986297347,
+          "p95_ms": 12.702309002634138
+        },
+        "impact": {
+          "median_ms": 9.325867998995818,
+          "p95_ms": 12.95862000552006
+        },
+        "health": {
+          "median_ms": 0.5666045180987567,
+          "p95_ms": 0.833473983220756,
+          "first_ms": 184.30810299469158,
+          "ready_seconds": 73.52700392500265,
+          "warm_timeouts": 0
+        }
+      },
+      "one_file_seconds": 0.2635852320236154,
+      "index_components_bytes": {
+        "edges": 61358080,
+        "dispatch": 40177664,
+        "other": 7151616,
+        "references": 474759168,
+        "symbols_and_lookup_indexes": 547524608,
+        "vectors": 701173760,
+        "text_index": 142544896
+      }
+    }
+  }
+}

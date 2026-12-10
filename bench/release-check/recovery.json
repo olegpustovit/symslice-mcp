@@ -1,0 +1,54 @@
+{
+  "fixture_commit": "53155300b4967a7adff142b73b32add8ade44563",
+  "binary_sha256": "3cd468ef96bec492f028301fb50625212ab44d54cca37d97288ed0c5c870d6f7",
+  "clean_answer_hashes": {
+    "outline": "59f3b78852c52de750e46d36f1503d32f463790f31d79de864f0592e0d266758",
+    "search": "8c659b5679af5bc6732599969ede67e72c3dc6817937e256f42a1638bbb841c7",
+    "read": "cfeb6caf8d23b96a6a6483f79937f06627fd46354b5df24b225d80a87b3e0b78",
+    "references": "f2a6c66c744864a59f1de539307bc01d25aa5b920f964884edc1cf377eb8004f"
+  },
+  "trials": [
+    {
+      "files_observed": 2599,
+      "candidate_files": 3243,
+      "seconds_to_kill": 6.426627063017804,
+      "returncode": -9,
+      "answer_hashes": {
+        "outline": "59f3b78852c52de750e46d36f1503d32f463790f31d79de864f0592e0d266758",
+        "search": "8c659b5679af5bc6732599969ede67e72c3dc6817937e256f42a1638bbb841c7",
+        "read": "cfeb6caf8d23b96a6a6483f79937f06627fd46354b5df24b225d80a87b3e0b78",
+        "references": "f2a6c66c744864a59f1de539307bc01d25aa5b920f964884edc1cf377eb8004f"
+      },
+      "recovery_seconds": 10.85692724600085,
+      "matches_clean": true
+    },
+    {
+      "files_observed": 2599,
+      "candidate_files": 3243,
+      "seconds_to_kill": 6.457948616007343,
+      "returncode": -9,
+      "answer_hashes": {
+        "outline": "59f3b78852c52de750e46d36f1503d32f463790f31d79de864f0592e0d266758",
+        "search": "8c659b5679af5bc6732599969ede67e72c3dc6817937e256f42a1638bbb841c7",
+        "read": "cfeb6caf8d23b96a6a6483f79937f06627fd46354b5df24b225d80a87b3e0b78",
+        "references": "f2a6c66c744864a59f1de539307bc01d25aa5b920f964884edc1cf377eb8004f"
+      },
+      "recovery_seconds": 11.623659400996985,
+      "matches_clean": true
+    },
+    {
+      "files_observed": 2599,
+      "candidate_files": 3243,
+      "seconds_to_kill": 7.879591222008457,
+      "returncode": -9,
+      "answer_hashes": {
+        "outline": "59f3b78852c52de750e46d36f1503d32f463790f31d79de864f0592e0d266758",
+        "search": "8c659b5679af5bc6732599969ede67e72c3dc6817937e256f42a1638bbb841c7",
+        "read": "cfeb6caf8d23b96a6a6483f79937f06627fd46354b5df24b225d80a87b3e0b78",
+        "references": "f2a6c66c744864a59f1de539307bc01d25aa5b920f964884edc1cf377eb8004f"
+      },
+      "recovery_seconds": 13.951024545007385,
+      "matches_clean": true
+    }
+  ]
+}
