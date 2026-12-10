@@ -125,6 +125,9 @@ fn run_watcher(
     let overflow = Arc::new(AtomicBool::new(false));
     let callback_overflow = overflow.clone();
     let mut watcher = notify::recommended_watcher(move |event: notify::Result<Event>| {
+        if event.as_ref().is_ok_and(|event| !should_enqueue(event)) {
+            return;
+        }
         if send.try_send(event).is_err() {
             callback_overflow.store(true, Ordering::Release);
         }
@@ -160,6 +163,7 @@ fn run_watcher(
         }
         let now = Instant::now();
         if let Some(error) = error {
+            tracing::debug!(%repo, %error, "watcher scheduled a full rescan");
             states.mark_watcher_error(repo, &error);
             claim = false;
             periodic = now;
@@ -226,24 +230,39 @@ fn run_watcher(
     Ok(())
 }
 
+fn should_enqueue(event: &Event) -> bool {
+    event.need_rescan()
+        || matches!(
+            event.kind,
+            EventKind::Create(_) | EventKind::Modify(_) | EventKind::Remove(_) | EventKind::Any
+        )
+}
+
 fn collect_paths(event: Event, root: &Path, storage: &Path, pending: &mut FxHashSet<PathBuf>) {
-    if matches!(
-        event.kind,
-        EventKind::Create(_) | EventKind::Modify(_) | EventKind::Remove(_) | EventKind::Any
-    ) {
-        pending.extend(
-            event
-                .paths
-                .into_iter()
-                .filter(|path| code_index::is_workspace_path(root, path, storage)),
-        );
-    }
+    pending.extend(
+        event
+            .paths
+            .into_iter()
+            .filter(|path| code_index::is_workspace_path(root, path, storage)),
+    );
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use symslice_storage::storage::IndexStore;
+
+    #[test]
+    fn watcher_queue_accepts_changes_and_rescans_but_skips_reads() {
+        use notify::event::{AccessKind, Flag, ModifyKind};
+
+        let access = Event::new(EventKind::Access(AccessKind::Read));
+        assert!(!should_enqueue(&access));
+        assert!(should_enqueue(&access.set_flag(Flag::Rescan)));
+        assert!(should_enqueue(&Event::new(EventKind::Modify(
+            ModifyKind::Any
+        ))));
+    }
 
     #[test]
     fn exited_worker_is_replaced_and_failure_is_visible() {
