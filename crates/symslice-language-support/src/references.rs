@@ -320,18 +320,22 @@ impl<'a> Walk<'a> {
         // Single letters are recorded only when imported, but still carry
         // their constructed type (`t = Template(..)`).
         let short = text.len() < 2 && !self.bindings.contains_key(text);
+        let binding = is_binding(node, up);
+        if binding {
+            // Before the definition check: Go parameters are declarations too.
+            let key = (scope.unwrap_or(usize::MAX), text.to_owned());
+            match self.assigned_type(node, up) {
+                Some(ty) => self.types.insert(key, ty),
+                None => self.types.remove(&key),
+            };
+        }
         if !short && self.is_definition(node, parent, text) {
             return;
         }
-        if is_binding(node, up) {
+        if binding {
             if let Some(scope) = scope {
                 self.locals.insert((scope, text.to_owned()));
             }
-            let key = (scope.unwrap_or(usize::MAX), text.to_owned());
-            match self.assigned_type(node, parent) {
-                Some(ty) => self.types.insert(key, ty.to_owned()),
-                None => self.types.remove(&key),
-            };
             return;
         }
         if short {
@@ -411,20 +415,68 @@ impl<'a> Walk<'a> {
         ));
     }
 
-    /// The type a plain assignment gives its target: `t = Template(...)`,
-    /// `let t = Template::new(..)`, `const t = new Template()`.
-    fn assigned_type(&self, node: Node<'_>, parent: Option<Node<'_>>) -> Option<&'a str> {
-        let parent = parent?;
+    /// The type a binding gets: `t = Template(...)`, `let t = Template::new(..)`,
+    /// `const t = new Template()`; Go `func (f *FlagSet)`, `g(f *FlagSet)`,
+    /// `var x T`, `x := &T{}`, `x := NewT(..)`.
+    fn assigned_type(&self, node: Node<'_>, up: &[Node<'_>]) -> Option<String> {
+        let parent = *up.last()?;
         let (target, value) = match parent.kind() {
             "assignment" => ("left", "right"),
             "let_declaration" => ("pattern", "value"),
             "variable_declarator" => ("name", "value"),
+            "parameter_declaration" | "var_spec" => {
+                if let Some(ty) = parent.child_by_field_name("type") {
+                    return type_name(self.text(ty)).map(str::to_owned);
+                }
+                return self.listed_type(node, parent, parent, "value");
+            }
+            "expression_list" => {
+                let declaration = *up.get(up.len().checked_sub(2)?)?;
+                if declaration.kind() != "short_var_declaration" {
+                    return None;
+                }
+                return self.listed_type(node, parent, declaration, "right");
+            }
             _ => return None,
         };
         if parent.child_by_field_name(target)?.id() != node.id() {
             return None;
         }
-        constructor_type(self.text(parent.child_by_field_name(value)?))
+        constructor_type(self.text(parent.child_by_field_name(value)?)).map(str::to_owned)
+    }
+
+    /// Go `x, y := a, b` and `var x, y = a, b`: the type of the value at the
+    /// name's position.
+    fn listed_type(
+        &self,
+        node: Node<'_>,
+        names: Node<'_>,
+        declaration: Node<'_>,
+        field: &str,
+    ) -> Option<String> {
+        let position = names
+            .named_children(&mut names.walk())
+            .filter(|name| name.kind() == node.kind())
+            .position(|name| name.id() == node.id())?;
+        let mut value = declaration.child_by_field_name(field)?.named_child(u32::try_from(position).ok()?)?;
+        if value.kind() == "unary_expression" {
+            value = value.child_by_field_name("operand")?;
+        }
+        match value.kind() {
+            "composite_literal" => {
+                type_name(self.text(value.child_by_field_name("type")?)).map(str::to_owned)
+            }
+            "call_expression" => {
+                let callee = last_segment(self.text(value.child_by_field_name("function")?));
+                // A callee in this file gives its result type now; one elsewhere
+                // is looked up at query time (`NewT()`).
+                match self.symbols.iter().find(|(_, _, s)| s.name == callee) {
+                    Some((_, _, symbol)) => result_type(&symbol.signature).map(str::to_owned),
+                    None => Some(format!("{callee}()")),
+                }
+            }
+            _ => None,
+        }
     }
 
     /// `from m import *` (Python) and `export * from "m"` (JS/TS) re-export
@@ -555,6 +607,28 @@ fn constructor_type(expression: &str) -> Option<&str> {
     (ty.starts_with(char::is_uppercase)
         && ty.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_'))
     .then_some(ty)
+}
+
+/// The named type a type expression denotes: `*FlagSet`, `pkg.T` -> `T`.
+/// Slices, maps, generics and function types have none.
+fn type_name(text: &str) -> Option<&str> {
+    let name = last_segment(text.trim().trim_start_matches(['*', '&']));
+    (!name.is_empty() && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_'))
+        .then_some(name)
+}
+
+/// The single named type a function signature declares as its result:
+/// `func NewFlagSet(..) *FlagSet {` -> `FlagSet`, `def f() -> T:` -> `T`.
+#[must_use]
+pub fn result_type(signature: &str) -> Option<&str> {
+    // One-line functions carry their body: `func f() *T { return nil }`.
+    let head = signature.split('{').next().unwrap_or(signature);
+    let tail = head[head.rfind(')')? + 1..].trim().trim_end_matches(':').trim();
+    let tail = tail
+        .strip_prefix("->")
+        .or_else(|| tail.strip_prefix(':'))
+        .unwrap_or(tail);
+    type_name(tail)
 }
 
 fn last_segment(path: &str) -> &str {

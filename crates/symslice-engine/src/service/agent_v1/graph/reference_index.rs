@@ -270,6 +270,18 @@ impl Resolver<'_> {
                     .then_some((Quality::Ambiguous, None)),
             });
         }
+        // `x := NewT(..)` with the callee in another file: its declared result type.
+        let called;
+        let qualifier = match qualifier.strip_suffix("()") {
+            Some(callee) => {
+                let Some(ty) = self.result_type(callee)? else {
+                    return Ok(Some((Quality::Ambiguous, None)));
+                };
+                called = ty;
+                called.as_str()
+            }
+            None => qualifier,
+        };
         let last = last_segment(qualifier);
         // `contiguous::NFA::new` names the module as well as the type.
         let module = qualifier.rsplit("::").nth(1).filter(|m| {
@@ -301,6 +313,24 @@ impl Resolver<'_> {
                 .targets
                 .iter()
                 .all(|&t| matches!(self.definitions[t].kind.as_str(), "function" | "method"))
+    }
+
+    /// The one result type the functions named `callee` declare.
+    fn result_type(&mut self, callee: &str) -> anyhow::Result<Option<String>> {
+        let key = (String::new(), format!("result:{callee}"));
+        if let Some(found) = self.cache.get(&key) {
+            return Ok(found.clone());
+        }
+        let functions = self.store.symbols_named(callee)?;
+        let mut types = functions
+            .iter()
+            .filter_map(|d| symslice_language_support::references::result_type(&d.signature));
+        let first = types.next();
+        let found = first
+            .filter(|ty| types.all(|other| other == *ty))
+            .map(str::to_owned);
+        self.cache.insert(key, found.clone());
+        Ok(found)
     }
 
     fn defines_type(&mut self, file: &str, name: &str) -> anyhow::Result<bool> {

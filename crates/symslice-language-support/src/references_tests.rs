@@ -174,3 +174,33 @@ fn rust_field_reads_are_flagged() {
         .collect();
     assert_eq!(set, vec![(2, ref_flags::FIELD), (3, ref_flags::CALL)]);
 }
+
+#[test]
+fn go_receivers_take_their_declared_types() {
+    let source = "package p\n\nfunc make() *Set { return nil }\n\nfunc (f *FlagSet) Run(g *Other) {\n\tf.Parse()\n\tg.Parse()\n\tvar v Value\n\tv.Parse()\n\tl := &List{}\n\tl.Parse()\n\ts, err := make(), 1\n\ts.Parse()\n\tn := pkg.NewTree(1)\n\tn.Parse()\n\t_ = err\n}\n";
+    let found = rows("m.go", source);
+    let qualifiers: Vec<_> = named(&found, "Parse")
+        .iter()
+        .map(|row| (row.line, row.qualifier.as_deref().unwrap_or("")))
+        .collect();
+    assert_eq!(
+        qualifiers,
+        vec![
+            (6, "FlagSet"),
+            (7, "Other"),
+            (9, "Value"),
+            (11, "List"),
+            (13, "Set"),
+            (15, "NewTree()"),
+        ]
+    );
+}
+
+#[test]
+fn result_types_come_from_signatures() {
+    assert_eq!(result_type("func NewFlagSet(name string) *FlagSet {"), Some("FlagSet"));
+    assert_eq!(result_type("def build(x) -> Tree:"), Some("Tree"));
+    assert_eq!(result_type("func pair() (*T, error) {"), None);
+    assert_eq!(result_type("func list() []T {"), None);
+    assert_eq!(result_type("func one() *T { return g() }"), Some("T"));
+}

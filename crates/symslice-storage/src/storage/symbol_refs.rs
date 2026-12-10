@@ -132,6 +132,7 @@ pub struct NamedSymbol {
     pub qualified_name: String,
     pub start_line: u32,
     pub end_line: u32,
+    pub signature: String,
 }
 
 impl IndexStore {
@@ -168,7 +169,7 @@ impl IndexStore {
     pub fn symbols_named(&self, name: &str) -> anyhow::Result<Vec<NamedSymbol>> {
         let conn = self.open_read_only()?;
         let mut stmt = conn.prepare_cached(
-            "SELECT id, file_path, kind, qualified_name, start_line, end_line
+            "SELECT id, file_path, kind, qualified_name, start_line, end_line, signature
                FROM symbols WHERE name = ?1 ORDER BY id",
         )?;
         let rows = stmt.query_map([name], |row| {
@@ -179,6 +180,7 @@ impl IndexStore {
                 qualified_name: row.get(3)?,
                 start_line: row.get(4)?,
                 end_line: row.get(5)?,
+                signature: row.get(6)?,
             })
         })?;
         Ok(rows.collect::<Result<_, _>>()?)
