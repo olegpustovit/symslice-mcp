@@ -1,0 +1,8 @@
+#!/bin/sh
+set -eu
+cd "$(dirname "$0")/.."
+export SYMSLICE_PARITY=1
+export SYMSLICE_PARITY_CASES=10000
+export RAYON_NUM_THREADS=2
+export CARGO_BUILD_JOBS=5
+exec cargo test --locked --test integration parity:: -- --test-threads 4

@@ -38,5 +38,5 @@ seeded watcher sequence. The short strict run covers a two-step sequence and
 all mutations individually.
 
 ```sh
-SYMSLICE_PARITY=1 SYMSLICE_PARITY_CASES=10000 RAYON_NUM_THREADS=2 CARGO_BUILD_JOBS=5 cargo test --locked --test integration parity:: -- --test-threads 4
+scripts/parity-long
 ```
