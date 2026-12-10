@@ -833,10 +833,7 @@ fn skip_source(root: &Path, relative: &str, path: &Path, name: &str, size: u64) 
 
 type ResolutionInputs = (BTreeMap<String, Vec<String>>, BTreeMap<String, String>);
 
-fn resolution_inputs<'a>(
-    root: &Path,
-    sources: &mut dyn Iterator<Item = &'a str>,
-) -> ResolutionInputs {
+fn resolution_inputs(root: &Path, sources: &mut dyn Iterator<Item = &str>) -> ResolutionInputs {
     let aliases = symslice_language_support::builtin_registry()
         .get(symslice_language_support::TYPESCRIPT)
         .map(|language| language.path_aliases(root))

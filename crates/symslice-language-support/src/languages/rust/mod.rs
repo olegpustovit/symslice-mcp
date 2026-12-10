@@ -444,9 +444,9 @@ pub fn workspace_crates_from_root(root: &Path) -> FxHashMap<String, String> {
 }
 
 /// Skip manifest discovery in a source inventory without Rust files.
-pub fn workspace_crates_from_source_paths<'a>(
+pub fn workspace_crates_from_source_paths(
     root: &Path,
-    sources: &mut dyn Iterator<Item = &'a str>,
+    sources: &mut dyn Iterator<Item = &str>,
 ) -> FxHashMap<String, String> {
     for path in sources {
         if path.ends_with(".rs") {
