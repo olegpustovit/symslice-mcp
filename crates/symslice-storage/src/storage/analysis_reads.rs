@@ -84,7 +84,7 @@ impl IndexStore {
     pub fn all_symbols_for_analysis(&self) -> anyhow::Result<Vec<AnalysisSymbol>> {
         let conn = self.open_read_only()?;
         let root = self.root_path()?;
-        let mut bodies = crate::source_file::LiveBodies::new(&root);
+        let mut bodies = crate::source_file::LiveBodies::new(root);
         let mut stmt = conn.prepare_cached(
             "SELECT s.id, s.kind, s.name, s.file_path, s.start_line, s.end_line,
                     s.start_byte, s.end_byte, f.content_hash
@@ -170,7 +170,7 @@ impl IndexStore {
         }
         let conn = self.open_read_only()?;
         let root = self.root_path()?;
-        let mut bodies = crate::source_file::LiveBodies::new(&root);
+        let mut bodies = crate::source_file::LiveBodies::new(root);
         let mut stmt = conn.prepare_cached(
             "SELECT s.id, s.file_path, s.start_byte, s.end_byte, f.content_hash
              FROM symbols s JOIN files f ON f.file_path = s.file_path

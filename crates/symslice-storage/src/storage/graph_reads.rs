@@ -157,7 +157,7 @@ impl IndexStore {
     ) -> anyhow::Result<Vec<crate::storage::SymbolSourceRecord>> {
         let conn = self.open_read_only()?;
         let root = self.root_path()?;
-        let mut bodies = crate::source_file::LiveBodies::new(&root);
+        let mut bodies = crate::source_file::LiveBodies::new(root);
         let mut stmt = conn.prepare_cached(
             "SELECT id, kind, extraction_tier, name, s.file_path, start_line, end_line,
                     start_byte, end_byte, f.content_hash

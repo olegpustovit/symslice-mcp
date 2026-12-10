@@ -15,6 +15,7 @@ use super::types::SearchCandidate;
 
 impl IndexStore {
     /// Use the name postings to narrow candidates, then check literal equality.
+    #[tracing::instrument(level = "debug", name = "query_sql_exact", skip_all)]
     pub fn search_exact_symbols(
         &self,
         query: &str,

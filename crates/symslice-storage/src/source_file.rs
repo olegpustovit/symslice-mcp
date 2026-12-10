@@ -59,14 +59,14 @@ pub(crate) fn read_indexed_source(root: &Path, file: &str, hash: &str) -> Option
     (blake3::hash(source.as_bytes()).to_hex().as_str() == hash).then_some(source)
 }
 
-pub(crate) struct LiveBodies<'a> {
-    root: &'a Path,
+pub(crate) struct LiveBodies {
+    root: std::path::PathBuf,
     file: String,
     source: Option<String>,
 }
 
-impl<'a> LiveBodies<'a> {
-    pub(crate) fn new(root: &'a Path) -> Self {
+impl LiveBodies {
+    pub(crate) fn new(root: std::path::PathBuf) -> Self {
         Self {
             root,
             file: String::new(),
@@ -78,7 +78,7 @@ impl<'a> LiveBodies<'a> {
         if self.file != path {
             self.file.clear();
             self.file.push_str(path);
-            self.source = read_indexed_source(self.root, path, hash);
+            self.source = read_indexed_source(&self.root, path, hash);
         }
         self.source.as_deref()?.get(start as usize..end as usize)
     }
