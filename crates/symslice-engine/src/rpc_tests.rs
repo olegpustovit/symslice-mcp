@@ -37,7 +37,20 @@ pub(super) fn dispatch(service: &CodeService, tool: &str, args: Value) -> anyhow
             result
         }
         "test_panic" => panic!("boom"),
-        _ => service.dispatch(tool, args),
+        "read" if args["test_delay_reply"] == true => {
+            let response = service.dispatch("read", json!({"refs": args["refs"]}))?;
+            EXITS
+                .lock()
+                .unwrap()
+                .push(("read-ready".into(), false, Instant::now()));
+            let _ = dispatch(
+                service,
+                "test_block",
+                json!({"tag":"read-released","ms":1000}),
+            );
+            Ok(response)
+        }
+        _ => super::dispatch_public(service, tool, args),
     }
 }
 
@@ -390,4 +403,53 @@ fn file_uris_decode() {
         Some(PathBuf::from("/x"))
     );
     assert_eq!(super::file_uri("https://x/y"), None);
+}
+
+#[test]
+fn stdio_rejects_internal_tool_names() {
+    let mut client = start(None, "a/sub");
+    client.init(json!({}));
+    for (n, tool) in [
+        "catalog_sources",
+        "manage_indexes",
+        "ingest_sources",
+        "read_content",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let id = (n + 1) as u64;
+        client.call(id, tool, json!({"release_check_invalid_arg": true}));
+        assert_eq!(client.payload(id)["error"]["code"], "NOT_FOUND", "{tool}");
+    }
+}
+
+#[test]
+fn stdio_invalid_utf8_reports_parse_error_and_continues() {
+    let mut client = start(None, "a/sub");
+    client.init(json!({}));
+    client.input.as_mut().unwrap().write_all(b"\xff\n").unwrap();
+    client.send(json!({"jsonrpc":"2.0","id":1,"method":"ping"}));
+    assert_eq!(client.reply(Value::Null)["error"]["code"], -32700);
+    assert_eq!(client.reply(json!(1))["result"], json!({}));
+}
+
+#[test]
+fn stdio_cancelled_read_does_not_seed_stubs() {
+    let mut client = start(None, "a");
+    client.init(json!({}));
+    let refs = json!(["src/lib.rs:1-3"]);
+    client.call(1, "read", json!({"refs":refs,"test_delay_reply":true}));
+    assert!(exit_of("read-ready").is_some());
+    client
+        .send(json!({"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":1}}));
+    assert!(exit_of("read-released").unwrap().0);
+    client.call(2, "read", json!({"refs":refs}));
+    let first = client.payload(2);
+    assert!(first["data"]["items"][0]["text"].is_string(), "{first}");
+    client.call(3, "read", json!({"refs":refs}));
+    assert_eq!(
+        client.payload(3)["data"]["items"][0]["unchanged_since"],
+        first["call"]
+    );
 }

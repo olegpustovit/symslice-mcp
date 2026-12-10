@@ -81,13 +81,13 @@ struct Job {
     tool: String,
     args: Value,
     cancel: Arc<Cancellation>,
-    memory: Arc<SessionMemory>,
 }
 
 struct Active {
     id: Value,
     tool: String,
     budget_ms: u64,
+    remember_fresh: Option<bool>,
     cancel: Arc<Cancellation>,
     answered: bool,
 }
@@ -116,8 +116,8 @@ impl Active {
 }
 
 enum Event {
-    Input(Instant, String),
-    Done(Value, Option<Value>),
+    Input(Instant, Vec<u8>),
+    Done(Value, Option<JobReply>),
     Eof,
     Io(io::Error),
 }
@@ -137,10 +137,10 @@ pub fn serve(
     let jobs_rx = Arc::new(Mutex::new(jobs_rx));
     let input_tx = events_tx.clone();
     let reader = thread::spawn(move || {
-        let mut line = String::new();
+        let mut line = Vec::new();
         loop {
             line.clear();
-            let event = match input.read_line(&mut line) {
+            let event = match input.read_until(b'\n', &mut line) {
                 Ok(0) => Event::Eof,
                 Ok(_) => Event::Input(Instant::now(), std::mem::take(&mut line)),
                 Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
@@ -246,7 +246,7 @@ struct Session<'a> {
     initialized: bool,
     warm: Option<(Arc<Cancellation>, JoinHandle<()>)>,
     /// What this connection already received, for unchanged-content stubs.
-    memory: Arc<SessionMemory>,
+    memory: SessionMemory,
 }
 
 impl Session<'_> {
@@ -284,9 +284,21 @@ impl Session<'_> {
                 Event::Done(id, response) => {
                     if let Some(mut call) = self.active.remove(&id.to_string())
                         && !call.answered
-                        && let Some(reply) = call.expire(Instant::now()).or(response)
                     {
-                        let _ = self.output.send(reply);
+                        if let Some(reply) = call.expire(Instant::now()) {
+                            self.send(reply);
+                        } else if let Some(response) = response {
+                            let reply = match response {
+                                JobReply::Tool(mut payload) => {
+                                    if let Some(fresh) = call.remember_fresh {
+                                        self.memory.apply(&call.tool, fresh, &mut payload);
+                                    }
+                                    tool_result(&id, payload)
+                                }
+                                JobReply::Rpc(reply) => reply,
+                            };
+                            self.send(reply);
+                        }
                     }
                 }
                 Event::Eof => return Ok(()),
@@ -295,8 +307,8 @@ impl Session<'_> {
         }
     }
 
-    fn message(&mut self, at: Instant, line: &str) {
-        let Ok(value) = serde_json::from_str::<Value>(line) else {
+    fn message(&mut self, at: Instant, line: &[u8]) {
+        let Ok(value) = serde_json::from_slice::<Value>(line) else {
             self.send(rpc_error(&Value::Null, -32700, "Parse error"));
             return;
         };
@@ -439,6 +451,13 @@ impl Session<'_> {
                 id: id.clone(),
                 tool: tool.into(),
                 budget_ms,
+                remember_fresh: (tool == "read" || (tool == "outline" && args["view"] == "file"))
+                    .then(|| {
+                        args["fresh"] == true
+                            || args["fresh"]
+                                .as_str()
+                                .is_some_and(|s| s.eq_ignore_ascii_case("true"))
+                    }),
                 cancel: cancel.clone(),
                 answered: false,
             },
@@ -448,7 +467,6 @@ impl Session<'_> {
             tool: tool.into(),
             args,
             cancel,
-            memory: self.memory.clone(),
         };
         if self.roots_by.is_some() {
             self.waiting.push(job);
@@ -465,9 +483,13 @@ impl Session<'_> {
     }
 }
 
-fn run_job(service: &CodeService, job: &Job) -> Option<Value> {
+enum JobReply {
+    Tool(Value),
+    Rpc(Value),
+}
+
+fn run_job(service: &CodeService, job: &Job) -> Option<JobReply> {
     let _scope = job.cancel.enter();
-    let _memory = job.memory.enter();
     if job.cancel.stopped() {
         return None;
     }
@@ -478,31 +500,34 @@ fn run_job(service: &CodeService, job: &Job) -> Option<Value> {
         return None;
     }
     Some(match outcome {
-        Ok(Ok(payload)) => tool_result(&job.id, payload),
-        Ok(Err(err)) => rpc_error(
+        Ok(Ok(payload)) => JobReply::Tool(payload),
+        Ok(Err(err)) => JobReply::Rpc(rpc_error(
             &job.id,
             -32603,
             &format!("tool '{}' failed: {err:#}", job.tool),
-        ),
+        )),
         Err(_) => {
             tracing::error!(tool = %job.tool, "dispatch worker panicked");
-            tool_result(
-                &job.id,
-                tool_error(
-                    &job.tool,
-                    "HANDLER_PANIC",
-                    "dispatch worker panicked".into(),
-                    json!({}),
-                ),
-            )
+            JobReply::Tool(tool_error(
+                &job.tool,
+                "HANDLER_PANIC",
+                "dispatch worker panicked".into(),
+                json!({}),
+            ))
         }
     })
 }
 
-#[cfg(not(test))]
-fn dispatch(service: &CodeService, tool: &str, args: Value) -> anyhow::Result<Value> {
-    service.dispatch(tool, args)
+fn dispatch_public(service: &CodeService, tool: &str, args: Value) -> anyhow::Result<Value> {
+    if tool_definitions().iter().any(|entry| entry["name"] == tool) {
+        service.dispatch(tool, args)
+    } else {
+        registry::not_found(service, tool)
+    }
 }
+
+#[cfg(not(test))]
+use dispatch_public as dispatch;
 
 #[cfg(not(test))]
 fn budget(tool: &str, _args: &Value) -> u64 {

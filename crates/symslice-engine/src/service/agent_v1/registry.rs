@@ -128,7 +128,7 @@ pub fn timeout_ms(tool_name: &str) -> u64 {
     TimeoutClass::Default.as_ms()
 }
 
-pub(in crate::service) fn not_found(svc: &CodeService, tool_name: &str) -> anyhow::Result<Value> {
+pub(crate) fn not_found(svc: &CodeService, tool_name: &str) -> anyhow::Result<Value> {
     svc.error_response(
         &MetaBuilder::new(0),
         ToolError {
