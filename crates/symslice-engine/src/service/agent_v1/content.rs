@@ -58,7 +58,7 @@ impl CodeService {
         let Some(ref sym_id) = resolved_id else {
             let msg = match (pref.symbol_name.as_deref(), pref.path.as_deref()) {
                 (Some(name), Some(path)) => format!(
-                    "no symbol named '{name}' in {path} — try inspect_structure view=file_outline file_path=\"{path}\""
+                    "no symbol named '{name}' in {path} — outline path=\"{path}\" lists its symbols"
                 ),
                 (Some(name), None) => format!(
                     "symbol name '{name}' is ambiguous or not indexed — pass path + symbol_name or a stable_id"

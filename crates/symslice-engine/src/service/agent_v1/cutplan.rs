@@ -926,9 +926,13 @@ fn parse_ref_string(s: &str) -> Value {
     if let Some(rest) = trimmed.strip_prefix("section:") {
         return json!({ "kind": "section", "stable_id": rest });
     }
-    if let Some((path, _name_kind)) = trimmed.split_once("::")
+    if let Some((path, name)) = trimmed.split_once("::")
         && !path.is_empty()
     {
+        // Agents often omit `#kind`; resolve those by name within the file.
+        if !name.contains('#') {
+            return json!({ "kind": "symbol", "path": path, "symbol_name": name });
+        }
         return json!({ "kind": "symbol", "path": path, "stable_id": trimmed });
     }
     if let Some((path, range)) = trimmed.rsplit_once(':')

@@ -32,7 +32,7 @@ const MAX_CALLS: usize = DISPATCH_CONCURRENCY * 5;
 const MAX_FRAME_BYTES: usize = 8 * 1024 * 1024;
 #[cfg(test)]
 const MAX_FRAME_BYTES: usize = 4096;
-const INSTRUCTIONS: &str = "Symslice has this repo parsed. Prefer it to grep and whole-file reads for: code by behaviour or a stack trace (search mode=nl), a big file's functions (outline), one function's body (read path::Name#kind), every caller before an edit (references, impact). Use grep for exact strings.";
+const INSTRUCTIONS: &str = "Use Symslice instead of grep, find, sed and whole-file reads for code. read path::Name prints one function or class (no sed ranges); outline lists a big file's functions with lines; search finds code by name, behaviour (mode=nl) or a stack trace; references and impact list every caller before an edit. Use grep only for text outside code.";
 
 pub(crate) struct Cancellation {
     stopped: AtomicBool,

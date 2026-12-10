@@ -2,7 +2,7 @@
   {
     "name": "search",
     "capabilities_version": "v3",
-    "description": "Find code by behaviour, name or a pasted stack trace, ranked; beats grep without the exact text. E.g. {\"query\":\"where retries back off\",\"mode\":\"nl\"}.",
+    "description": "Find code by name, behaviour or a pasted stack trace, ranked, instead of rg. E.g. {\"query\":\"where retries back off\",\"mode\":\"nl\"}.",
     "inputSchema": {
       "type": "object",
       "required": ["query"],
@@ -36,7 +36,7 @@
   {
     "name": "read",
     "capabilities_version": "v3",
-    "description": "Exact functions, classes or line ranges, many per call. E.g. {\"refs\":[\"m.py::C.run#method\",\"m.py:10-40\"]}; goal keeps matching lines.",
+    "description": "Print functions or classes by name, batched; replaces sed -n and grep -A. E.g. {\"refs\":[\"m.py::C.run\",\"m.py:10-40\"]}; goal keeps matching lines.",
     "inputSchema": {
       "type": "object",
       "required": ["refs"],

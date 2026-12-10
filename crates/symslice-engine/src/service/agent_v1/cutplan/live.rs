@@ -224,8 +224,11 @@ fn read(svc: &CodeService, root: &Path, args: ReadArgs) -> anyhow::Result<Value>
         let item = match (parsed["kind"].as_str(), parsed["path"].as_str()) {
             (Some("file"), Some(path)) => file_slice(root, path, parsed["start_line"].as_u64(), parsed["end_line"].as_u64()),
             (Some("symbol"), Some(path)) => symbols(svc, root, path).and_then(|found| {
-                let want = parsed["stable_id"].as_str().unwrap_or_default();
-                found.into_iter().find(|s| s.id == want || want.ends_with(&format!("::{}#{}", s.qualified_name, <&str>::from(s.kind))))
+                let want = parsed["stable_id"].as_str().or(parsed["symbol_name"].as_str()).unwrap_or_default();
+                let by_name = parsed["symbol_name"].is_string();
+                found.into_iter()
+                    .filter(|s| if by_name { s.qualified_name == want || s.name == want } else { s.id == want || want.ends_with(&format!("::{}#{}", s.qualified_name, <&str>::from(s.kind))) })
+                    .max_by_key(|s| (s.end_line - s.start_line, std::cmp::Reverse(s.start_line)))
                     .map(|s| json!({"ref": {"path": path, "start_line": s.start_line, "end_line": s.end_line, "stable_id": s.id}, "text": s.source_text}))
                     .ok_or_else(|| not_found(format!("symbol '{want}' not found in current file")))
             }),
@@ -302,6 +305,36 @@ mod tests {
 
     use crate::config::AppConfig;
     use crate::service::CodeService;
+
+    #[test]
+    fn reads_a_symbol_named_without_its_kind_live_and_indexed() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("repo");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(
+            root.join("m.py"),
+            "class C:\n    def run(self):\n        return 1\n\ndef run():\n    return 2\n",
+        )
+        .unwrap();
+        let svc = CodeService::new(AppConfig::new(dir.path().join("index"))).unwrap();
+        svc.set_workspace(Some(root));
+        let refs = json!({"refs": ["m.py::C.run", "m.py::run"]});
+        let live = svc.dispatch("read", refs.clone()).unwrap();
+        assert_eq!(live["index"], "building", "{live}");
+        svc.warm_selected_workspace();
+        let indexed = svc.dispatch("read", refs).unwrap();
+        for answer in [live, indexed] {
+            let items = &answer["data"]["items"];
+            assert!(
+                items[0]["text"].as_str().unwrap().contains("return 1"),
+                "{answer}"
+            );
+            assert!(
+                items[1]["text"].as_str().unwrap().contains("return"),
+                "{answer}"
+            );
+        }
+    }
 
     #[test]
     fn answers_from_current_files_before_the_index_exists() {
