@@ -169,6 +169,20 @@ fn watch_edits() {
     run(Route::Watcher, 1, &[Mutation::EditTarget], enforce_parity());
 }
 
+#[test]
+fn watch_seeded_sequence() {
+    if enforce_parity() {
+        let order = seeded_mutations(1);
+        let steps = if std::env::var_os("SYMSLICE_PARITY_CASES").is_some() {
+            order.len()
+        } else {
+            // The production debounce alone takes more than 5 s for all 12 steps.
+            2
+        };
+        run(Route::Watcher, 1, &order[..steps], true);
+    }
+}
+
 // A fresh watcher per case makes the full mutation set fit the per-test deadline.
 macro_rules! watch_case {
     ($name:ident, $operation:ident) => {

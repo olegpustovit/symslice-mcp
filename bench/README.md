@@ -33,8 +33,9 @@ ranges, and dependency edges. The live path uses a watcher commit barrier
 observable in the database.
 
 The extended seeded delta/ingest campaign uses Cargo directly so it can exceed
-the wrapper’s per-case deadline. The live watcher still runs one fixture per
-mutation.
+the wrapper’s per-case deadline. The extended mode also runs one complete
+seeded watcher sequence. The short strict run covers a two-step sequence and
+all mutations individually.
 
 ```sh
 SYMSLICE_PARITY=1 SYMSLICE_PARITY_CASES=10000 RAYON_NUM_THREADS=2 CARGO_BUILD_JOBS=5 cargo test --locked --test integration parity:: -- --test-threads 4
