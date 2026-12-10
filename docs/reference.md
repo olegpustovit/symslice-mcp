@@ -167,7 +167,7 @@ The authoritative schema is
 [`crates/symslice-engine/src/tools.json`](../crates/symslice-engine/src/tools.json).
 Every tool returns `{ok, data, _meta?, warnings?}`. `_meta.confidence` appears when it is not
 `safe`; `warnings` is a list of codes and is omitted when empty. Timings and savings
-estimates appear only with `_meta_verbose: true`. On failure the shape is
+estimates, and warning messages, appear only with `diagnostics: true` (or `_meta_verbose: true`). On failure the shape is
 `{ok: false, error: {category, code, message, detail}}`.
 
 Answers are compact and keep a fixed key order:

@@ -576,6 +576,8 @@ impl CodeService {
             Some(Value::String(s)) => s.eq_ignore_ascii_case("true"),
             _ => false,
         };
+        // search's `diagnostics` switch also shows timings and warning details on the other tools.
+        let meta_verbose = meta_verbose || arguments.get("diagnostics") == Some(&Value::Bool(true));
         let non_empty_str = |key: &str| {
             arguments
                 .get(key)

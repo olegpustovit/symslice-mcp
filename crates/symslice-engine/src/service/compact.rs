@@ -13,31 +13,32 @@ pub(super) fn compacts(tool: &str) -> bool {
     )
 }
 
-/// Trim the frozen envelope: confidence only when it is not `safe`, warnings as
+/// Trim the frozen envelope (left whole with `_meta_verbose` or `diagnostics`): confidence only when it is not `safe`, warnings as
 /// unique code strings, no echo of the error detail under data.
 pub(crate) fn compact_envelope(value: &mut Value, verbose: bool) {
     let Value::Object(body) = value else { return };
-    if !verbose {
-        let keep = body
-            .get("_meta")
-            .and_then(|m| m.get("confidence"))
-            .filter(|c| *c != "safe")
-            .cloned();
-        let category = body
-            .get("_meta")
-            .and_then(|m| m.get("error_category"))
-            .cloned();
-        body.remove("_meta");
-        let mut meta = Map::new();
-        if let Some(c) = keep {
-            meta.insert("confidence".into(), c);
-        }
-        if let Some(c) = category {
-            meta.insert("error_category".into(), c);
-        }
-        if !meta.is_empty() {
-            body.insert("_meta".into(), Value::Object(meta));
-        }
+    if verbose {
+        return;
+    }
+    let keep = body
+        .get("_meta")
+        .and_then(|m| m.get("confidence"))
+        .filter(|c| *c != "safe")
+        .cloned();
+    let category = body
+        .get("_meta")
+        .and_then(|m| m.get("error_category"))
+        .cloned();
+    body.remove("_meta");
+    let mut meta = Map::new();
+    if let Some(c) = keep {
+        meta.insert("confidence".into(), c);
+    }
+    if let Some(c) = category {
+        meta.insert("error_category".into(), c);
+    }
+    if !meta.is_empty() {
+        body.insert("_meta".into(), Value::Object(meta));
     }
     if body.contains_key("error") {
         body.remove("data");
@@ -284,9 +285,8 @@ fn goal_lines(text: &str, goal: &str) -> Option<(String, usize)> {
         keep[i] = true;
     }
     for &i in &hits {
-        for j in i.saturating_sub(1)..=(i + 1).min(lines.len() - 1) {
-            keep[j] = true;
-        }
+        let last = (i + 1).min(lines.len() - 1);
+        keep[i.saturating_sub(1)..=last].fill(true);
     }
     let mut out: Vec<String> = Vec::new();
     let (mut skipped, mut elided) = (0, 0);
@@ -311,10 +311,8 @@ fn split_identifier(word: &str) -> Vec<String> {
     let mut current = String::new();
     let mut prev_lower = false;
     for c in word.chars() {
-        if c == '_' || (c.is_uppercase() && prev_lower) {
-            if !current.is_empty() {
-                parts.push(std::mem::take(&mut current));
-            }
+        if (c == '_' || (c.is_uppercase() && prev_lower)) && !current.is_empty() {
+            parts.push(std::mem::take(&mut current));
         }
         if c != '_' {
             current.extend(c.to_lowercase());

@@ -167,3 +167,11 @@ fn repo_outline_lists_entrypoints_per_role_with_a_cap() {
     assert_eq!(data["entrypoints_total"], json!({"package_init": 25}));
     assert!(data.get("view").is_none());
 }
+
+#[test]
+fn diagnostics_keep_the_whole_envelope() {
+    let original = json!({"ok": true, "_meta": {"confidence": "safe", "timing_ms": 1.0}, "data": {}, "warnings": [{"code": "X", "message": "m"}]});
+    let mut answer = original.clone();
+    compact_envelope(&mut answer, true);
+    assert_eq!(answer, original);
+}
