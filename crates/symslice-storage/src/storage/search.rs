@@ -14,7 +14,7 @@ use super::row_utils::{
 use super::types::SearchCandidate;
 
 impl IndexStore {
-    /// Exact declaration matches, independent of FTS tokenization and caps.
+    /// Use the name postings to narrow candidates, then check literal equality.
     pub fn search_exact_symbols(
         &self,
         query: &str,
@@ -22,11 +22,19 @@ impl IndexStore {
         scope: Option<&str>,
         exclude: &[String],
     ) -> anyhow::Result<Vec<SearchSymbol>> {
+        let tokens = db::tokenize(query);
+        if tokens.is_empty() {
+            return Ok(Vec::new());
+        }
+        let phrase = format!("{{name qualified_name}}: \"{}\"", tokens.join(" "));
         let mut sql = String::from(
             "SELECT id, kind, name, file_path, start_line, signature, summary
-             FROM symbols s WHERE (s.name = ? OR s.qualified_name = ? OR s.qualified_name = ?)",
+             FROM symbols s
+             WHERE s.row_id IN (SELECT rowid FROM symbol_fts WHERE symbol_fts MATCH ?)
+               AND (s.name = ? OR s.qualified_name = ? OR s.qualified_name = ?)",
         );
         let mut params = vec![
+            phrase.into(),
             query.to_owned().into(),
             query.to_owned().into(),
             query.replace("::", ".").into(),
