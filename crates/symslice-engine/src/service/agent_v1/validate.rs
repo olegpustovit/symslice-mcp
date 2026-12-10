@@ -149,19 +149,14 @@ mod tests {
     fn checks_and_coerces_published_shapes() {
         for (tool, args, expected) in [
             (
-                "search",
-                json!({"query":"foo", "limit":"42", "fuzzy":"true"}),
-                json!({"query":"foo", "limit":42, "fuzzy":true}),
+                "read",
+                json!({"refs":"[\"x.rs:1-2\"]"}),
+                json!({"refs":["x.rs:1-2"]}),
             ),
             (
                 "outline",
-                json!({"view":"file", "paths":"[\"x.rs\"]"}),
-                json!({"view":"file", "paths":["x.rs"]}),
-            ),
-            (
-                "health",
-                json!({"analysis":"hotspots", "min_confidence":"0.5"}),
-                json!({"analysis":"hotspots", "min_confidence":0.5}),
+                json!({"path":"x.rs", "limit":"42"}),
+                json!({"path":"x.rs", "limit":"42"}),
             ),
             (
                 "read",
@@ -176,9 +171,13 @@ mod tests {
     #[test]
     fn errors_include_the_field_and_internal_tools_pass_through() {
         for (tool, args, pointer) in [
-            ("outline", json!({"path":"x.rs"}), ""),
+            ("search", json!({"mode":"nl"}), ""),
             ("read", json!({"refs":[{}]}), "/refs/0"),
-            ("references", json!({"kind":"unknown"}), "/kind"),
+            (
+                "impact",
+                json!({"ref":"x", "analysis":"unknown"}),
+                "/analysis",
+            ),
             (
                 "impact",
                 json!({"analysis":"rename_safety","ref":9}),

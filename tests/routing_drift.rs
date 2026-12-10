@@ -81,6 +81,21 @@ const RETIRED_TOOL_NAMES: &[&str] = &[
 /// dispatch enums, so they're not enforced here.
 const VARIANT_KEYS: &[&str] = &["mode", "view", "kind", "analysis", "graph"];
 
+/// Values dispatch accepts that tools.json leaves out of its enums to keep the
+/// schema small (outline infers view; kind and health analysis are plain strings).
+const UNLISTED_VARIANTS: &[(&str, &str)] = &[
+    ("view", "file"),
+    ("view", "repo"),
+    ("kind", "symbol"),
+    ("kind", "imports"),
+    ("kind", "importers"),
+    ("analysis", "hotspots"),
+    ("analysis", "dead_code"),
+    ("analysis", "test_gaps"),
+    ("analysis", "quality_signal"),
+    ("analysis", "repo_health"),
+];
+
 const DOCS: &[&str] = &[
     "AGENTS.md",
     "README.md",
@@ -106,7 +121,12 @@ fn no_retired_tool_names_in_docs() {
 
 #[test]
 fn variant_pairs_in_docs_match_tools_json() {
-    let (_, variants) = canonical_surface();
+    let (_, mut variants) = canonical_surface();
+    variants.extend(
+        UNLISTED_VARIANTS
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string())),
+    );
     for doc_path in DOCS {
         let body = read_doc(doc_path);
         for (key, value) in extract_variant_pairs(&body) {
