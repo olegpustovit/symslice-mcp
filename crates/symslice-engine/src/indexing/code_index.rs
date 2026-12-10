@@ -256,6 +256,7 @@ fn reconcile_with(
         .filter(|_| !invalidate && !configuration_changed && !retry)
         .and_then(|paths| indexed_edits(&root, paths, &existing));
     let selective = edits.is_some();
+    let mut unsupported_encoding = Vec::new();
     let (inventory, known) = if let Some(files) = edits {
         (
             Inventory {
@@ -265,7 +266,22 @@ fn reconcile_with(
             existing.keys().cloned().collect::<FxHashSet<_>>(),
         )
     } else {
-        let inventory = walk_candidates(&root, config, &registry, checkpoint)?;
+        let mut inventory = walk_candidates(&root, config, &registry, checkpoint)?;
+        let rejected: BTreeSet<String> = store
+            .get_meta("unsupported_encoding")?
+            .map(|json| serde_json::from_str(&json))
+            .transpose()?
+            .unwrap_or_default();
+        inventory.files.retain(|file| {
+            if rejected.contains(&file.relative)
+                && read_source(&root, &file.relative)
+                    .is_err_and(|error| error.kind() == ErrorKind::InvalidData)
+            {
+                unsupported_encoding.push(file.relative.clone());
+                return false;
+            }
+            true
+        });
         let known = inventory
             .files
             .iter()
@@ -333,7 +349,6 @@ fn reconcile_with(
     let indexed_at = symslice_core::timestamp::now_rfc3339();
     let mut files_reindexed = 0;
     let mut failures = Vec::new();
-    let mut unsupported_encoding = Vec::new();
     let mut embedding_failure = None;
     diagnostics.record("store_start", None, counts);
     let transaction = tracing::debug_span!("index_transaction").entered();
@@ -470,6 +485,12 @@ fn reconcile_with(
             let names =
                 symslice_language_support::packages::extract_package_names(&root.to_string_lossy());
             writer.set_meta("package_names", &serde_json::to_string(&names)?)?;
+        }
+        if !selective {
+            writer.set_meta(
+                "unsupported_encoding",
+                &serde_json::to_string(&unsupported_encoding)?,
+            )?;
         }
         if failures.is_empty() {
             writer.set_meta("import_resolution_hash", &resolution_hash)?;

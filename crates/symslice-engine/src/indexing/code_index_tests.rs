@@ -193,6 +193,20 @@ fn unindexed_non_utf8_source_does_not_make_future_edits_retry_the_repo() {
     .unwrap();
     assert_eq!(update.delta.files_reindexed, 1);
     assert!(update.warnings.is_empty(), "{:?}", update.warnings);
+
+    let sweep = index_workspace(&config, &root, &indexer).unwrap();
+    let store = IndexStore::open(config.repo_db_path(&sweep.summary.repo)).unwrap();
+    assert_eq!(
+        store.get_meta("unsupported_encoding").unwrap().as_deref(),
+        Some("[\"opaque.css\"]")
+    );
+    fs::write(root.join("opaque.css"), "* { color: red; }\n").unwrap();
+    let recovered = index_workspace(&config, &root, &indexer).unwrap();
+    assert_eq!(recovered.summary.file_count, 2);
+    assert_eq!(
+        store.get_meta("unsupported_encoding").unwrap().as_deref(),
+        Some("[]")
+    );
 }
 
 #[test]
