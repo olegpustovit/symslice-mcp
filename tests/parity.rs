@@ -140,6 +140,9 @@ fn seeded_cases(route: Route) {
         let order = seeded_mutations(seed);
         if strict {
             run(route, seed, &order, strict);
+            if seed % 1000 == 0 {
+                eprintln!("{route:?}: finished {seed}/{cases} parity seeds");
+            }
         } else {
             let smoke = order
                 .into_iter()
