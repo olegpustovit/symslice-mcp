@@ -156,6 +156,19 @@ def compare(base, current):
     return errors
 
 
+def runtime_build_stamp(binary):
+    with TemporaryDirectory(prefix="symslice-build-stamp-", dir=SCRATCH) as scratch:
+        scratch = Path(scratch)
+        repo = scratch / "fixture"
+        repo.mkdir()
+        (repo / "stamp.py").write_text("def stamp(): pass\n")
+        env = {key: value for key, value in os.environ.items() if not key.startswith("SYMSLICE_")}
+        env.update(SYMSLICE_INDEX_DIR=str(scratch / "index"), RUST_LOG="warn")
+        with Session([str(binary)], repo, env) as mcp:
+            reply, _ = mcp.call("outline", {"view": "file", "path": "stamp.py", "_meta_verbose": True})
+    return reply.get("_meta", {}).get("build_sha")
+
+
 def main():
     parser = argparse.ArgumentParser(description="Release-build cold index and stdio MCP timing ladder")
     parser.add_argument("--compare", type=Path, help="fail if any comparable measurement is over 10 percent worse")
@@ -177,8 +190,9 @@ def main():
         metadata = subprocess.check_output(["cargo", "metadata", "--no-deps", "--format-version=1"], cwd=ROOT)
         binary = Path(json.loads(metadata)["target_directory"]) / "release/symslice-mcp"
     binary_bytes = binary.read_bytes()
-    if sha[:12].encode() not in binary_bytes:
-        parser.error("release binary does not contain the requested build stamp")
+    # LTO can inline the stamp as separate instructions instead of a string.
+    if sha[:12].encode() not in binary_bytes and runtime_build_stamp(binary) != sha[:12]:
+        parser.error("release binary does not report the requested build stamp")
     result = {"commit": sha, "binary_sha256": hashlib.sha256(binary_bytes).hexdigest(),
               "recorded_at_utc": datetime.now(timezone.utc).isoformat(),
               "machine": platform.platform(), "tool_samples": SAMPLES, "repos": {}}
