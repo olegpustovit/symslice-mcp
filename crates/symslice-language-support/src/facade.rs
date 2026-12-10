@@ -93,14 +93,6 @@ pub fn mentions_identifier_in_file(path: &str, source: &str, name: &str) -> bool
     }
 }
 
-/// Case-insensitive variant of [`mentions_identifier_in_file`].
-pub fn mentions_identifier_ci_in_file(path: &str, source: &str, name: &str) -> bool {
-    match lookup_for_path(path) {
-        Some(lang) => lang.mentions_identifier_ignore_case(source, name),
-        None => crate::text_match::ci_word_match(source, name),
-    }
-}
-
 /// True when any registered language classifies `path` as a test file.
 pub fn is_test_file(path: &str) -> bool {
     if let Some(lang) = lookup_for_path(path)

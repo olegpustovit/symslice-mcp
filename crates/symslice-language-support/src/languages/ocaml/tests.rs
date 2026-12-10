@@ -52,8 +52,14 @@ fn implementation_and_interface_extract_structural_definitions() {
 #[test]
 fn ocaml_identifier_syntax_excludes_comments_and_strings() {
     let source = "(* inc *)\nlet inc x = x + 1\nlet use x = inc x\nlet text = \"inc\"\n";
-    assert_eq!(
-        crate::identifier_syntax::positions("sample.ml", source, "inc"),
-        Some(vec![(2, 5), (3, 13)])
-    );
+    let language = crate::builtin_registry()
+        .get(crate::manifest::OCAML)
+        .unwrap();
+    let symbols = language.extract_symbols("sample.ml", source).unwrap();
+    let lines: Vec<_> = crate::references::extract(language, source, &symbols)
+        .into_iter()
+        .filter(|row| row.name == "inc")
+        .map(|row| (row.line, row.column))
+        .collect();
+    assert_eq!(lines, vec![(3, 13)]);
 }

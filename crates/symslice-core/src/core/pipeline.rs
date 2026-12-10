@@ -46,3 +46,36 @@ pub struct IndexedFileUpdate {
     pub content_hash: String,
     pub symbols: Vec<StoredSymbol>,
 }
+
+/// One identifier occurrence that may name an indexed symbol. Records depend
+/// only on their own file; candidate targets are resolved when queried.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StoredReference {
+    /// Referenced name; for an aliased import, the original name.
+    pub name: String,
+    pub line: u32,
+    /// 1-based byte column.
+    pub column: u32,
+    /// Stable id of the innermost enclosing symbol.
+    pub enclosing: Option<String>,
+    /// Receiver or path before `.` / `::`, e.g. `self`, `models`, `Foo`.
+    pub qualifier: Option<String>,
+    /// Import specifier the name (or its qualifier) is bound through.
+    pub specifier: Option<String>,
+    /// [`ref_flags`] bits.
+    pub flags: u32,
+}
+
+/// Bits of [`StoredReference::flags`].
+pub mod ref_flags {
+    /// The name is the callee of a call or macro invocation.
+    pub const CALL: u32 = 1;
+    /// The name follows a receiver or path (`x.name`, `Path::name`).
+    pub const MEMBER: u32 = 2;
+    /// The name appears inside an import or use statement.
+    pub const IMPORT: u32 = 4;
+    /// Text or error-recovery evidence, not grammar identifier syntax.
+    pub const LEXICAL: u32 = 8;
+    /// The receiver is `self`, `this`, `cls` or `Self`.
+    pub const SELF_RECEIVER: u32 = 16;
+}

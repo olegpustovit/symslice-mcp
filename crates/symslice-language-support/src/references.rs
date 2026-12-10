@@ -1,0 +1,477 @@
+//! Reference records: identifier occurrences with their syntactic binding,
+//! extracted once per file at index time. Comments, string contents, local
+//! bindings and their uses are not recorded; candidate targets are resolved
+//! when a reference query runs (see the engine's find_references).
+use rustc_hash::{FxHashMap, FxHashSet};
+use symslice_core::{StoredReference, StoredSymbol, ref_flags};
+use tree_sitter::Node;
+
+use crate::traits::Language;
+
+/// Per-file record cap; a generated file beyond it keeps its first records.
+const MAX_REFERENCES: usize = 50_000;
+const MAX_QUALIFIER: usize = 120;
+const SELF_NAMES: &[&str] = &["self", "this", "cls", "Self"];
+const SKIPPED: &[&str] = &["self", "this", "cls", "Self", "super", "crate"];
+const MEMBER_OPERATORS: &[&str] = &[".", "::", "->", "?."];
+/// (parent kind, field) pairs whose identifiers bind a local name; "" means
+/// every direct child.
+const BINDINGS: &[(&str, &str)] = &[
+    ("parameters", ""),
+    ("lambda_parameters", ""),
+    ("default_parameter", "name"),
+    ("typed_parameter", ""),
+    ("typed_default_parameter", "name"),
+    ("list_splat_pattern", ""),
+    ("dictionary_splat_pattern", ""),
+    ("assignment", "left"),
+    ("augmented_assignment", "left"),
+    ("for_statement", "left"),
+    ("for_in_clause", "left"),
+    ("named_expression", "name"),
+    ("as_pattern_target", ""),
+    ("keyword_argument", "name"),
+    ("global_statement", ""),
+    ("nonlocal_statement", ""),
+    ("parameter", "pattern"),
+    ("let_declaration", "pattern"),
+    ("let_condition", "pattern"),
+    ("closure_parameters", ""),
+    ("for_expression", "pattern"),
+    ("match_pattern", ""),
+    ("variable_declarator", "name"),
+    ("formal_parameters", ""),
+    ("required_parameter", "pattern"),
+    ("optional_parameter", "pattern"),
+    ("arrow_function", "parameter"),
+    ("catch_clause", "parameter"),
+    ("short_var_declaration", "left"),
+    ("parameter_declaration", "name"),
+    ("variadic_parameter_declaration", "name"),
+    ("var_spec", "name"),
+    ("range_clause", "left"),
+];
+/// Wrappers between a binding site and the identifiers it binds.
+const PATTERN_WRAPPERS: &[&str] = &[
+    "pattern_list",
+    "tuple_pattern",
+    "list_pattern",
+    "tuple",
+    "list",
+    "expression_list",
+    "parenthesized_expression",
+    "mut_pattern",
+    "ref_pattern",
+    "reference_pattern",
+    "or_pattern",
+    "slice_pattern",
+    "captured_pattern",
+    "tuple_struct_pattern",
+    "struct_pattern",
+    "field_pattern",
+    "identifier_pattern",
+    "array_pattern",
+    "object_pattern",
+    "shorthand_property_identifier_pattern",
+    "pair_pattern",
+    "rest_pattern",
+    "assignment_pattern",
+];
+
+#[derive(Clone)]
+struct Binding {
+    specifier: String,
+    /// Imported name; empty for a module binding.
+    original: String,
+}
+
+struct Walk<'a> {
+    source: &'a str,
+    symbols: Vec<(usize, usize, &'a StoredSymbol)>,
+    bindings: FxHashMap<String, Binding>,
+    locals: FxHashSet<(usize, String)>,
+    rows: Vec<(StoredReference, Option<usize>)>,
+}
+
+/// Extract reference records for one file. Files without a grammar, and
+/// subtrees under parse errors, yield lexical records only.
+pub fn extract(
+    language: &dyn Language,
+    source: &str,
+    symbols: &[StoredSymbol],
+) -> Vec<StoredReference> {
+    if !language.is_reference_target() {
+        return lexical(source);
+    }
+    let Some(tree) = language
+        .grammar()
+        .and_then(|grammar| crate::extract_tree_sitter::parse_tree(grammar, source).ok())
+    else {
+        return lexical(source);
+    };
+    let mut ordered: Vec<_> = symbols
+        .iter()
+        .map(|symbol| (symbol.start_byte, symbol.end_byte, symbol))
+        .collect();
+    ordered.sort_by_key(|(start, end, _)| (*start, std::cmp::Reverse(*end)));
+    let mut walk = Walk {
+        source,
+        symbols: ordered,
+        bindings: import_bindings(language, source),
+        locals: FxHashSet::default(),
+        rows: Vec::new(),
+    };
+    let mut cursor = tree.walk();
+    'tree: loop {
+        let node = cursor.node();
+        if walk.rows.len() >= MAX_REFERENCES {
+            break;
+        }
+        walk.alias(node);
+        if language.is_identifier_node(node.kind()) {
+            walk.token(node);
+        }
+        if cursor.goto_first_child() {
+            continue;
+        }
+        while !cursor.goto_next_sibling() {
+            if !cursor.goto_parent() {
+                break 'tree;
+            }
+        }
+    }
+    let Walk { rows, locals, .. } = walk;
+    rows.into_iter()
+        .filter(|(row, scope)| {
+            row.flags & (ref_flags::MEMBER | ref_flags::IMPORT) != 0
+                || scope.is_none_or(|scope| !locals.contains(&(scope, row.name.clone())))
+        })
+        .map(|(row, _)| row)
+        .collect()
+}
+
+impl<'a> Walk<'a> {
+    fn text(&self, node: Node<'_>) -> &'a str {
+        self.source.get(node.byte_range()).unwrap_or("")
+    }
+
+    /// Innermost enclosing symbol, and the innermost function-like one.
+    fn enclosing(&self, byte: usize) -> (Option<&'a StoredSymbol>, Option<usize>) {
+        let mut inner = None;
+        let mut scope = None;
+        for (index, (start, end, symbol)) in self.symbols.iter().enumerate() {
+            if *start > byte {
+                break;
+            }
+            if byte < *end {
+                inner = Some(*symbol);
+                if matches!(symbol.kind.as_str(), "function" | "method") {
+                    scope = Some(index);
+                }
+            }
+        }
+        (inner, scope)
+    }
+
+    /// Record an alias (`from m import a as b`, `use p::a as b`, `import {a as b}`)
+    /// so uses of the alias carry the original name.
+    fn alias(&mut self, node: Node<'_>) {
+        let (name, alias) = match node.kind() {
+            "aliased_import" => (
+                node.child_by_field_name("name"),
+                node.child_by_field_name("alias"),
+            ),
+            "use_as_clause" => (
+                node.child_by_field_name("path"),
+                node.child_by_field_name("alias"),
+            ),
+            "import_specifier" => (
+                node.child_by_field_name("name"),
+                node.child_by_field_name("alias"),
+            ),
+            _ => return,
+        };
+        let (Some(name), Some(alias)) = (name, alias) else {
+            return;
+        };
+        let path = self.text(name);
+        let original = last_segment(path);
+        let in_from = node
+            .parent()
+            .is_some_and(|parent| parent.kind() == "import_from_statement");
+        let binding = if node.kind() == "aliased_import" && !in_from {
+            Binding {
+                specifier: path.to_owned(),
+                original: String::new(),
+            }
+        } else if let Some(binding) = self.bindings.get(original) {
+            binding.clone()
+        } else {
+            return;
+        };
+        self.bindings.insert(self.text(alias).to_owned(), binding);
+    }
+
+    fn token(&mut self, node: Node<'_>) {
+        let text = self.text(node);
+        let short = text.len() < 2 && !self.bindings.contains_key(text);
+        if short || SKIPPED.contains(&text) || is_alias_name(node) {
+            return;
+        }
+        let (enclosing, scope) = self.enclosing(node.start_byte());
+        if self.is_definition(node, text) {
+            return;
+        }
+        if is_binding(node) {
+            if let Some(scope) = scope {
+                self.locals.insert((scope, text.to_owned()));
+            }
+            return;
+        }
+        let mut flags = 0;
+        let mut qualifier = None;
+        let mut specifier = None;
+        let mut name = text.to_owned();
+        let previous = node.prev_sibling();
+        let imported = self.bindings.get(text).filter(|b| !b.original.is_empty());
+        if has_ancestor(node, |kind| {
+            kind.contains("import") || kind == "use_declaration"
+        }) {
+            // Module paths inside imports are not symbol references.
+            let binding = imported.cloned();
+            let Some(binding) = binding else {
+                return;
+            };
+            flags |= ref_flags::IMPORT;
+            specifier = Some(binding.specifier);
+            name = binding.original;
+        } else if let Some(operator) = previous.filter(|p| MEMBER_OPERATORS.contains(&p.kind()))
+            && let Some(receiver) = operator.prev_sibling()
+        {
+            flags |= ref_flags::MEMBER;
+            let receiver = self.text(receiver);
+            if SELF_NAMES.contains(&receiver) {
+                flags |= ref_flags::SELF_RECEIVER;
+            }
+            if let Some(binding) = self.receiver_binding(receiver) {
+                specifier = Some(binding.specifier.clone());
+                qualifier = Some(if binding.original.is_empty() {
+                    receiver.to_owned()
+                } else {
+                    binding.original.clone()
+                });
+            } else if receiver.len() <= MAX_QUALIFIER {
+                qualifier = Some(receiver.to_owned());
+            }
+        } else if let Some(binding) = self.bindings.get(text)
+            && !binding.original.is_empty()
+        {
+            specifier = Some(binding.specifier.clone());
+            name = binding.original.clone();
+        }
+        if has_ancestor(node, |kind| kind == "ERROR") {
+            flags |= ref_flags::LEXICAL;
+        }
+        if is_callee(node) {
+            flags |= ref_flags::CALL;
+        }
+        let point = node.start_position();
+        self.rows.push((
+            StoredReference {
+                name,
+                line: point.row as u32 + 1,
+                column: point.column as u32 + 1,
+                enclosing: enclosing.map(|symbol| symbol.id.clone()),
+                qualifier,
+                specifier,
+                flags,
+            },
+            scope,
+        ));
+    }
+
+    /// The name token of a definition the extractor indexed.
+    fn is_definition(&self, node: Node<'_>, text: &str) -> bool {
+        let named = node
+            .parent()
+            .and_then(|parent| parent.child_by_field_name("name"))
+            .is_some_and(|name| name.id() == node.id());
+        named
+            && self.symbols.iter().any(|(start, end, symbol)| {
+                symbol.name == text && *start <= node.start_byte() && node.end_byte() <= *end
+            })
+    }
+
+    /// A receiver bound by an import: the whole receiver (`import a.b` then `a.b.x`)
+    /// or its first segment (`import a` / `from p import m` then `m.x`).
+    fn receiver_binding(&self, receiver: &str) -> Option<&Binding> {
+        if let Some(binding) = self
+            .bindings
+            .values()
+            .find(|binding| binding.original.is_empty() && binding.specifier == receiver)
+        {
+            return Some(binding);
+        }
+        let first = receiver
+            .split(['.', ':'])
+            .next()
+            .filter(|first| first.len() == receiver.len())?;
+        self.bindings.get(first)
+    }
+}
+
+/// Names bound by import statements, before aliases are applied.
+fn import_bindings(language: &dyn Language, source: &str) -> FxHashMap<String, Binding> {
+    let python = language.id() == crate::PYTHON;
+    let mut bindings = FxHashMap::default();
+    for edge in language.extract_imports(source) {
+        if edge.names.is_empty() {
+            let trimmed = edge.specifier.trim_start_matches('.');
+            let local = if python {
+                trimmed.split('.').next().unwrap_or("")
+            } else {
+                last_segment(trimmed.trim_matches('"'))
+            };
+            if !local.is_empty() {
+                let specifier = if python && local.len() != trimmed.len() {
+                    local.to_owned()
+                } else {
+                    edge.specifier.clone()
+                };
+                bindings.entry(local.to_owned()).or_insert(Binding {
+                    specifier,
+                    original: String::new(),
+                });
+            }
+            continue;
+        }
+        for name in &edge.names {
+            let original = last_segment(name);
+            bindings.insert(
+                original.to_owned(),
+                Binding {
+                    specifier: edge.specifier.clone(),
+                    original: original.to_owned(),
+                },
+            );
+        }
+    }
+    bindings
+}
+
+fn last_segment(path: &str) -> &str {
+    path.rsplit(['.', ':', '/']).next().unwrap_or(path)
+}
+
+fn has_ancestor(node: Node<'_>, test: fn(&str) -> bool) -> bool {
+    let mut current = node.parent();
+    while let Some(parent) = current {
+        if test(parent.kind()) {
+            return true;
+        }
+        current = parent.parent();
+    }
+    false
+}
+
+fn is_alias_name(node: Node<'_>) -> bool {
+    node.parent().is_some_and(|parent| {
+        matches!(
+            parent.kind(),
+            "aliased_import" | "use_as_clause" | "import_specifier"
+        ) && parent
+            .child_by_field_name("alias")
+            .is_some_and(|alias| alias.id() == node.id())
+    })
+}
+
+/// Whether the identifier is bound here as a parameter, assignment target,
+/// pattern or loop variable rather than referenced.
+fn is_binding(node: Node<'_>) -> bool {
+    let mut child = node;
+    let mut current = node.parent();
+    while let Some(parent) = current {
+        let kind = parent.kind();
+        if kind == "tuple_struct_pattern" || kind == "struct_pattern" {
+            let is_type = parent
+                .child_by_field_name("type")
+                .is_some_and(|ty| ty.id() == child.id());
+            if is_type {
+                return false;
+            }
+        }
+        if let Some((_, field)) = BINDINGS.iter().find(|(binding, _)| *binding == kind) {
+            return field.is_empty()
+                || parent
+                    .child_by_field_name(field)
+                    .is_some_and(|bound| bound.id() == child.id());
+        }
+        if !PATTERN_WRAPPERS.contains(&kind) {
+            return false;
+        }
+        child = parent;
+        current = parent.parent();
+    }
+    false
+}
+
+/// Whether the identifier (or the member expression it ends) is the callee.
+fn is_callee(node: Node<'_>) -> bool {
+    let mut callee = node;
+    if let Some(parent) = node.parent()
+        && parent
+            .child(parent.child_count().saturating_sub(1) as u32)
+            .map(|c| c.id())
+            == Some(node.id())
+        && parent.kind() != "call"
+        && !parent.kind().contains("call")
+        && !parent.kind().contains("invocation")
+    {
+        callee = parent;
+    }
+    callee.parent().is_some_and(|call| {
+        let kind = call.kind();
+        (kind.contains("call") || kind.contains("invocation"))
+            && ["function", "macro", "method", "name"].iter().any(|field| {
+                call.child_by_field_name(field)
+                    .is_some_and(|f| f.id() == callee.id())
+            })
+    })
+}
+
+/// Word tokens of a file without a usable grammar, one per line and word.
+fn lexical(source: &str) -> Vec<StoredReference> {
+    let mut rows = Vec::new();
+    for (index, line) in source.lines().enumerate() {
+        let mut seen = FxHashSet::default();
+        let mut offset = 0;
+        for word in line.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_')) {
+            let column = offset;
+            offset += word.len() + 1;
+            let starts_alpha = word
+                .bytes()
+                .next()
+                .is_some_and(|b| b.is_ascii_alphabetic() || b == b'_');
+            if word.len() < 3 || !starts_alpha || !seen.insert(word) {
+                continue;
+            }
+            rows.push(StoredReference {
+                name: word.to_owned(),
+                line: index as u32 + 1,
+                column: column as u32 + 1,
+                enclosing: None,
+                qualifier: None,
+                specifier: None,
+                flags: ref_flags::LEXICAL,
+            });
+            if rows.len() >= MAX_REFERENCES {
+                return rows;
+            }
+        }
+    }
+    rows
+}
+
+#[cfg(test)]
+#[path = "references_tests.rs"]
+mod tests;

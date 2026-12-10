@@ -98,9 +98,33 @@ pub fn resolve_file_imports(
     alias_map: Option<&FxHashMap<String, Vec<String>>>,
     workspace_crates: Option<&FxHashMap<String, String>>,
 ) -> Vec<(String, String, FactQuality)> {
+    let resolved = resolve_file_import_targets(
+        path,
+        content,
+        known_files,
+        known_files_vec,
+        alias_map,
+        workspace_crates,
+    )
+    .into_iter()
+    .map(|(_, target, quality)| (path.to_owned(), target, quality))
+    .collect();
+    dedupe_preserve_quality(resolved)
+}
+
+/// Like [`resolve_file_imports`], keeping each import specifier with the
+/// file it resolves to: `(specifier, target_file, quality)`.
+pub fn resolve_file_import_targets(
+    path: &str,
+    content: &str,
+    known_files: &FxHashSet<String>,
+    known_files_vec: &[String],
+    alias_map: Option<&FxHashMap<String, Vec<String>>>,
+    workspace_crates: Option<&FxHashMap<String, String>>,
+) -> Vec<(String, String, FactQuality)> {
     let lang = language_for_path(path);
     let (edges, quality) = extract_imports_with_quality(content, path, lang);
-    let resolved = edges
+    edges
         .iter()
         .filter_map(|edge| {
             let (target, resolution_quality) = resolve_import_edge_for_graph(
@@ -114,14 +138,13 @@ pub fn resolve_file_imports(
             )?;
             (target != path).then(|| {
                 (
-                    path.to_owned(),
+                    edge.specifier.clone(),
                     target,
                     weaker_import_fact_quality(quality, resolution_quality),
                 )
             })
         })
-        .collect();
-    dedupe_preserve_quality(resolved)
+        .collect()
 }
 
 fn fold_adjacency_from_edges(
@@ -138,7 +161,7 @@ fn fold_adjacency_from_edges(
 }
 
 /// When duplicate (source, target) pairs appear, keep the weakest (most conservative) quality.
-fn dedupe_preserve_quality(
+pub fn dedupe_preserve_quality(
     edges: Vec<(String, String, FactQuality)>,
 ) -> Vec<(String, String, FactQuality)> {
     use std::collections::BTreeMap;
@@ -169,7 +192,8 @@ mod tests {
     #[test]
     fn dependency_edges_combine_structural_extraction_and_heuristic_resolution() {
         let files = vec![
-            ("a.py".to_string(), "import b\n".to_string()),
+            // Only the top-level module of `b.c` exists: a heuristic guess.
+            ("a.py".to_string(), "import b.c\n".to_string()),
             ("b.py".to_string(), String::new()),
         ];
         let edges = build_dependency_graph_edges_with_aliases(&files, None, None);

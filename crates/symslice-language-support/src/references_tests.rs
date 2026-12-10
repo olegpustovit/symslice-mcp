@@ -1,0 +1,95 @@
+use super::*;
+
+fn rows(path: &str, source: &str) -> Vec<StoredReference> {
+    let registry = crate::builtin_registry();
+    let language = registry
+        .get(registry.identify_path(std::path::Path::new(path)))
+        .unwrap();
+    let symbols = language.extract_symbols(path, source).unwrap();
+    extract(language, source, &symbols)
+}
+
+fn named<'a>(rows: &'a [StoredReference], name: &str) -> Vec<&'a StoredReference> {
+    rows.iter().filter(|row| row.name == name).collect()
+}
+
+#[test]
+fn comments_strings_and_definitions_are_not_records() {
+    let source =
+        "# target()\ndef target():\n    return 'target'\n\ndef run():\n    return target()\n";
+    let found = rows("m.py", source);
+    let hits = named(&found, "target");
+    assert_eq!(hits.len(), 1, "{found:?}");
+    assert_eq!((hits[0].line, hits[0].column), (6, 12));
+    assert_eq!(hits[0].flags & ref_flags::CALL, ref_flags::CALL);
+    assert_eq!(hits[0].enclosing.as_deref(), Some("m.py::run#function"));
+}
+
+#[test]
+fn local_bindings_shadow_module_names() {
+    let source = "def helper():\n    pass\n\ndef run(helper):\n    return helper\n\ndef other():\n    helper = 1\n    return helper\n\ndef caller():\n    return helper()\n";
+    let found = rows("m.py", source);
+    let lines: Vec<u32> = named(&found, "helper").iter().map(|row| row.line).collect();
+    assert_eq!(lines, vec![12]);
+}
+
+#[test]
+fn aliased_imports_carry_the_original_name_and_specifier() {
+    let source = "from .models import Widget as W\nimport pkg.util as u\n\ndef run():\n    W()\n    u.helper()\n";
+    let found = rows("m.py", source);
+    let widget = named(&found, "Widget");
+    assert_eq!(widget.len(), 2, "{found:?}");
+    assert!(
+        widget
+            .iter()
+            .all(|row| row.specifier.as_deref() == Some(".models"))
+    );
+    assert_eq!(widget[0].flags & ref_flags::IMPORT, ref_flags::IMPORT);
+    assert!(named(&found, "W").is_empty());
+    let helper = named(&found, "helper");
+    assert_eq!(helper[0].specifier.as_deref(), Some("pkg.util"));
+    assert_eq!(helper[0].flags & ref_flags::MEMBER, ref_flags::MEMBER);
+}
+
+#[test]
+fn receivers_are_recorded() {
+    let source = "class A:\n    def get(self):\n        return self.get()\n\ndef run(obj):\n    return obj.get()\n";
+    let found = rows("m.py", source);
+    let get = named(&found, "get");
+    assert_eq!(get.len(), 2);
+    assert_eq!(
+        get[0].flags & ref_flags::SELF_RECEIVER,
+        ref_flags::SELF_RECEIVER
+    );
+    assert_eq!(get[0].enclosing.as_deref(), Some("m.py::A.get#method"));
+    assert_eq!(get[1].qualifier.as_deref(), Some("obj"));
+    assert_eq!(get[1].flags & ref_flags::SELF_RECEIVER, 0);
+}
+
+#[test]
+fn rust_paths_uses_and_patterns() {
+    let source = "use crate::shapes::Circle as Round;\nfn area(r: Round) -> f64 { let Round { radius } = r; Self::helper(radius); radius }\n// Round\n";
+    let found = rows("src/lib.rs", source);
+    let circle = named(&found, "Circle");
+    assert_eq!(circle.len(), 3, "{found:?}");
+    assert!(
+        circle
+            .iter()
+            .all(|row| row.specifier.as_deref() == Some("crate::shapes"))
+    );
+    assert!(named(&found, "radius").is_empty(), "{found:?}");
+    let helper = named(&found, "helper");
+    assert_eq!(helper[0].qualifier.as_deref(), Some("Self"));
+    assert_eq!(helper[0].flags & ref_flags::CALL, ref_flags::CALL);
+}
+
+#[test]
+fn files_without_grammar_are_lexical() {
+    let found = lexical("alpha beta alpha\nx gamma");
+    let names: Vec<_> = found
+        .iter()
+        .map(|row| (row.name.as_str(), row.line))
+        .collect();
+    assert_eq!(names, vec![("alpha", 1), ("beta", 1), ("gamma", 2)]);
+    assert!(found.iter().all(|row| row.flags == ref_flags::LEXICAL));
+}

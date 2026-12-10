@@ -16,7 +16,6 @@ pub mod frameworks;
 pub mod generic_ast;
 pub mod grammars;
 pub mod host_segments;
-pub mod identifier_syntax;
 pub mod imports_orchestration;
 pub mod imports_types;
 pub mod languages;
@@ -26,6 +25,7 @@ pub mod packages;
 pub mod path_rename;
 pub mod query_pack_catalog;
 pub mod reachability_default;
+pub mod references;
 pub mod registry;
 pub mod scm_engine;
 pub mod scm_imports;
@@ -48,9 +48,9 @@ pub use facade::{
     import_extraction_mode_for_language, is_barrel_basename, is_conventional_path,
     is_entrypoint_basename, is_outline_noise_basename, is_test_file, is_test_fixture,
     is_test_symbol, is_test_target_root, language_family_for_path, language_id_for_path,
-    measured_type_density_for_path, mentions_identifier_ci_in_file, mentions_identifier_in_file,
-    nesting_mode_for_path, reclassify_file_language, root_package_from_specifier,
-    supports_import_extraction, test_weight_multiplier,
+    measured_type_density_for_path, mentions_identifier_in_file, nesting_mode_for_path,
+    reclassify_file_language, root_package_from_specifier, supports_import_extraction,
+    test_weight_multiplier,
 };
 pub use fallback::{FALLBACK_LANGUAGE, FallbackLanguage};
 pub use family::{LanguageFamily, NestingMode};

@@ -166,6 +166,9 @@ impl Language for Python {
         alias_map: Option<&FxHashMap<String, Vec<String>>>,
         _workspace_crates: Option<&FxHashMap<String, String>>,
     ) -> Option<(String, FactQuality)> {
+        if let Some(path) = module_file(&edge.specifier, from_file, source_files, known_files_vec) {
+            return Some((path, FactQuality::BaselineStructural));
+        }
         if let Some(p) = crate::imports_orchestration::resolve_specifier(
             self,
             &edge.specifier,
@@ -429,5 +432,91 @@ mod tests {
             Python.package_name_for_dir(tmp.path()),
             Some("other-lib".into())
         );
+    }
+}
+
+/// The file a dotted (`a.b`) or relative (`..a`) module path names:
+/// `a/b.py` or `a/b/__init__.py`, relative to the importing file's package
+/// for leading dots, else from the root or a unique source-root suffix.
+fn module_file(
+    specifier: &str,
+    from_file: &str,
+    files: &FxHashSet<String>,
+    known: &[String],
+) -> Option<String> {
+    let dots = specifier.bytes().take_while(|b| *b == b'.').count();
+    let mut parts: Vec<&str> = Vec::new();
+    if dots > 0 {
+        parts.extend(from_file.split('/'));
+        parts.pop();
+        for _ in 1..dots {
+            parts.pop()?;
+        }
+    }
+    parts.extend(specifier[dots..].split('.').filter(|part| !part.is_empty()));
+    if parts
+        .iter()
+        .any(|part| !part.chars().all(|c| c.is_alphanumeric() || c == '_'))
+    {
+        return None;
+    }
+    let stem = parts.join("/");
+    let candidates = if stem.is_empty() {
+        vec!["__init__.py".to_owned()]
+    } else {
+        vec![format!("{stem}.py"), format!("{stem}/__init__.py")]
+    };
+    if let Some(found) = candidates.iter().find(|path| files.contains(*path)) {
+        return Some(found.clone());
+    }
+    if dots > 0 || stem.is_empty() {
+        return None;
+    }
+    candidates.iter().find_map(|candidate| {
+        let suffix = format!("/{candidate}");
+        let mut matches = known.iter().filter(|path| path.ends_with(&suffix));
+        let first = matches.next()?;
+        matches.next().is_none().then(|| first.clone())
+    })
+}
+
+#[cfg(test)]
+mod module_file_tests {
+    use super::*;
+
+    #[test]
+    fn resolves_relative_and_dotted_modules() {
+        let known: Vec<String> = [
+            "pkg/__init__.py",
+            "pkg/alpha.py",
+            "pkg/sub/__init__.py",
+            "src/lib/core.py",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        let files: FxHashSet<String> = known.iter().cloned().collect();
+        let resolve = |spec: &str, from: &str| module_file(spec, from, &files, &known);
+        assert_eq!(
+            resolve(".alpha", "pkg/use.py").as_deref(),
+            Some("pkg/alpha.py")
+        );
+        assert_eq!(
+            resolve(".", "pkg/use.py").as_deref(),
+            Some("pkg/__init__.py")
+        );
+        assert_eq!(
+            resolve("..alpha", "pkg/sub/x.py").as_deref(),
+            Some("pkg/alpha.py")
+        );
+        assert_eq!(
+            resolve("pkg.sub", "main.py").as_deref(),
+            Some("pkg/sub/__init__.py")
+        );
+        assert_eq!(
+            resolve("lib.core", "main.py").as_deref(),
+            Some("src/lib/core.py")
+        );
+        assert_eq!(resolve("os.path", "main.py"), None);
     }
 }
