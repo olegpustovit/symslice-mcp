@@ -7,6 +7,7 @@ use symslice_storage::storage::{
     dispatch_roots::{DispatchRoot, DispatchStrength},
 };
 
+#[tracing::instrument(level = "debug", name = "index_dispatch_cache", skip_all)]
 pub(super) fn populate(
     store: &IndexStore,
     checkpoint: &dyn Fn() -> anyhow::Result<()>,

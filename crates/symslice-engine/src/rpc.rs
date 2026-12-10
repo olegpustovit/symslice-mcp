@@ -523,6 +523,7 @@ fn rpc_error(id: &Value, code: i32, message: &str) -> Value {
     json!({"jsonrpc":"2.0", "id":id, "error":{"code":code,"message":message}})
 }
 
+#[tracing::instrument(level = "debug", name = "query_serialize", skip_all)]
 fn tool_result(id: &Value, payload: Value) -> Value {
     result(
         id,

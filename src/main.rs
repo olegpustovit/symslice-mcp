@@ -280,18 +280,23 @@ fn init_tracing(log_format: LogFormat) {
     let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| {
         EnvFilter::new("warn,symslice_mcp=info,symslice_storage=info,symslice_extractors=info")
     });
+    let timings = if std::env::var_os("SYMSLICE_TIMINGS").is_some() {
+        fmt::format::FmtSpan::CLOSE
+    } else {
+        fmt::format::FmtSpan::NONE
+    };
     let stderr = std::io::stderr;
     match log_format {
         LogFormat::Pretty => {
             tracing_subscriber::registry()
                 .with(filter)
-                .with(fmt::layer().with_writer(stderr))
+                .with(fmt::layer().with_writer(stderr).with_span_events(timings))
                 .init();
         }
         LogFormat::Json => {
             tracing_subscriber::registry()
                 .with(filter)
-                .with(fmt::layer().json().with_writer(stderr))
+                .with(fmt::layer().json().with_writer(stderr).with_span_events(timings))
                 .init();
         }
     }

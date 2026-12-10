@@ -145,6 +145,7 @@ impl IndexStore {
             token_expr
         };
         let row_limit = (max_results.clamp(1, 25) * 6) as i64;
+        let sql_span = tracing::debug_span!("query_sql_search").entered();
 
         let conn = self.open_read_only()?;
         let mut sql = String::from(
@@ -192,6 +193,8 @@ impl IndexStore {
             }
         }
 
+        drop(sql_span);
+        let _rank = tracing::debug_span!("query_rank").entered();
         let query_lower = query.to_ascii_lowercase();
         let mut reranked = candidates
             .into_iter()
@@ -217,6 +220,7 @@ impl IndexStore {
 
     /// True pre-cap cardinality for the same BM25 WHERE clause as `search_symbols`.
     /// Returns `(total_matches, files_with_matches)`.
+    #[tracing::instrument(level = "debug", name = "query_sql_count", skip_all)]
     pub fn count_symbols(
         &self,
         query: &str,

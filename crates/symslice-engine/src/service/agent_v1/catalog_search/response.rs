@@ -40,6 +40,7 @@ pub(super) struct FormatCtx<'a> {
 }
 
 /// Format collected items for count / files_with_matches / items modes.
+#[tracing::instrument(level = "debug", name = "query_format_search", skip_all)]
 pub(super) fn format_output(
     svc: &CodeService,
     ctx: &FormatCtx<'_>,

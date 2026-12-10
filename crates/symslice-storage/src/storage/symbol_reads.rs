@@ -115,6 +115,7 @@ impl IndexStore {
             .optional()?)
     }
 
+    #[tracing::instrument(level = "debug", name = "query_sql_read", skip_all)]
     pub fn symbol_record(&self, id: &str) -> anyhow::Result<Option<SymbolRecord>> {
         let conn = self.open_read_only()?;
         let root_path = self.root_path()?;
@@ -302,6 +303,7 @@ impl IndexStore {
         Ok(out)
     }
 
+    #[tracing::instrument(level = "debug", name = "query_sql_outline", skip_all)]
     pub fn file_outline(&self, file_path: &str) -> anyhow::Result<Vec<Value>> {
         let conn = self.open_read_only()?;
         let mut stmt = conn.prepare_cached(

@@ -122,6 +122,7 @@ pub(super) fn annotate_catalog_with_in_flight(svc: &CodeService, mut response: V
 
 /// Annotate `response` with a reindex hint or warning depending on whether
 /// the current query's `touched_files` intersects the in-flight file set.
+#[tracing::instrument(level = "debug", name = "query_freshness", skip_all)]
 pub(super) fn annotate(
     svc: &CodeService,
     repo: &str,

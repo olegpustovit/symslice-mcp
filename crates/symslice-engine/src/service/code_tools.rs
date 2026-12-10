@@ -226,10 +226,12 @@ impl CodeService {
                 detail: json!({ "id": symbol_id }),
             })?;
 
+        let freshness = tracing::debug_span!("query_freshness_file").entered();
         let (source, _) = read_source(&record.root_path, &record.file_path)
             .map_err(|error| source_read_error(&record.file_path, error))?;
         let file_hash = blake3::hash(source.as_bytes());
         let drift = file_hash.to_hex().as_str() != record.file_hash;
+        drop(freshness);
         let stale_id = || {
             ToolError::new(
                 ToolErrorCategory::Transient,
@@ -307,6 +309,7 @@ impl CodeService {
         Ok(())
     }
 
+    #[tracing::instrument(level = "debug", name = "query_open", skip_all)]
     pub(crate) fn ensure_repo_store(
         &self,
         repo: &str,

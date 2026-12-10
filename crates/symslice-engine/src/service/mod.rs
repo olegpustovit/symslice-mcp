@@ -754,6 +754,7 @@ impl CodeService {
         self.success_response_with_meta_extra(timer, data, warnings, [])
     }
 
+    #[tracing::instrument(level = "debug", name = "query_format_response", skip_all)]
     pub(super) fn success_response_with_meta_extra(
         &self,
         timer: &MetaBuilder,

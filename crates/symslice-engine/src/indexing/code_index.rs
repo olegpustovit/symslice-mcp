@@ -212,6 +212,7 @@ pub(crate) fn reconcile(
     reconcile_with(config, target, indexer, embedder, None, changed, checkpoint)
 }
 
+#[tracing::instrument(level = "debug", name = "index_reconcile", skip_all)]
 fn reconcile_with(
     config: &AppConfig,
     target: IndexTarget,
@@ -307,6 +308,7 @@ fn reconcile_with(
     let mut failures = Vec::new();
     let mut embedding_failure = None;
     diagnostics.record("store_start", None, counts);
+    let transaction = tracing::debug_span!("index_transaction").entered();
     store.write_index(&repo, &root, &indexed_at, 0, &stamp, &mut |writer| {
         if model_changed {
             writer.reset_symbol_embeddings(model)?;
@@ -360,6 +362,7 @@ fn reconcile_with(
                 for batch in receive {
                     checkpoint()?;
                     let mut embeds = Vec::new();
+                    let write = tracing::debug_span!("index_write").entered();
                     for entry in batch {
                         checkpoint()?;
                         let entry = match entry {
@@ -393,6 +396,7 @@ fn reconcile_with(
                             writer.replace_import_targets(path, &entry.import_targets)?;
                         }
                     }
+                    drop(write);
                     if !embeds.is_empty() {
                         diagnostics.record("vectors_start", None, counts);
                         if let Some(builder) = builder.as_deref_mut() {
@@ -428,6 +432,7 @@ fn reconcile_with(
         writer.set_meta("index_failures", &failures.join("\n"))?;
         Ok(failures.is_empty())
     })?;
+    drop(transaction);
     diagnostics.record("store_end", None, counts);
 
     let metadata = store.repo_metadata()?;
@@ -534,6 +539,7 @@ fn requires_full_reconcile(path: &Path) -> bool {
     )
 }
 
+#[tracing::instrument(level = "debug", name = "index_walk", skip_all)]
 fn walk_candidates(
     root: &Path,
     config: &AppConfig,
@@ -659,6 +665,7 @@ struct ParsedFile {
     references: Vec<StoredReference>,
 }
 
+#[tracing::instrument(level = "debug", name = "index_parse_file", skip_all)]
 fn process_file(
     root: &Path,
     file: &Candidate,
@@ -669,7 +676,9 @@ fn process_file(
     graph: &ImportContext,
 ) -> anyhow::Result<ParsedFile> {
     let path = &file.relative;
-    let (source, metadata) = read_source(root, path).with_context(|| format!("read {path}"))?;
+    let (source, metadata) = tracing::debug_span!("index_read")
+        .in_scope(|| read_source(root, path))
+        .with_context(|| format!("read {path}"))?;
     let language = registry
         .for_path(Path::new(path))
         .with_context(|| format!("identify {path}"))?;
@@ -834,6 +843,7 @@ fn write_symbol_vectors(
         Err(error) => return Ok(Some(error.to_owned())),
     };
     for batch in symbols.chunks(128) {
+        let embedding = tracing::debug_span!("index_embed").entered();
         checkpoint()?;
         let texts: Vec<_> = batch
             .iter()
@@ -860,7 +870,8 @@ fn write_symbol_vectors(
                 embedding,
             })
             .collect();
-        writer.add_vectors(&rows)?;
+        drop(embedding);
+        tracing::debug_span!("index_write_vectors").in_scope(|| writer.add_vectors(&rows))?;
     }
     Ok(None)
 }
