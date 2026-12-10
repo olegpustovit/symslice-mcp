@@ -434,12 +434,8 @@ fn stdio_invalid_utf8_reports_parse_error_and_continues() {
     assert_eq!(client.reply(json!(1))["result"], json!({}));
     // JSON containing a lone surrogate is a parse error rather than a stream error.
     let input = client.input.as_mut().unwrap();
-    writeln!(
-        input,
-        "{}",
-        r#"{"jsonrpc":"2.0","id":2,"method":"ping","text":"\ud800"}"#
-    )
-    .unwrap();
+    let malformed = r#"{"jsonrpc":"2.0","id":2,"method":"ping","text":"\ud800"}"#;
+    writeln!(input, "{malformed}").unwrap();
     client.send(json!({"jsonrpc":"2.0","id":3,"method":"ping"}));
     assert_eq!(client.reply(Value::Null)["error"]["code"], -32700);
     assert_eq!(client.reply(json!(3))["result"], json!({}));

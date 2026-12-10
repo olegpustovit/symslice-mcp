@@ -464,7 +464,7 @@ impl CodeService {
                     ctx_lines,
                     args.per_file_limit,
                 )
-                .map_err(index_error)?;
+                .map_err(|error| error.downcast().unwrap_or_else(index_error))?;
             counts.add(result.total_matches, result.files_with_matches);
             more_file_hits = result.more_file_hits;
             regex_bytes_scanned = result.bytes_scanned;
