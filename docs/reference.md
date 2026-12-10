@@ -202,6 +202,8 @@ from the index, so a Rust enum is `#type` (for example
 
 Keyword search checks exact declarations first, including `Type::method` and `Type.method`. A unique declaration includes its body when it fits. Unmatched code-shaped names return `NO_MATCH`. Use `fuzzy=true` for approximate names. Natural-language search ranks code candidates and promotes indexed locations named in a stack trace.
 
+Natural-language search combines semantic results with source-body matches for queries up to 200 bytes. Pass `literal_text=false` to use the previous ranker with the current model, or `nl_ranking=true` to enable identifier-aware reranking.
+
 Search lists each path in `data.files` and preserves result rank in `data.rows`. Each row contains the file index, line, kind, name, signature and ID, then an optional body and flags. Pass `compact=false` for object rows in `data.items`, `diagnostics=true` for timing and savings estimates, or `with_neighbors=true` for related signatures. Send the cursor with the original arguments to continue through the candidate list. Restart the query if the index changes and the tool returns `STALE_SEARCH_CURSOR`.
 
 Regex search returns matching lines. `per_file_limit` caps each file and `limit` caps the total. Omitted lines produce `TRUNCATED`.
