@@ -1,0 +1,170 @@
+crates/symslice-analysis/src/agent_readiness/mod.rs:105:pub struct AgentReadinessInputs<'a> {
+crates/symslice-analysis/src/agent_readiness/mod.rs:114:impl<'a> AgentReadinessInputs<'a> {
+crates/symslice-analysis/src/agent_readiness/submetrics.rs:195:pub(super) fn weighted_health<F>(facts: &[FunctionFacts<'_>], predicate: F) -> f64
+crates/symslice-analysis/src/agent_readiness/submetrics.rs:49:pub(super) struct FunctionFacts<'a> {
+crates/symslice-analysis/src/agent_readiness/submetrics.rs:78:pub(super) fn build_function_facts<'a>(
+crates/symslice-analysis/src/dead_code/reachability.rs:294:fn build_symbol_index<'a>(
+crates/symslice-analysis/src/dead_code/reachability.rs:416:fn iter_string_literal_identifiers(source: &str) -> impl Iterator<Item = &str> {
+crates/symslice-analysis/src/graph/tests.rs:12:fn set_refs<'a, I: IntoIterator<Item = &'a String>>(items: I) -> FxHashSet<&'a String> {
+crates/symslice-analysis/src/graph/tests.rs:8:fn map<I: IntoIterator<Item = (String, Vec<String>)>>(items: I) -> FxHashMap<String, Vec<String>> {
+crates/symslice-core/src/core/confidence.rs:42:    pub fn worst_of<I>(others: I) -> Option<Self>
+crates/symslice-core/src/core/confidence.rs:50:impl fmt::Display for Confidence {
+crates/symslice-core/src/core/language_id.rs:53:impl std::fmt::Display for LanguageId {
+crates/symslice-core/src/core/language_id.rs:59:impl serde::Serialize for LanguageId {
+crates/symslice-core/src/core/language_id.rs:60:    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+crates/symslice-core/src/core/language_id.rs:65:impl<'de> serde::Deserialize<'de> for LanguageId {
+crates/symslice-core/src/core/language_id.rs:66:    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+crates/symslice-core/src/core/symbol_id.rs:106:    pub fn scopes(&self) -> impl Iterator<Item = &'a str> {
+crates/symslice-core/src/core/symbol_id.rs:119:impl<'a> fmt::Display for SymbolIdRef<'a> {
+crates/symslice-core/src/core/symbol_id.rs:155:impl fmt::Display for SymbolId {
+crates/symslice-core/src/core/symbol_id.rs:179:impl<'a> From<&'a SymbolId> for SymbolIdRef<'a> {
+crates/symslice-core/src/core/symbol_id.rs:36:pub struct SymbolIdRef<'a> {
+crates/symslice-core/src/core/symbol_id.rs:40:impl<'a> SymbolIdRef<'a> {
+crates/symslice-engine/src/indexing/code_index.rs:101:pub fn index_workspace_with_symbol_vectors<F>(
+crates/symslice-engine/src/indexing/doc_index.rs:27:pub fn index_local_docs_with_section_vectors<F>(
+crates/symslice-engine/src/indexing/indexer.rs:22:impl Default for Indexer {
+crates/symslice-engine/src/rpc.rs:60:impl ServerHandler for CodeService {
+crates/symslice-engine/src/server_support/reindex_state.rs:306:impl Default for ReindexStateManager {
+crates/symslice-engine/src/server_support/reindex_state.rs:36:impl std::fmt::Display for BusyError {
+crates/symslice-engine/src/server_support/reindex_state.rs:42:impl std::error::Error for BusyError {}
+crates/symslice-engine/src/service/agent_v1/catalog_search/mod.rs:191:fn apply_vendor_penalty<F>(
+crates/symslice-engine/src/service/agent_v1/catalog_search/plan.rs:221:pub(super) struct MetaExtras<'a> {
+crates/symslice-engine/src/service/agent_v1/catalog_search/response.rs:27:pub(super) struct FormatCtx<'a> {
+crates/symslice-engine/src/service/agent_v1/content.rs:31:struct ReadOpts<'a> {
+crates/symslice-engine/src/service/agent_v1/coverage.rs:10:    pub(super) fn import_graph_path<'a>(
+crates/symslice-engine/src/service/agent_v1/graph/find_references.rs:13:struct RefFilter<'a> {
+crates/symslice-engine/src/service/agent_v1/graph/find_references.rs:20:impl<'a> RefFilter<'a> {
+crates/symslice-engine/src/service/agent_v1/ingest.rs:277:struct ReindexGuard<'a> {
+crates/symslice-engine/src/service/agent_v1/ingest.rs:283:impl<'a> ReindexGuard<'a> {
+crates/symslice-engine/src/service/agent_v1/ingest.rs:298:impl Drop for ReindexGuard<'_> {
+crates/symslice-engine/src/service/agent_v1/quality/mod.rs:40:struct GenerationalCache<K: Eq + Hash + Clone> {
+crates/symslice-engine/src/service/agent_v1/quality/mod.rs:46:impl<K: Eq + Hash + Clone> GenerationalCache<K> {
+crates/symslice-engine/src/service/agent_v1/validate.rs:26:pub struct ValidatedArgs<T> {
+crates/symslice-engine/src/service/agent_v1/validate.rs:31:impl<T> ValidatedArgs<T> {
+crates/symslice-engine/src/service/agent_v1/validate.rs:37:impl<T: DeserializeOwned> ValidatedArgs<T> {
+crates/symslice-engine/src/service/file_watcher.rs:19:impl Drop for WatchHandle {
+crates/symslice-engine/src/service/mod.rs:294:    fn with_ledger_locked<R>(&self, f: impl FnOnce(&SavingsLedger) -> R) -> R {
+crates/symslice-engine/src/service/mod.rs:302:    fn ledger_success_meta<T: serde::Serialize>(
+crates/symslice-engine/src/service/savings/ledger.rs:30:pub struct ToolCallRecord<'a> {
+crates/symslice-engine/src/service/savings/meta_builder.rs:122:    pub fn success<T: serde::Serialize>(
+crates/symslice-language-support/src/extensions.rs:16:fn ext_lower<'a>(s: &'a str) -> std::borrow::Cow<'a, str> {
+crates/symslice-language-support/src/extract_tree_sitter.rs:48:pub fn parser_for_language<T, F>(lang: &tree_sitter::Language, f: F) -> T
+crates/symslice-language-support/src/extract_tree_sitter.rs:76:pub fn node_text<'a>(node: Node<'_>, source: &'a str) -> ExtractResult<&'a str> {
+crates/symslice-language-support/src/extract_tree_sitter.rs:81:pub fn source_slice<'a>(node: Node<'_>, source: &'a str) -> ExtractResult<&'a str> {
+crates/symslice-language-support/src/fallback.rs:28:impl Language for FallbackLanguage {
+crates/symslice-language-support/src/frameworks.rs:173:        impl Default for $Provider {
+crates/symslice-language-support/src/frameworks.rs:18:pub fn walk_files(dir: &Path) -> impl Iterator<Item = PathBuf> {
+crates/symslice-language-support/src/frameworks.rs:341:    pub fn register<F>(&mut self, factory: F)
+crates/symslice-language-support/src/frameworks.rs:374:impl Default for FrameworkRegistry {
+crates/symslice-language-support/src/host_segments.rs:185:pub fn find_html_tag_blocks<'a>(source: &'a str, tag_name: &str) -> Result<Vec<HtmlTagBlock<'a>>> {
+crates/symslice-language-support/src/host_segments.rs:39:pub struct RemapOptions<'a> {
+crates/symslice-language-support/src/host_segments.rs:46:pub struct HtmlTagBlock<'a> {
+crates/symslice-language-support/src/host_segments.rs:53:pub struct WrappedSegment<'a> {
+crates/symslice-language-support/src/imports_orchestration.rs:116:pub fn resolve_specifier<L: Language + ?Sized>(
+crates/symslice-language-support/src/imports_orchestration.rs:166:fn resolve_with_aliases<L: Language + ?Sized>(
+crates/symslice-language-support/src/imports_orchestration.rs:77:fn lookup_by_name<'a>(registry: &'a LanguageRegistry, name: &str) -> Option<&'a dyn Language> {
+crates/symslice-language-support/src/imports_types.rs:16:pub fn source_slice<'a>(node: tree_sitter::Node<'_>, source: &'a str) -> Option<&'a str> {
+crates/symslice-language-support/src/languages/al/mod.rs:14:impl Language for AlSupport {
+crates/symslice-language-support/src/languages/ansible/mod.rs:17:impl Language for Ansible {
+crates/symslice-language-support/src/languages/asm/mod.rs:14:impl Language for AsmSupport {
+crates/symslice-language-support/src/languages/bash/mod.rs:22:impl Language for Bash {
+crates/symslice-language-support/src/languages/blade/extractor.rs:219:struct BladePhpBlock<'a> {
+crates/symslice-language-support/src/languages/blade/mod.rs:15:impl Language for BladeSupport {
+crates/symslice-language-support/src/languages/c/mod.rs:13:impl Language for C {
+crates/symslice-language-support/src/languages/cpp/mod.rs:27:impl Language for Cpp {
+crates/symslice-language-support/src/languages/csharp/mod.rs:27:impl Language for CSharp {
+crates/symslice-language-support/src/languages/css/mod.rs:22:impl Language for CssSupport {
+crates/symslice-language-support/src/languages/dart/mod.rs:30:impl Language for Dart {
+crates/symslice-language-support/src/languages/ejs/mod.rs:27:impl Language for EjsSupport {
+crates/symslice-language-support/src/languages/elixir/mod.rs:24:impl Language for Elixir {
+crates/symslice-language-support/src/languages/erlang/mod.rs:24:impl Language for Erlang {
+crates/symslice-language-support/src/languages/fortran/mod.rs:22:impl Language for FortranSupport {
+crates/symslice-language-support/src/languages/gleam/mod.rs:22:impl Language for GleamSupport {
+crates/symslice-language-support/src/languages/go/mod.rs:108:impl Language for Go {
+crates/symslice-language-support/src/languages/java/mod.rs:24:impl Language for Java {
+crates/symslice-language-support/src/languages/javascript/mod.rs:168:impl Language for JavaScript {
+crates/symslice-language-support/src/languages/json/mod.rs:23:impl Language for JsonSupport {
+crates/symslice-language-support/src/languages/jsx/mod.rs:19:impl Language for Jsx {
+crates/symslice-language-support/src/languages/kotlin/mod.rs:24:impl Language for Kotlin {
+crates/symslice-language-support/src/languages/less/mod.rs:9:impl Language for LessSupport {
+crates/symslice-language-support/src/languages/lua/mod.rs:23:impl Language for Lua {
+crates/symslice-language-support/src/languages/luau/mod.rs:26:impl Language for LuauSupport {
+crates/symslice-language-support/src/languages/markdown/mod.rs:9:impl Language for MarkdownSupport {
+crates/symslice-language-support/src/languages/nix/mod.rs:22:impl Language for NixSupport {
+crates/symslice-language-support/src/languages/ocaml/mod.rs:27:impl<const INTERFACE: bool> Language for OcamlSupport<INTERFACE> {
+crates/symslice-language-support/src/languages/ocaml/mod.rs:6:pub struct OcamlSupport<const INTERFACE: bool>;
+crates/symslice-language-support/src/languages/openapi/mod.rs:24:impl Language for Openapi {
+crates/symslice-language-support/src/languages/perl/mod.rs:23:impl Language for Perl {
+crates/symslice-language-support/src/languages/php/laravel/php_structure.rs:22:fn node_text<'a>(node: Node<'a>, source: &'a str) -> Option<&'a str> {
+crates/symslice-language-support/src/languages/php/laravel/routes.rs:75:pub fn match_route<'a>(url: &str, routes: &'a [RouteInfo]) -> Option<&'a RouteInfo> {
+crates/symslice-language-support/src/languages/php/mod.rs:68:impl Language for Php {
+crates/symslice-language-support/src/languages/python/mod.rs:45:impl Language for Python {
+crates/symslice-language-support/src/languages/razor/mod.rs:15:impl Language for RazorSupport {
+crates/symslice-language-support/src/languages/ruby/mod.rs:23:impl Language for Ruby {
+crates/symslice-language-support/src/languages/rust/mod.rs:491:    let impl_prefix_b = "impl<".to_string();
+crates/symslice-language-support/src/languages/rust/mod.rs:53:impl Language for Rust {
+crates/symslice-language-support/src/languages/rust/path_rename.rs:150:    fn replacement_text<'a>(&'a self, to: &'a str) -> &'a str {
+crates/symslice-language-support/src/languages/rust/path_rename.rs:21:impl PathRenameEngine for RustPathRenameEngine {
+crates/symslice-language-support/src/languages/sass/mod.rs:9:impl Language for SassSupport {
+crates/symslice-language-support/src/languages/scss/extractor.rs:192:fn find_child_of_kind<'a>(node: Node<'a>, kind: &str) -> Option<Node<'a>> {
+crates/symslice-language-support/src/languages/scss/mod.rs:26:impl Language for ScssSupport {
+crates/symslice-language-support/src/languages/sql/mod.rs:33:impl Language for SqlSupport {
+crates/symslice-language-support/src/languages/styl/mod.rs:9:impl Language for StylSupport {
+crates/symslice-language-support/src/languages/swift/mod.rs:24:impl Language for Swift {
+crates/symslice-language-support/src/languages/toml/mod.rs:10:impl Language for TomlSupport {
+crates/symslice-language-support/src/languages/tree_sitter_query/mod.rs:9:impl Language for TreeSitterQuerySupport {
+crates/symslice-language-support/src/languages/tsx/mod.rs:33:impl Language for Tsx {
+crates/symslice-language-support/src/languages/typescript/mod.rs:36:impl Language for TypeScript {
+crates/symslice-language-support/src/languages/verse/mod.rs:14:impl Language for VerseSupport {
+crates/symslice-language-support/src/languages/vue/extractor.rs:111:struct ScriptBlock<'a> {
+crates/symslice-language-support/src/languages/vue/extractor.rs:256:fn get_pair_value<'a>(node: &'a tree_sitter::Node<'a>) -> Option<tree_sitter::Node<'a>> {
+crates/symslice-language-support/src/languages/vue/mod.rs:22:impl Language for VueSupport {
+crates/symslice-language-support/src/languages/xml/mod.rs:23:impl Language for XmlSupport {
+crates/symslice-language-support/src/languages/yaml/mod.rs:31:impl Language for YamlSupport {
+crates/symslice-language-support/src/manifest.rs:34:impl std::fmt::Display for ProfileId {
+crates/symslice-language-support/src/query_pack_catalog/grammar.rs:79:    pub fn iter(&self) -> impl Iterator<Item = GrammarDefinition> + '_ {
+crates/symslice-language-support/src/query_pack_catalog/query_packs.rs:123:    pub fn iter(&self) -> impl Iterator<Item = &QueryPackDefinition> {
+crates/symslice-language-support/src/reachability_default.rs:1://! Default-impl support for `Language::reachability_edges` — runs a
+crates/symslice-language-support/src/reachability_default.rs:30:pub fn edges_from_imports<L: Language + ?Sized>(
+crates/symslice-language-support/src/registry.rs:203:    pub fn all(&self) -> impl Iterator<Item = &dyn Language> {
+crates/symslice-language-support/src/registry.rs:207:    pub fn curated_languages(&self) -> impl Iterator<Item = LanguageId> + '_ {
+crates/symslice-language-support/src/registry.rs:340:impl Default for LanguageRegistry {
+crates/symslice-language-support/src/scm_engine/tests.rs:487:    // `impl<T> Wrapper<T>` and `impl<T> Trait for Wrapper<T>` used to lose
+crates/symslice-language-support/src/scm_engine/tests.rs:493:struct Wrapper<T>(T);
+crates/symslice-language-support/src/scm_engine/tests.rs:494:impl<T> Wrapper<T> {
+crates/symslice-language-support/src/scm_engine/tests.rs:498:impl<T> Take for Wrapper<T> {
+crates/symslice-language-support/src/signature_density.rs:109:pub fn extract_return_type_after_params<'a, L: Language + ?Sized>(
+crates/symslice-language-support/src/signature_density.rs:188:pub struct TopLevelScanner<'a> {
+crates/symslice-language-support/src/signature_density.rs:198:impl<'a> TopLevelScanner<'a> {
+crates/symslice-language-support/src/signature_density.rs:224:impl Iterator for TopLevelScanner<'_> {
+crates/symslice-language-support/src/signature_density.rs:295:pub fn take_until_top_level_char<'a>(text: &'a str, stop_chars: &[char]) -> &'a str {
+crates/symslice-language-support/src/signature_density.rs:36:pub fn measure_colon_after_name<L, F>(
+crates/symslice-language-support/src/signature_density.rs:75:pub fn measure_type_before_name<L: Language + ?Sized>(source: &str, lang: &L) -> Option<f64> {
+crates/symslice-language-support/src/text_match.rs:56:pub fn iter_identifiers(src: &str) -> impl Iterator<Item = &str> {
+crates/symslice-language-support/src/workspace_pack.rs:63:impl Language for WorkspacePackLanguage {
+crates/symslice-language-support/tests/parsers/arrow_functions.rs:17:fn func_by_name<'a>(
+crates/symslice-language-support/tests/parsers/asm_language.rs:225:fn find_by_name<'a>(symbols: &'a [StoredSymbol], name: &str) -> Option<&'a StoredSymbol> {
+crates/symslice-language-support/tests/parsers/sql_language.rs:128:fn find_by_name<'a>(
+crates/symslice-retrieval/src/embedder.rs:115:impl Default for EmbedderSlot {
+crates/symslice-retrieval/src/fusion.rs:13:pub fn rrf<I, J>(lexical: I, dense: J) -> Vec<(String, f64)>
+crates/symslice-retrieval/src/fuzzy.rs:47:pub struct FuzzyCandidate<'a> {
+crates/symslice-retrieval/src/fuzzy.rs:52:impl<'a> From<&'a str> for FuzzyCandidate<'a> {
+crates/symslice-retrieval/src/fuzzy.rs:76:pub fn fuzzy_rank<'a, I>(query: &str, candidates: I) -> Vec<(usize, f32)>
+crates/symslice-storage/src/db.rs:46:impl Deref for RoConn<'_> {
+crates/symslice-storage/src/db.rs:56:pub fn open_cached_ro<'a>(cache: &'a RoConnCache, path: &Path) -> StorageResult<RoConn<'a>> {
+crates/symslice-storage/src/storage/doc_index/mod.rs:62:impl std::fmt::Debug for DocStore {
+crates/symslice-storage/src/storage/graph_reads.rs:129:    pub fn pagerank_scores_cached_with<F>(
+crates/symslice-storage/src/storage/graph_reads.rs:253:    pub fn is_stale<F>(&self, root_path: &Path, is_source_file: F) -> anyhow::Result<bool>
+crates/symslice-storage/src/storage/graph_reads.rs:268:    pub fn stale_paths<F>(
+crates/symslice-storage/src/storage/mod.rs:48:impl std::fmt::Debug for IndexStore {
+crates/symslice-storage/src/storage/vector_index.rs:14:pub struct VectorRow<'a> {
+src/stdio_io.rs:10:impl<W: AsyncWrite + Unpin> AsyncWrite for ObservedWriter<W> {
+src/stdio_io.rs:8:pub(super) struct ObservedWriter<W>(pub(super) W);
+tests/agent_v1_framework_core.rs:610:impl FrameworkProvider for StubProvider {
+tests/agent_v1_framework_core.rs:640:impl FrameworkProvider for FailingProvider {
+tests/agent_v1_framework_core.rs:657:impl FrameworkProvider for FailingImportsProvider {
+tests/agent_v1_framework_core.rs:689:impl FrameworkProvider for MetadataProvider {
+tests/reliability_probe.rs:171:impl Drop for ProbeEnv {
+tests/self_dogfood.rs:275:    // Phase 2: a struct that exists only to satisfy `impl Drop for X` has
+tests/stdio_pipeline.rs:11:impl Read for ObservedStdout {
+tests/stdio_pipeline.rs:19:impl Drop for Server {

@@ -49,17 +49,18 @@ cargo_metadata = "0.19"
 tempfile = "3"
 
 [profile.dev]
-# Full DWARF dominates link time when fanned across many test binaries.
-# line-tables-only keeps panic backtraces (file:line) and drops type info.
-debug = "line-tables-only"
-split-debuginfo = "unpacked"
+opt-level = 0
+debug = 0
+incremental = true
+codegen-units = 256
 
 [profile.test]
 inherits = "dev"
+debug = "line-tables-only"
 
 [profile.release]
-lto = true
-codegen-units = 1
+lto = "thin"
+codegen-units = 16
 # Unwinding (not abort) so the dispatch boundary in src/service/mod.rs can
 # catch_unwind around individual tool handlers — one bad file must never take
 # down the long-lived MCP server.

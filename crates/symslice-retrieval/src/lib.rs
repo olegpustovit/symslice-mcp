@@ -5,6 +5,7 @@
 //! (`embedder`) — there is no external LLM summarizer.
 
 pub mod embedder;
+mod static_model;
 pub mod fusion;
 pub mod fuzzy;
 pub mod sections;

@@ -1,0 +1,355 @@
+# One row per Cargo.lock package.
+
+ahash # transitive via dependency graph
+aho-corasick # transitive via dependency graph
+android_system_properties # transitive via dependency graph
+anes # transitive via dependency graph
+anstream # transitive via dependency graph
+anstyle # transitive via dependency graph
+anstyle-parse # transitive via dependency graph
+anstyle-query # transitive via dependency graph
+anstyle-wincon # transitive via dependency graph
+anyhow # symslice-mcp production dependency
+arrayref # transitive via dependency graph
+arrayvec # transitive via dependency graph
+autocfg # transitive via dependency graph
+base64 # transitive via dependency graph
+bit-set # transitive via dependency graph
+bit-vec # transitive via dependency graph
+bitflags # transitive via dependency graph
+blake3 # symslice-analysis production dependency
+borrow-or-share # transitive via dependency graph
+bstr # transitive via dependency graph
+bumpalo # transitive via dependency graph
+bytecount # transitive via dependency graph
+bytes # transitive via dependency graph
+camino # transitive via dependency graph
+cargo-platform # transitive via dependency graph
+cargo_metadata # transitive via dependency graph
+cast # transitive via dependency graph
+castaway # transitive via dependency graph
+cc # transitive via dependency graph
+cfg-if # transitive via dependency graph
+chrono # symslice-mcp production dependency
+ciborium # transitive via dependency graph
+ciborium-io # transitive via dependency graph
+ciborium-ll # transitive via dependency graph
+clap # symslice-mcp production dependency
+clap_builder # transitive via dependency graph
+clap_derive # transitive via dependency graph
+clap_lex # transitive via dependency graph
+colorchoice # transitive via dependency graph
+compact_str # transitive via dependency graph
+constant_time_eq # transitive via dependency graph
+core-foundation-sys # transitive via dependency graph
+cpufeatures # transitive via dependency graph
+criterion # transitive via dependency graph
+criterion-plot # transitive via dependency graph
+crossbeam-deque # transitive via dependency graph
+crossbeam-epoch # transitive via dependency graph
+crossbeam-utils # transitive via dependency graph
+crunchy # transitive via dependency graph
+darling # transitive via dependency graph
+darling_core # transitive via dependency graph
+darling_macro # transitive via dependency graph
+dary_heap # transitive via dependency graph
+dashmap # symslice-language-support production dependency
+derive_builder # transitive via dependency graph
+derive_builder_core # transitive via dependency graph
+derive_builder_macro # transitive via dependency graph
+dirs # symslice-engine production dependency
+dirs-sys # transitive via dependency graph
+displaydoc # transitive via dependency graph
+dyn-clone # transitive via dependency graph
+either # transitive via dependency graph
+email_address # transitive via dependency graph
+equivalent # transitive via dependency graph
+errno # transitive via dependency graph
+esaxx-rs # transitive via dependency graph
+fallible-iterator # transitive via dependency graph
+fallible-streaming-iterator # transitive via dependency graph
+fancy-regex # transitive via dependency graph
+fastrand # transitive via dependency graph
+file-id # transitive via dependency graph
+find-msvc-tools # transitive via dependency graph
+fixedbitset # transitive via dependency graph
+fluent-uri # transitive via dependency graph
+fnv # transitive via dependency graph
+foldhash # transitive via dependency graph
+fraction # transitive via dependency graph
+fsevent-sys # transitive via dependency graph
+futures # transitive via dependency graph
+futures-channel # transitive via dependency graph
+futures-core # transitive via dependency graph
+futures-executor # transitive via dependency graph
+futures-io # transitive via dependency graph
+futures-macro # transitive via dependency graph
+futures-sink # transitive via dependency graph
+futures-task # transitive via dependency graph
+futures-util # transitive via dependency graph
+getrandom # transitive via dependency graph
+globset # symslice-analysis production dependency
+half # symslice-retrieval production dependency
+hashbrown # transitive via dependency graph
+hashlink # transitive via dependency graph
+heck # symslice-language-support production dependency
+hermit-abi # transitive via dependency graph
+iana-time-zone # transitive via dependency graph
+iana-time-zone-haiku # transitive via dependency graph
+icu_collections # transitive via dependency graph
+icu_locale_core # transitive via dependency graph
+icu_normalizer # transitive via dependency graph
+icu_normalizer_data # transitive via dependency graph
+icu_properties # transitive via dependency graph
+icu_properties_data # transitive via dependency graph
+icu_provider # transitive via dependency graph
+id-arena # transitive via dependency graph
+ident_case # transitive via dependency graph
+idna # transitive via dependency graph
+idna_adapter # transitive via dependency graph
+ignore # symslice-analysis production dependency
+indexmap # transitive via dependency graph
+inotify # transitive via dependency graph
+inotify-sys # transitive via dependency graph
+is-terminal # transitive via dependency graph
+is_terminal_polyfill # transitive via dependency graph
+itertools # transitive via dependency graph
+itoa # transitive via dependency graph
+js-sys # transitive via dependency graph
+jsonc-parser # symslice-language-support production dependency
+jsonschema # symslice-engine production dependency
+kqueue # transitive via dependency graph
+kqueue-sys # transitive via dependency graph
+lazy_static # transitive via dependency graph
+leb128fmt # transitive via dependency graph
+libc # transitive via dependency graph
+libredox # transitive via dependency graph
+libsqlite3-sys # transitive via dependency graph
+libyml # transitive via dependency graph
+linux-raw-sys # transitive via dependency graph
+litemap # transitive via dependency graph
+lock_api # transitive via dependency graph
+log # transitive via dependency graph
+macro_rules_attribute # transitive via dependency graph
+macro_rules_attribute-proc_macro # transitive via dependency graph
+matchers # transitive via dependency graph
+memchr # transitive via dependency graph
+minimal-lexical # transitive via dependency graph
+mio # transitive via dependency graph
+monostate # transitive via dependency graph
+monostate-impl # transitive via dependency graph
+nom # transitive via dependency graph
+notify # symslice-engine production dependency
+notify-debouncer-full # symslice-engine production dependency
+notify-types # transitive via dependency graph
+nu-ansi-term # transitive via dependency graph
+nucleo-matcher # symslice-retrieval production dependency
+num # transitive via dependency graph
+num-bigint # transitive via dependency graph
+num-cmp # transitive via dependency graph
+num-complex # transitive via dependency graph
+num-integer # transitive via dependency graph
+num-iter # transitive via dependency graph
+num-rational # transitive via dependency graph
+num-traits # transitive via dependency graph
+once_cell # transitive via dependency graph
+once_cell_polyfill # transitive via dependency graph
+onig # transitive via dependency graph
+onig_sys # transitive via dependency graph
+oorandom # transitive via dependency graph
+option-ext # transitive via dependency graph
+outref # transitive via dependency graph
+parking_lot # symslice-engine production dependency
+parking_lot_core # transitive via dependency graph
+paste # transitive via dependency graph
+pastey # transitive via dependency graph
+path-clean # symslice-language-support production dependency
+percent-encoding # transitive via dependency graph
+petgraph # symslice-analysis production dependency
+phf # symslice-analysis production dependency
+phf_generator # transitive via dependency graph
+phf_macros # transitive via dependency graph
+phf_shared # transitive via dependency graph
+pin-project-lite # transitive via dependency graph
+pkg-config # transitive via dependency graph
+pluralizer # symslice-language-support production dependency
+potential_utf # transitive via dependency graph
+ppv-lite86 # transitive via dependency graph
+prettyplease # transitive via dependency graph
+proc-macro2 # transitive via dependency graph
+pulldown-cmark # symslice-retrieval production dependency
+quote # transitive via dependency graph
+r-efi # transitive via dependency graph
+rand # transitive via dependency graph
+rand_chacha # transitive via dependency graph
+rand_core # transitive via dependency graph
+rayon # symslice-engine production dependency
+rayon-cond # transitive via dependency graph
+rayon-core # transitive via dependency graph
+redox_syscall # transitive via dependency graph
+redox_users # transitive via dependency graph
+ref-cast # transitive via dependency graph
+ref-cast-impl # transitive via dependency graph
+referencing # transitive via dependency graph
+regex # symslice-analysis production dependency
+regex-automata # transitive via dependency graph
+regex-syntax # transitive via dependency graph
+rmcp # symslice-mcp production dependency
+rmcp-macros # transitive via dependency graph
+rsqlite-vfs # transitive via dependency graph
+rusqlite # symslice-engine production dependency
+rustc-hash # symslice-mcp production dependency
+rustix # transitive via dependency graph
+rustversion # transitive via dependency graph
+ryu # transitive via dependency graph
+safetensors # symslice-retrieval production dependency
+same-file # transitive via dependency graph
+schemars # transitive via dependency graph
+schemars_derive # transitive via dependency graph
+scopeguard # transitive via dependency graph
+semver # transitive via dependency graph
+serde # symslice-mcp production dependency
+serde_core # transitive via dependency graph
+serde_derive # transitive via dependency graph
+serde_derive_internals # transitive via dependency graph
+serde_json # symslice-mcp production dependency
+serde_spanned # transitive via dependency graph
+serde_yml # symslice-language-support production dependency
+sharded-slab # transitive via dependency graph
+shlex # transitive via dependency graph
+signal-hook-registry # transitive via dependency graph
+similar # symslice-engine production dependency
+siphasher # transitive via dependency graph
+slab # transitive via dependency graph
+smallvec # transitive via dependency graph
+socket2 # transitive via dependency graph
+spm_precompiled # transitive via dependency graph
+sqlite-vec # symslice-storage production dependency
+sqlite-wasm-rs # transitive via dependency graph
+stable_deref_trait # transitive via dependency graph
+static_assertions # transitive via dependency graph
+streaming-iterator # symslice-language-support production dependency
+strsim # symslice-retrieval production dependency
+strum # symslice-core production dependency
+strum_macros # transitive via dependency graph
+symslice-analysis # symslice-mcp production dependency
+symslice-core # symslice-mcp production dependency
+symslice-engine # symslice-mcp production dependency
+symslice-language-support # symslice-mcp production dependency
+symslice-mcp # transitive via dependency graph
+symslice-retrieval # symslice-mcp production dependency
+symslice-storage # symslice-mcp production dependency
+syn # transitive via dependency graph
+synstructure # transitive via dependency graph
+tempfile # transitive via dependency graph
+thiserror # symslice-mcp production dependency
+thiserror-impl # transitive via dependency graph
+thread_local # transitive via dependency graph
+tinystr # transitive via dependency graph
+tinytemplate # transitive via dependency graph
+tokenizers # symslice-retrieval production dependency
+tokio # symslice-mcp production dependency
+tokio-macros # transitive via dependency graph
+tokio-util # transitive via dependency graph
+toml # symslice-mcp production dependency
+toml_datetime # transitive via dependency graph
+toml_edit # transitive via dependency graph
+toml_write # transitive via dependency graph
+tracing # symslice-mcp production dependency
+tracing-attributes # transitive via dependency graph
+tracing-core # transitive via dependency graph
+tracing-log # transitive via dependency graph
+tracing-serde # transitive via dependency graph
+tracing-subscriber # symslice-mcp production dependency
+tree-sitter # symslice-language-support production dependency
+tree-sitter-bash # symslice-language-support production dependency
+tree-sitter-c-sharp # symslice-language-support production dependency
+tree-sitter-cpp # symslice-language-support production dependency
+tree-sitter-css # symslice-language-support production dependency
+tree-sitter-dart # symslice-language-support production dependency
+tree-sitter-elixir # symslice-language-support production dependency
+tree-sitter-embedded-template # symslice-language-support production dependency
+tree-sitter-erlang # symslice-language-support production dependency
+tree-sitter-fortran # symslice-language-support production dependency
+tree-sitter-gleam # symslice-language-support production dependency
+tree-sitter-go # symslice-language-support production dependency
+tree-sitter-java # symslice-language-support production dependency
+tree-sitter-javascript # symslice-language-support production dependency
+tree-sitter-json # symslice-language-support production dependency
+tree-sitter-kotlin-ng # symslice-language-support production dependency
+tree-sitter-language # transitive via dependency graph
+tree-sitter-lua # symslice-language-support production dependency
+tree-sitter-luau # symslice-language-support production dependency
+tree-sitter-nix # symslice-language-support production dependency
+tree-sitter-ocaml # symslice-language-support production dependency
+tree-sitter-perl # symslice-language-support production dependency
+tree-sitter-php # symslice-language-support production dependency
+tree-sitter-python # symslice-language-support production dependency
+tree-sitter-ruby # symslice-language-support production dependency
+tree-sitter-rust # symslice-language-support production dependency
+tree-sitter-scss # symslice-language-support production dependency
+tree-sitter-sequel # symslice-language-support production dependency
+tree-sitter-swift # symslice-language-support production dependency
+tree-sitter-typescript # symslice-language-support production dependency
+tree-sitter-xml # symslice-language-support production dependency
+tree-sitter-yaml # symslice-language-support production dependency
+unicase # transitive via dependency graph
+unicode-ident # transitive via dependency graph
+unicode-normalization-alignments # transitive via dependency graph
+unicode-segmentation # transitive via dependency graph
+unicode-xid # transitive via dependency graph
+unicode_categories # transitive via dependency graph
+utf8_iter # transitive via dependency graph
+utf8parse # transitive via dependency graph
+uuid # symslice-engine production dependency
+uuid-simd # transitive via dependency graph
+valuable # transitive via dependency graph
+vcpkg # transitive via dependency graph
+version_check # transitive via dependency graph
+vsimd # transitive via dependency graph
+walkdir # symslice-mcp production dependency
+wasi # transitive via dependency graph
+wasip2 # transitive via dependency graph
+wasip3 # transitive via dependency graph
+wasm-bindgen # transitive via dependency graph
+wasm-bindgen-macro # transitive via dependency graph
+wasm-bindgen-macro-support # transitive via dependency graph
+wasm-bindgen-shared # transitive via dependency graph
+wasm-encoder # transitive via dependency graph
+wasm-metadata # transitive via dependency graph
+wasmparser # transitive via dependency graph
+winapi-util # transitive via dependency graph
+windows-core # transitive via dependency graph
+windows-implement # transitive via dependency graph
+windows-interface # transitive via dependency graph
+windows-link # transitive via dependency graph
+windows-result # transitive via dependency graph
+windows-strings # transitive via dependency graph
+windows-sys # transitive via dependency graph
+windows-targets # transitive via dependency graph
+windows_aarch64_gnullvm # transitive via dependency graph
+windows_aarch64_msvc # transitive via dependency graph
+windows_i686_gnu # transitive via dependency graph
+windows_i686_gnullvm # transitive via dependency graph
+windows_i686_msvc # transitive via dependency graph
+windows_x86_64_gnu # transitive via dependency graph
+windows_x86_64_gnullvm # transitive via dependency graph
+windows_x86_64_msvc # transitive via dependency graph
+winnow # transitive via dependency graph
+wit-bindgen # transitive via dependency graph
+wit-bindgen-core # transitive via dependency graph
+wit-bindgen-rust # transitive via dependency graph
+wit-bindgen-rust-macro # transitive via dependency graph
+wit-component # transitive via dependency graph
+wit-parser # transitive via dependency graph
+writeable # transitive via dependency graph
+yoke # transitive via dependency graph
+yoke-derive # transitive via dependency graph
+zerocopy # transitive via dependency graph
+zerocopy-derive # transitive via dependency graph
+zerofrom # transitive via dependency graph
+zerofrom-derive # transitive via dependency graph
+zerotrie # transitive via dependency graph
+zerovec # transitive via dependency graph
+zerovec-derive # transitive via dependency graph
+zmij # transitive via dependency graph

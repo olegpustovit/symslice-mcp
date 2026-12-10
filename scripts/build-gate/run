@@ -1,0 +1,111 @@
+#!/usr/bin/env bash
+set -euo pipefail
+ROOT=$(cd "$(dirname "$0")/../.." && pwd)
+cd "$ROOT"
+export CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS:-5}
+TOOLCHAIN=${CARGO_TOOLCHAIN:-+1.100.0}
+GATE_DIR="$ROOT/scripts/build-gate"
+FAIL=0
+
+say() { printf '%s\n' "$*"; }
+fail() { say "FAIL: $*"; FAIL=1; }
+
+# (a) dependency budget
+check_deps() {
+  local allow="$GATE_DIR/deps.allow"
+  python3 - "$allow" "$ROOT/Cargo.lock" <<'PY'
+import sys
+allow_path, lock_path = sys.argv[1:3]
+allowed = {}
+for line in open(allow_path, encoding='utf-8'):
+    line = line.strip()
+    if not line or line.startswith('#'):
+        continue
+    name = line.split()[0]
+    allowed[name] = True
+lock_names = []
+for line in open(lock_path, encoding='utf-8'):
+    if line.startswith('name = '):
+        lock_names.append(line.split('"')[1])
+missing = sorted(set(lock_names) - set(allowed.keys()))
+extra = sorted(set(allowed.keys()) - set(lock_names))
+if missing:
+    print('packages in Cargo.lock missing from deps.allow:')
+    for n in missing:
+        print(' ', n)
+if extra:
+    print('deps.allow entries not in Cargo.lock:')
+    for n in extra:
+        print(' ', n)
+sys.exit(1 if missing or extra else 0)
+PY
+}
+
+# (b) code-shape: no new generic signatures vs baseline
+scan_generics() {
+  rg -n --no-heading \
+    -e '\bfn [a-zA-Z_][a-zA-Z0-9_]*<' \
+    -e '\bstruct [a-zA-Z_][a-zA-Z0-9_]*<' \
+    -e '\bimpl<' \
+    -e '\bimpl [A-Za-z0-9_:]+ for ' \
+    -e '-> impl ' \
+    --glob '*.rs' --glob '!target/**' crates src tests 2>/dev/null | sort -u
+}
+
+check_shape() {
+  local baseline="$GATE_DIR/shape-baseline.txt"
+  local current="$(mktemp)"
+  scan_generics > "$current" || true
+  if ! diff -u "$baseline" "$current"; then
+    rm -f "$current"
+    return 1
+  fi
+  rm -f "$current"
+}
+
+# (c) build-time budgets
+check_build_times() {
+  local budgets="$GATE_DIR/build-budgets.env"
+  # shellcheck source=/dev/null
+  source "$budgets"
+  local target="$ROOT/target/build-gate-probe"
+  local log="$ROOT/target/build-gate-timing.log"
+  : >"$log"
+  measure() {
+    local label="$1"; shift
+    local t
+    t=$(/usr/bin/time -f '%e' "$@" 2>&1 | tail -1 || true)
+    say "$label ${t}s" | tee -a "$log"
+    printf '%s=%s\n' "$label" "$t"
+  }
+  rm -rf "$target"
+  declare -A times
+  while IFS='=' read -r k v; do times[$k]=$v; done < <(
+    measure DEBUG_CLEAN cargo $TOOLCHAIN build --target-dir "$target" &&
+    measure INCR_CORE bash -c "touch crates/symslice-core/src/lib.rs && cargo $TOOLCHAIN build -p symslice-core --target-dir $target" &&
+    measure INCR_RETRIEVAL bash -c "touch crates/symslice-retrieval/src/lib.rs && cargo $TOOLCHAIN build -p symslice-retrieval --target-dir $target" &&
+    measure INCR_TOP bash -c "touch src/main.rs && cargo $TOOLCHAIN build --bin symslice-mcp --target-dir $target"
+  )
+  over() {
+    local key="$1" budget="$2" actual="${times[$key]:-999}"
+    awk -v a="$actual" -v b="$budget" 'BEGIN{ if (a+0 > b+0) exit 1; else exit 0 }' || fail "$key $actual s > budget $budget s"
+  }
+  over DEBUG_CLEAN "$DEBUG_CLEAN_SEC"
+  over INCR_CORE "$INCR_CORE_SEC"
+  over INCR_RETRIEVAL "$INCR_RETRIEVAL_SEC"
+  over INCR_TOP "$INCR_TOP_SEC"
+}
+
+MODE=${1:-all}
+case "$MODE" in
+  deps) check_deps || fail deps ;;
+  shape) check_shape || fail shape ;;
+  build-times) check_build_times || fail build-times ;;
+  all)
+    check_deps || fail deps
+    check_shape || fail shape
+    # build-times optional on every CI run
+    ;;
+  *) say "usage: build-gate [deps|shape|build-times|all]"; exit 2 ;;
+esac
+exit "$FAIL"
