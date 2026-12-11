@@ -164,6 +164,46 @@ fn markdown_scope(scope: Option<&str>) -> bool {
     })
 }
 
+/// FTS and fuzzy ranking can return exact declarations without using the exact lookup.
+fn contains_declaration(items: &[Value], query: &str) -> bool {
+    if items.iter().any(|hit| hit["match_type"] == "exact") {
+        return true;
+    }
+    let query = query.trim().replace("::", ".");
+    let mut folded = None;
+    items.iter().any(|hit| {
+        let reference = &hit["ref"];
+        let (Some(id), Some(path)) = (reference["id"].as_str(), reference["path"].as_str()) else {
+            return false;
+        };
+        let Some((qualified, _)) = id
+            .strip_prefix(path)
+            .and_then(|id| id.strip_prefix("::"))
+            .and_then(|id| id.rsplit_once('#'))
+        else {
+            return false;
+        };
+        [reference["title"].as_str().unwrap_or_default(), qualified]
+            .into_iter()
+            .any(|name| {
+                let name = if name.contains("::") {
+                    std::borrow::Cow::Owned(name.replace("::", "."))
+                } else {
+                    std::borrow::Cow::Borrowed(name)
+                };
+                if query.is_ascii() && name.is_ascii() {
+                    return query.eq_ignore_ascii_case(&name);
+                }
+                folded
+                    .get_or_insert_with(|| {
+                        regex::Regex::new(&format!(r"(?i:\A{}\z)", regex::escape(&query))).ok()
+                    })
+                    .as_ref()
+                    .is_some_and(|pattern| pattern.is_match(&name))
+            })
+    })
+}
+
 impl CodeService {
     pub(in crate::service) fn cutplan_search(&self, v: Value) -> anyhow::Result<Value> {
         let started = std::time::Instant::now();
@@ -247,7 +287,7 @@ impl CodeService {
             && !args.query.trim().is_empty()
             && !result["data"]["items"]
                 .as_array()
-                .is_some_and(|hits| hits.iter().any(|hit| hit["match_type"] == "exact"))
+                .is_some_and(|hits| contains_declaration(hits, &args.query))
         {
             live::extend_search(self, std::path::Path::new(&path), &args, &mut result)?;
         }

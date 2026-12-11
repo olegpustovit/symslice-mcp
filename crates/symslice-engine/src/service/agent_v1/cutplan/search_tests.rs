@@ -68,6 +68,23 @@ fn round5_phrase_matches_precede_lexical_candidates() {
 }
 
 #[test]
+fn round5_lexical_declarations_also_skip_the_literal_lane() {
+    let (_tmp, service) = fixture();
+    let budget = &crate::service::agent_v1::catalog_search::TEXT_SCAN_TEST_BUDGET;
+    let old = budget.replace(std::time::Duration::ZERO);
+    let response = search(
+        &service,
+        json!({"query":"parse_packet", "exact_names":false, "compact":false}),
+    );
+    budget.set(old);
+    assert_eq!(
+        response["data"]["items"][0]["ref"]["title"], "parse_packet",
+        "{response}"
+    );
+    assert_ne!(response["data"]["truncated"], true, "{response}");
+}
+
+#[test]
 fn round5_declarations_do_not_enter_the_literal_lane() {
     let (_tmp, service) = fixture();
     let budget = &crate::service::agent_v1::catalog_search::TEXT_SCAN_TEST_BUDGET;
