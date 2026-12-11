@@ -24,8 +24,26 @@ use crate::service::{
     session_memory::SessionMemory,
 };
 
+#[path = "rpc_code/mod.rs"]
+mod code;
 #[path = "rpc_pages.rs"]
 mod pages;
+
+/// Tools exposed by one MCP connection.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum ToolProfile {
+    Direct,
+    Code,
+}
+
+impl ToolProfile {
+    fn tools(self) -> &'static [Value] {
+        match self {
+            Self::Direct => tool_definitions(),
+            Self::Code => &code::TOOLS,
+        }
+    }
+}
 pub(crate) use pages::record_reply_source;
 use pages::{ReplyPages, ReplySource};
 
@@ -128,6 +146,7 @@ pub(crate) fn run_background_analysis(job: Box<dyn FnOnce() + Send>) {
 }
 
 struct Job {
+    profile: ToolProfile,
     id: Value,
     tool: String,
     args: Value,
@@ -222,6 +241,7 @@ pub fn serve(
     mut output: Box<dyn Write + Send>,
     explicit_root: Option<PathBuf>,
     start: PathBuf,
+    profile: ToolProfile,
 ) -> anyhow::Result<()> {
     service.install_arc_handle();
     let (events_tx, events_rx) = mpsc::sync_channel(MAX_CALLS * 3);
@@ -351,6 +371,7 @@ pub fn serve(
     }
     drop(events_tx);
     let mut session = Session {
+        profile,
         service: &service,
         output: output_tx,
         jobs: jobs_tx,
@@ -396,6 +417,7 @@ pub fn serve(
 }
 
 struct Session<'a> {
+    profile: ToolProfile,
     service: &'a Arc<CodeService>,
     output: mpsc::Sender<Output>,
     jobs: mpsc::SyncSender<Job>,
@@ -574,14 +596,14 @@ impl Session<'_> {
                         "protocolVersion": if PROTOCOLS.contains(&version) { version } else { PROTOCOLS[0] },
                         "capabilities":{"tools":{"listChanged":false}},
                         "serverInfo":{"name":"symslice-engine", "version":BUILD_VERSION},
-                        "instructions":INSTRUCTIONS,
+                        "instructions": if self.profile == ToolProfile::Code { code::INSTRUCTIONS } else { INSTRUCTIONS },
                     }),
                 )
             }
             "initialize" => rpc_error(id, -32600, "Already initialized"),
             "ping" => result(id, json!({})),
             "tools/list" if self.initialized => {
-                let tools: Vec<Value> = tool_definitions().iter().map(|tool| json!({"name":tool["name"],"description":tool["description"],"inputSchema":tool["inputSchema"]})).collect();
+                let tools: Vec<Value> = self.profile.tools().iter().map(|tool| json!({"name":tool["name"],"description":tool["description"],"inputSchema":tool["inputSchema"]})).collect();
                 result(id, json!({"tools":tools}))
             }
             "tools/call" if self.initialized => {
@@ -637,12 +659,30 @@ impl Session<'_> {
             ));
             return;
         };
+        if self.profile == ToolProfile::Code
+            && !self
+                .profile
+                .tools()
+                .iter()
+                .any(|entry| entry["name"] == tool)
+        {
+            self.send(tool_result(
+                id,
+                &code::failed(
+                    "NOT_FOUND",
+                    "Unknown code-profile tool.",
+                    "Call code.run or describe.",
+                ),
+            ));
+            return;
+        }
         let key = id.to_string();
         if self.active.contains_key(&key) {
             self.send(rpc_error(id, -32600, "Request id is already in use"));
             return;
         }
         if let Some(cursor) = args.get("reply_cursor")
+            && self.profile == ToolProfile::Direct
             && tool_definitions().iter().any(|entry| entry["name"] == tool)
         {
             let _ = self.output.send(Output::Continuation {
@@ -662,7 +702,11 @@ impl Session<'_> {
             ));
             return;
         }
-        let budget_ms = budget(tool, &args);
+        let budget_ms = if self.profile == ToolProfile::Code && tool == "code.run" {
+            code::REQUEST_MS
+        } else {
+            budget(tool, &args)
+        };
         let cancel = Arc::new(Cancellation::new(
             (budget_ms > 0).then(|| at + Duration::from_millis(budget_ms)),
         ));
@@ -687,6 +731,7 @@ impl Session<'_> {
             },
         );
         let job = Job {
+            profile: self.profile,
             id: id.clone(),
             tool: tool.into(),
             args,
@@ -769,7 +814,7 @@ fn cheap_call(tool: &str, args: &Value) -> bool {
                             .all(|b| b.is_ascii_alphanumeric() || b"_.:".contains(&b))
                 })
         }
-        "references" | "impact" | "health" => false,
+        "references" | "impact" | "health" | "code.run" => false,
         #[cfg(test)]
         "test_block" => false,
         _ => true,
@@ -784,8 +829,9 @@ fn run_job(service: &CodeService, job: &Job) -> Option<JobReply> {
     }
     job.cancel.started.store(true, Ordering::Release);
     pages::capture_sources(matches!(job.tool.as_str(), "read" | "outline"));
-    let outcome = catch_unwind(AssertUnwindSafe(|| {
-        dispatch(service, &job.tool, job.args.clone())
+    let outcome = catch_unwind(AssertUnwindSafe(|| match job.profile {
+        ToolProfile::Code => Ok(code::call(service, &job.tool, &job.args)),
+        ToolProfile::Direct => dispatch(service, &job.tool, job.args.clone()),
     }));
     let sources = pages::take_sources();
     if job.cancel.stopped() {
@@ -905,6 +951,13 @@ fn tool_result(id: &Value, payload: &Value) -> Value {
 }
 
 fn tool_error(tool: &str, code: &str, message: String, mut detail: Value) -> Value {
+    if tool == "code.run" {
+        return code::failed(
+            code,
+            &message,
+            "Retry with a smaller script or less work per tool call.",
+        );
+    }
     detail["tool"] = json!(tool);
     json!({"ok":false,"error":{"category":if code == "HANDLER_PANIC" {"internal"} else {"transient"},"code":code,"message":message,"detail":detail}})
 }

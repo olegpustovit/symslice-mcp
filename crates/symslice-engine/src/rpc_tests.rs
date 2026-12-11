@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
-use super::{MAX_FRAME_BYTES, check_cancelled, registry, serve};
+use super::{MAX_FRAME_BYTES, ToolProfile, check_cancelled, registry, serve};
 use crate::config::AppConfig;
 use crate::service::CodeService;
 
@@ -35,6 +35,14 @@ pub(super) fn dispatch(service: &CodeService, tool: &str, args: Value) -> anyhow
                 Instant::now(),
             ));
             result
+        }
+        "search" if args["test_block"] == true => {
+            EXITS.lock().unwrap().push((
+                format!("{}-entered", args["tag"].as_str().unwrap()),
+                false,
+                Instant::now(),
+            ));
+            dispatch(service, "test_block", args)
         }
         "test_panic" => panic!("boom"),
         "read" if args["test_delay_reply"] == true => {
@@ -284,6 +292,10 @@ fn tree() -> tempfile::TempDir {
 }
 
 fn start(explicit: Option<PathBuf>, start_in: &str) -> Client {
+    start_with_profile(explicit, start_in, ToolProfile::Direct)
+}
+
+fn start_with_profile(explicit: Option<PathBuf>, start_in: &str, profile: ToolProfile) -> Client {
     let dir = tree();
     let root = dir.path().canonicalize().unwrap();
     let service = Arc::new(CodeService::new(AppConfig::new(root.join("index"))).unwrap());
@@ -297,6 +309,7 @@ fn start(explicit: Option<PathBuf>, start_in: &str) -> Client {
             Box::new(out_w),
             explicit,
             start_dir,
+            profile,
         )
     });
     let (tx, output) = mpsc::channel();
@@ -1297,3 +1310,6 @@ fn an_overlimit_frame_keeps_an_id_already_read() {
     input.write_all(b"\"}\n").unwrap();
     assert_eq!(client.next()["id"], "example");
 }
+
+#[path = "rpc_code/tests.rs"]
+mod code_profile;

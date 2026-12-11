@@ -8,6 +8,7 @@ pub(super) fn run(
     service: Arc<CodeService>,
     root: Option<PathBuf>,
     start: PathBuf,
+    profile: rpc::ToolProfile,
 ) -> anyhow::Result<()> {
     rpc::serve(
         service,
@@ -15,5 +16,6 @@ pub(super) fn run(
         Box::new(stdout()),
         root,
         start,
+        profile,
     )
 }

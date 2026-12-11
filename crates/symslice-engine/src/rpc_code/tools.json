@@ -1,0 +1,12 @@
+[
+  {
+    "name": "code.run",
+    "description": "Run synchronous JS over the workspace code graph. Top-level return sets the result. Use describe for symslice functions.",
+    "inputSchema": {"type":"object","properties":{"code":{"type":"string"}},"required":["code"],"additionalProperties":false}
+  },
+  {
+    "name": "describe",
+    "description": "List symslice functions. Pass comma-separated names for TypeScript declarations.",
+    "inputSchema": {"type":"object","properties":{"query":{"type":"string"}},"additionalProperties":false}
+  }
+]

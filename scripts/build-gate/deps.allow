@@ -11,7 +11,7 @@ bumpalo # transitive via dependency graph
 camino # transitive via dependency graph
 cargo-platform # transitive via dependency graph
 cargo_metadata # transitive via dependency graph
-cc # transitive via dependency graph
+cc # Builds bundled native libraries, including QuickJS-NG without quickjs-libc
 cfg-if # transitive via dependency graph
 constant_time_eq # transitive via dependency graph
 cpufeatures # transitive via dependency graph
@@ -72,6 +72,7 @@ pkg-config # transitive via dependency graph
 prettyplease # transitive via dependency graph
 proc-macro2 # transitive via dependency graph
 pulldown-cmark # symslice-retrieval production dependency
+quickjs_sys # Bounded JavaScript runtime for the opt-in MCP code profile, ported from Splice
 quote # transitive via dependency graph
 r-efi # transitive via dependency graph
 rayon # symslice-engine production dependency

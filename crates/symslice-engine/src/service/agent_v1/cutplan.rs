@@ -1115,3 +1115,50 @@ fn reshape_references_symbol(value: &mut Value, ref_str: Option<&str>, include_w
 // P2.2/P2.3 implementations live inline in `cutplan_impact_blast_radius` and
 // `cutplan_impact_rename_safety` above — the legacy `evaluate_impact` handler
 // is bypassed for those analyses.
+
+impl CodeService {
+    pub(crate) fn script_callers(&self, mut args: Value) -> anyhow::Result<Value> {
+        if !args["ref"].is_string() {
+            return Err(ToolError::new(
+                ToolErrorCategory::InvalidArgument,
+                "INVALID_ARGUMENT",
+                "callers requires a symbol ref string.",
+                json!({"fix":"Pass a ref from symslice.search or symslice.symbols."}),
+            )
+            .into());
+        }
+        self.wait_workspace_index()?;
+        args["limit"] = json!(200);
+        self.dispatch("references", args)
+    }
+
+    pub(crate) fn script_callees(&self, mut args: Value) -> anyhow::Result<Value> {
+        let (root, _) = self.workspace_root()?;
+        super::super::workspace::normalize_ref(&root, &mut args["ref"], false)?;
+        let reference = args["ref"].as_str().unwrap_or_default();
+        let invalid = || {
+            ToolError::new(
+                ToolErrorCategory::InvalidArgument,
+                "INVALID_ARGUMENT",
+                "callees requires a path::Name ref or a stable symbol id.",
+                json!({"fix":"Use a ref from symslice.search or symslice.symbols."}),
+            )
+        };
+        let name = extract_identifier_from_ref(reference).ok_or_else(invalid)?;
+        let (sid, _) = resolve_implicit_source_id(self)?;
+        self.wait_workspace_index()?;
+        let id = self
+            .resolve_structured_ref(&sid, reference, &name)?
+            .ok_or_else(invalid)?;
+        let store = self.open_repo_store(&sid)?;
+        let symbol = store.symbol_record(&id)?.ok_or_else(|| {
+            ToolError::new(
+                ToolErrorCategory::NotFound,
+                "NOT_FOUND",
+                "The symbol was removed from the index.",
+                json!({"fix":"Find the current ref with symslice.search."}),
+            )
+        })?;
+        super::graph::reference_index::callees(&store, &symbol)
+    }
+}

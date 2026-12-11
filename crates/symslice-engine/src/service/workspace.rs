@@ -150,17 +150,24 @@ impl CodeService {
             }
             return Ok(live);
         }
-        // Graph tools wait for the index; the request deadline still applies.
+        self.wait_workspace_index()?;
+        agent_v1::dispatch(self, tool, args)
+    }
+
+    pub(super) fn wait_workspace_index(&self) -> anyhow::Result<()> {
+        let Some(workspace) = self.workspace.get() else {
+            return Ok(());
+        };
+        // The request deadline still applies while a graph tool waits for the index.
         loop {
             match &*workspace.index.lock() {
-                Index::Ready => break,
+                Index::Ready => return Ok(()),
                 Index::Failed(err, ..) => return Err(err.clone().into()),
                 Index::Building | Index::Retrying(..) => {}
             }
             crate::rpc::check_cancelled()?;
             std::thread::sleep(Duration::from_millis(20));
         }
-        agent_v1::dispatch(self, tool, args)
     }
 }
 
@@ -239,7 +246,11 @@ fn normalize_arguments(root: &Path, args: &mut Value) -> Result<(), ToolError> {
     Ok(())
 }
 
-fn normalize_ref(root: &Path, value: &mut Value, file_ref: bool) -> Result<(), ToolError> {
+pub(super) fn normalize_ref(
+    root: &Path,
+    value: &mut Value,
+    file_ref: bool,
+) -> Result<(), ToolError> {
     let Some(reference) = value.as_str().map(str::trim) else {
         return Ok(());
     };

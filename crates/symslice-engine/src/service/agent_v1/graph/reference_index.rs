@@ -6,6 +6,8 @@
 use rustc_hash::{FxHashMap, FxHashSet};
 use symslice_core::{StoredReference, ref_flags};
 use symslice_storage::storage::{IndexStore, NamedSymbol};
+mod outgoing;
+pub(crate) use outgoing::callees;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Quality {

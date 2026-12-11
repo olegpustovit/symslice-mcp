@@ -1,12 +1,13 @@
 [package]
 name = "symslice-engine"
-version = "0.3.0"
+version = "0.3.1"
 edition = "2024"
 build = "build.rs"
 description = "Engine: MCP tool dispatch, indexing orchestration, tool handlers."
 license = "Apache-2.0"
 
 [dependencies]
+quickjs_sys = { path = "../quickjs_sys" }
 anyhow = "1"
 blake3 = "1"
 symslice-analysis = { path = "../symslice-analysis" }

@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.3.1
+
+### Added
+
+- Start the MCP server with `serve --code` to batch code graph queries in one bounded JavaScript
+  script. Use `describe` for a function index or declarations for specific functions.
+
 ## v0.3.0
 
 ### Changed

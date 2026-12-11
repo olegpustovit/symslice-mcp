@@ -363,3 +363,32 @@ See [`ARCHITECTURE.md`](../ARCHITECTURE.md) for crate boundaries and data flow,
 ## License
 
 Apache-2.0. See [`LICENSE`](../LICENSE) and [`NOTICE`](../NOTICE).
+
+## MCP code profile
+
+Start the server with `symslice-mcp serve --code` to expose `code.run` and `describe`.
+Use `describe {}` for a function index or pass a comma-separated query such as
+`{"query":"search,callers,read"}` for TypeScript declarations.
+
+`code.run` takes a `code` string containing a synchronous JavaScript function body.
+The six direct tools are available as synchronous functions on `symslice` and
+return the same tool payloads. `symslice.refs` is an alias for `references` and
+`symslice.call(name, args)` dispatches by direct tool name. Graph helpers
+`callers`, `callees`, `importers`, `imports` and `symbols` return compact results
+with `items`, `warnings` and `truncated`. Call helpers use indexed reference
+records and return resolved call sites. `callees` also counts unresolved sites
+among the sites examined. Use a file-qualified symbol ref for outgoing calls.
+
+```js
+const sites = symslice.callers("src/lib.rs::parse#function");
+const refs = [...new Set(sites.items.filter(s => !s.file.startsWith("tests/")).map(s => s.ref))];
+return {refs: refs.slice(0, 10), warnings: sites.warnings, truncated: sites.truncated || refs.length > 10};
+```
+
+A top-level return sets `result`. The reply includes `logs` and one `{tool, ok, ms}`
+entry per host call. An uncaught error adds `error: {code, message, fix, line}`
+and sets MCP `isError`. Oversized output sets `truncated` and includes a hint.
+Each run gets a fresh QuickJS runtime, a fixed Date and seeded Math.random.
+Limits are 64 KiB of source, 2 s of JavaScript CPU time excluding tool calls,
+a 10 s request deadline, a 32 MiB heap, a 1 MiB stack, 200 host calls and a
+32 KiB reply budget.

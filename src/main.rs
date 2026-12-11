@@ -22,6 +22,7 @@ struct Args {
 enum Command {
     Serve {
         workspace: Option<PathBuf>,
+        code: bool,
     },
     Check {
         workspace: Option<PathBuf>,
@@ -53,7 +54,7 @@ enum Command {
 }
 
 const HELP: &str = "Usage: symslice-mcp [--log-format pretty|json] [COMMAND]\n\
-  serve [--workspace PATH]                         Start the MCP server (default)\n\
+  serve [--workspace PATH] [--code]                Start the MCP server (default)\n\
   check [--workspace PATH] [--savings|--premium-gate]\n\
   self-check [--workspace PATH]\n\
   ingest PATH [--domains code|docs|auto] [--full]\n\
@@ -92,6 +93,7 @@ fn parse_args() -> anyhow::Result<Option<Args>> {
     };
     let command = match subcommand.to_str() {
         Some("serve") => Command::Serve {
+            code: take_flag(&mut args, "--code"),
             workspace: take_option(&mut args, "--workspace")?.map(PathBuf::from),
         },
         Some("check") => Command::Check {
@@ -199,8 +201,11 @@ fn main() {
         }
     };
     init_tracing(args.log_format);
-    let exit_code = match args.command.unwrap_or(Command::Serve { workspace: None }) {
-        Command::Serve { workspace } => match run(workspace.as_deref()) {
+    let exit_code = match args.command.unwrap_or(Command::Serve {
+        workspace: None,
+        code: false,
+    }) {
+        Command::Serve { workspace, code } => match run(workspace.as_deref(), code) {
             Ok(()) => 0,
             Err(error) => {
                 tracing::error!(error = %error, "symslice-mcp startup or runtime failed");
@@ -307,7 +312,7 @@ fn init_tracing(log_format: LogFormat) {
     }
 }
 
-fn run(workspace: Option<&Path>) -> anyhow::Result<()> {
+fn run(workspace: Option<&Path>, code: bool) -> anyhow::Result<()> {
     let start = std::env::current_dir()?.canonicalize()?;
     let workspace = workspace
         .map(|dir| {
@@ -327,7 +332,13 @@ fn run(workspace: Option<&Path>) -> anyhow::Result<()> {
         "symslice-mcp starting"
     );
     let service = Arc::new(CodeService::new_for_stdio(AppConfig::load())?);
-    stdio_io::run(service, workspace, start)
+    use symslice_engine::rpc::ToolProfile;
+    let profile = if code {
+        ToolProfile::Code
+    } else {
+        ToolProfile::Direct
+    };
+    stdio_io::run(service, workspace, start, profile)
 }
 
 fn build_service() -> anyhow::Result<CodeService> {

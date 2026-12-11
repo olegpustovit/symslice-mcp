@@ -5,7 +5,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use rustc_hash::FxHashMap;
 use symslice_core::StoredReference;
 
-use super::IndexStore;
+use super::{IndexStore, SymbolRecord};
 
 /// The stable id of `file` in `ref_files`, created on first use.
 fn file_id(conn: &Connection, file: &str) -> anyhow::Result<i64> {
@@ -140,15 +140,28 @@ impl IndexStore {
     /// Records whose name matches `name` ignoring ASCII case; callers
     /// treat a case mismatch as lexical.
     pub fn references_named(&self, name: &str) -> anyhow::Result<Vec<(String, StoredReference)>> {
+        self.named_references(name, 0)
+    }
+
+    /// Import bindings for a name, used to follow re-exports.
+    pub fn imports_named(&self, name: &str) -> anyhow::Result<Vec<(String, StoredReference)>> {
+        self.named_references(name, symslice_core::ref_flags::IMPORT)
+    }
+
+    fn named_references(
+        &self,
+        name: &str,
+        flag: u32,
+    ) -> anyhow::Result<Vec<(String, StoredReference)>> {
         let conn = self.open_read_only()?;
         let mut stmt = conn.prepare_cached(
             "SELECT f.file_path, r.line, r.col, s.id, r.qualifier, r.specifier, r.flags, r.name
                FROM symbol_refs r
                JOIN ref_files f ON f.id = r.file_id
                LEFT JOIN symbols s ON s.row_id = r.enclosing
-              WHERE r.name = ?1 COLLATE NOCASE ORDER BY f.file_path, r.line, r.col",
+              WHERE r.name = ?1 COLLATE NOCASE AND (?2 = 0 OR r.flags & ?2 != 0) ORDER BY f.file_path, r.line, r.col",
         )?;
-        let rows = stmt.query_map([name], |row| {
+        let rows = stmt.query_map(params![name, flag], |row| {
             Ok((
                 row.get::<_, String>(0)?,
                 StoredReference {
@@ -209,5 +222,47 @@ impl IndexStore {
             )?
             .query_row([source_file, specifier], |row| row.get(0))
             .optional()?)
+    }
+}
+
+impl IndexStore {
+    /// Call sites enclosed by one symbol, bounded by its file and line range.
+    pub fn outgoing_calls(
+        &self,
+        symbol: &SymbolRecord,
+        limit: u32,
+    ) -> anyhow::Result<Vec<StoredReference>> {
+        let conn = self.open_read_only()?;
+        let mut stmt = conn.prepare_cached(
+            "SELECT name, line, col, qualifier, specifier, flags
+               FROM symbol_refs
+              WHERE file_id = (SELECT id FROM ref_files WHERE file_path = ?1)
+                AND line BETWEEN ?2 AND ?3
+                AND enclosing = (SELECT row_id FROM symbols WHERE id = ?4)
+                AND flags & ?5 != 0
+              ORDER BY line, col LIMIT ?6",
+        )?;
+        let rows = stmt.query_map(
+            params![
+                symbol.file_path,
+                symbol.start_line,
+                symbol.end_line,
+                symbol.id,
+                symslice_core::ref_flags::CALL,
+                limit
+            ],
+            |row| {
+                Ok(StoredReference {
+                    name: row.get(0)?,
+                    line: row.get(1)?,
+                    column: row.get(2)?,
+                    qualifier: row.get(3)?,
+                    specifier: row.get(4)?,
+                    flags: row.get(5)?,
+                    enclosing: Some(symbol.id.clone()),
+                })
+            },
+        )?;
+        Ok(rows.collect::<Result<_, _>>()?)
     }
 }
