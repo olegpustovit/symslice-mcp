@@ -4,6 +4,8 @@ use std::path::PathBuf;
 use std::process::{Child, ChildStdout, Command, Output, Stdio};
 
 use serde_json::{Value, json};
+use symslice_engine::{config::AppConfig, server_support::repo_id::normalize_repo_id};
+use symslice_storage::storage::IndexStore;
 
 const BINARY: &str = env!("CARGO_BIN_EXE_symslice-mcp");
 
@@ -47,6 +49,17 @@ impl Fixture {
         let output = self.command(&self.cli).args(args).output().unwrap();
         assert!(output.status.success(), "{args:?}: {output:?}");
         output
+    }
+
+    fn search(&self, query: &str) -> Value {
+        serde_json::from_slice(&self.query(&["--json", "search", query]).stdout).unwrap()
+    }
+
+    fn store(&self) -> IndexStore {
+        let config = AppConfig::new(self.root.path().join("index"));
+        IndexStore::open_existing(config.repo_db_path(&normalize_repo_id(&self.workspace)))
+            .unwrap()
+            .unwrap()
     }
 
     fn follow(&self, output: &str) -> String {
@@ -271,4 +284,157 @@ fn plain_search_continues_at_the_next_hit() {
     assert!(output.contains("--cursor="), "{output}");
     let page = fixture.follow(&output);
     assert!(page.contains("return greeting('Ada')"), "{page}");
+}
+
+fn assert_declaration(answer: &Value, id: &str) {
+    assert_eq!(answer["ok"], true, "{answer}");
+    assert!(answer.get("stale").is_none(), "{answer}");
+    assert!(
+        answer["data"]["rows"]
+            .as_array()
+            .is_some_and(|rows| rows.iter().any(|row| row[5] == id)),
+        "{answer}"
+    );
+}
+
+#[test]
+fn shell_search_updates_edits_renames_deletions_and_new_untracked_files() {
+    let fixture = Fixture::new();
+    assert_declaration(&fixture.search("greeting"), "code.py::greeting#function");
+    std::fs::write(
+        fixture.workspace.join("code.py"),
+        "def publisher_marker():\n    return 17\n",
+    )
+    .unwrap();
+    assert_declaration(
+        &fixture.search("publisher_marker"),
+        "code.py::publisher_marker#function",
+    );
+    let store = fixture.store();
+    assert!(store.symbols_named("greeting").unwrap().is_empty());
+
+    std::fs::rename(
+        fixture.workspace.join("code.py"),
+        fixture.workspace.join("nested/moved.py"),
+    )
+    .unwrap();
+    assert_declaration(
+        &fixture.search("publisher_marker"),
+        "nested/moved.py::publisher_marker#function",
+    );
+    assert!(!store.file_exists("code.py").unwrap());
+
+    std::fs::remove_file(fixture.workspace.join("nested/moved.py")).unwrap();
+    let answer = fixture.search("publisher_marker");
+    assert_eq!(answer["data"]["status"], "NO_MATCH", "{answer}");
+    assert!(answer.get("stale").is_none());
+    assert!(!store.file_exists("nested/moved.py").unwrap());
+
+    std::fs::write(
+        fixture.workspace.join("nested/raw.py"),
+        "def untracked_marker():\n    return 1\n",
+    )
+    .unwrap();
+    assert_declaration(
+        &fixture.search("untracked_marker"),
+        "nested/raw.py::untracked_marker#function",
+    );
+}
+
+#[test]
+fn concurrent_shell_searches_publish_one_generation() {
+    let fixture = Fixture::new();
+    fixture.search("greeting");
+    let store = fixture.store();
+    let generation = store.index_generation().unwrap().0;
+    std::fs::write(
+        fixture.workspace.join("code.py"),
+        "def concurrency_marker():\n    return 17\n",
+    )
+    .unwrap();
+    let mut command = fixture.command(&fixture.cli);
+    command
+        .args(["--json", "search", "concurrency_marker"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let first = command.spawn().unwrap();
+    let second = command.spawn().unwrap();
+    for child in [first, second] {
+        let output = child.wait_with_output().unwrap();
+        assert!(output.status.success(), "{output:?}");
+        assert_declaration(
+            &serde_json::from_slice(&output.stdout).unwrap(),
+            "code.py::concurrency_marker#function",
+        );
+    }
+    assert_eq!(store.index_generation().unwrap().0, generation + 1);
+}
+
+#[test]
+fn same_size_edit_with_restored_mtime_refreshes_the_index() {
+    let fixture = Fixture::new();
+    fixture.search("greeting");
+    let path = fixture.workspace.join("code.py");
+    let modified = path.metadata().unwrap().modified().unwrap();
+    let source = std::fs::read_to_string(&path)
+        .unwrap()
+        .replace("greeting", "goodbyes");
+    std::fs::write(&path, source).unwrap();
+    std::fs::File::open(&path)
+        .unwrap()
+        .set_times(std::fs::FileTimes::new().set_modified(modified))
+        .unwrap();
+    assert_declaration(&fixture.search("goodbyes"), "code.py::goodbyes#function");
+    assert!(
+        fixture
+            .store()
+            .symbols_named("greeting")
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
+fn shell_search_and_mcp_watcher_share_the_updated_index() {
+    let fixture = Fixture::new();
+    let mut mcp = Mcp::start(&fixture);
+    let store = fixture.store();
+    let generation = store.index_generation().unwrap().0;
+    std::fs::write(
+        fixture.workspace.join("code.py"),
+        "def watched_marker():\n    return 17\n",
+    )
+    .unwrap();
+    assert_declaration(
+        &fixture.search("watched_marker"),
+        "code.py::watched_marker#function",
+    );
+    let answer = mcp.tool("search", json!({"query":"watched_marker"}));
+    assert_declaration(&answer, "code.py::watched_marker#function");
+    assert_eq!(store.index_generation().unwrap().0, generation + 1);
+}
+
+#[test]
+fn exhausted_refresh_budget_lists_stale_files_in_both_formats() {
+    let fixture = Fixture::new();
+    fixture.search("greeting");
+    let store = fixture.store();
+    let old = store.index_generation().unwrap();
+    let writer = IndexStore::lock_writer(store.db_path(), &|| Ok(())).unwrap();
+    std::fs::write(
+        fixture.workspace.join("code.py"),
+        "def delayed_marker():\n    return 17\n",
+    )
+    .unwrap();
+    let answer = fixture.search("greeting");
+    assert_eq!(answer["stale"], true, "{answer}");
+    assert_eq!(answer["stale_files"], json!(["code.py"]));
+    let output = fixture.query(&["search", "greeting"]);
+    assert!(String::from_utf8_lossy(&output.stdout).contains("index stale (code.py)"));
+    assert_eq!(store.index_generation().unwrap(), old);
+    drop(writer);
+    assert_declaration(
+        &fixture.search("delayed_marker"),
+        "code.py::delayed_marker#function",
+    );
 }

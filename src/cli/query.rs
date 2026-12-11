@@ -50,7 +50,7 @@ fn run_query() -> anyhow::Result<bool> {
     init_tracing(LogFormat::Pretty);
     let service =
         CodeService::new_for_cli(AppConfig::load(), &std::env::current_dir()?.canonicalize()?)?;
-    let answer = service.dispatch(tool, arguments.clone())?;
+    let answer = service.dispatch_cli(tool, arguments.clone())?;
     let mut stdout = io::stdout().lock();
     if envelope {
         serde_json::to_writer(&mut stdout, &answer)?;

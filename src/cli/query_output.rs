@@ -21,6 +21,18 @@ pub(super) fn render(tool: &str, args: &Value, answer: &Value) -> String {
         }
     }
     let mut warnings = Vec::new();
+    if answer["stale"] == true {
+        warnings.push(
+            if answer["stale_files"]
+                .as_array()
+                .is_some_and(|paths| !paths.is_empty())
+            {
+                format!("index stale ({})", cells(&answer["stale_files"]))
+            } else {
+                "index may be stale (freshness check incomplete)".into()
+            },
+        );
+    }
     for (field, key) in [("index", "index"), ("_meta", "confidence")] {
         let value = if field == key {
             &answer[field]
