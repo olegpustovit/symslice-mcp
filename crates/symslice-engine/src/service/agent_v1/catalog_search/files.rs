@@ -15,7 +15,7 @@ use regex::Regex;
 use serde_json::{Value, json};
 
 use crate::service::CodeService;
-use crate::service::helpers::{ToolError, ToolErrorCategory, normalize_search_scope};
+use crate::service::helpers::{ScopeMatcher, ToolError, ToolErrorCategory};
 use symslice_storage::source_file::{read_source_limited, relative_path};
 
 /// Wall-clock budget for one text scan; requests time out at 3-5 s.
@@ -37,16 +37,6 @@ fn path_is_excluded(path: &str, exclude: &[String]) -> bool {
     exclude
         .iter()
         .any(|pattern| path.starts_with(pattern) || path.contains(pattern))
-}
-
-fn scope_matches(rel: &str, scope: Option<&str>) -> bool {
-    match scope {
-        None => true,
-        Some(sc) => {
-            let norm = normalize_search_scope(sc);
-            rel.contains(&norm) || rel.starts_with(&norm)
-        }
-    }
 }
 
 fn build_walker(root: &Path) -> ignore::Walk {
@@ -88,6 +78,7 @@ pub(in crate::service) struct FileTextSearchResult {
     /// Tier 1.3: number of files whose content was actually scanned (after
     /// scope/exclude/binary-sniff/size filters).
     pub files_scanned: usize,
+    pub skipped_code: bool,
 }
 
 fn push_hit(
@@ -178,13 +169,15 @@ impl CodeService {
         let mut more_file_hits = false;
         let mut bytes_scanned: u64 = 0;
         let mut files_scanned: usize = 0;
-        let scope_ref = scope.as_deref();
+        let mut skipped_code = false;
+        let scope = ScopeMatcher::new(scope.as_deref());
 
         // Deterministic path order — matches prior retrieval-test ordering
         // (e.g. `include/` before `src/`). `ignore::Walk` itself is not
         // guaranteed to be sorted, so we collect-then-sort rather than stream.
         let mut files = Vec::new();
         for entry in build_walker(root).flatten() {
+            crate::rpc::check_cancelled()?;
             if !entry.file_type().is_some_and(|ft| ft.is_file()) {
                 continue;
             }
@@ -193,7 +186,7 @@ impl CodeService {
                 Ok(r) => r,
                 Err(_) => continue,
             };
-            if !scope_matches(&rel, scope_ref) {
+            if !scope.matches(&rel) {
                 continue;
             }
             if path_is_excluded(&rel, exclude) {
@@ -212,18 +205,26 @@ impl CodeService {
                 more_file_hits = true;
                 break;
             }
-            let Ok((content, _)) = read_source_limited(root, &rel, MAX_TEXT_FILE_BYTES) else {
+            let source = read_source_limited(root, &rel, MAX_TEXT_FILE_BYTES).ok();
+            let Some((content, _)) = source.filter(|(text, _)| {
+                !text.as_bytes()[..text.len().min(BINARY_SNIFF_BYTES)].contains(&0)
+            }) else {
+                skipped_code |= !symslice_language_support::is_non_code_reference_path(&rel)
+                    && self
+                        .indexer()
+                        .detect_language(root, Path::new(&rel))
+                        .is_some();
                 continue;
             };
-            if content.as_bytes()[..content.len().min(BINARY_SNIFF_BYTES)].contains(&0) {
-                continue;
-            }
             bytes_scanned = bytes_scanned.saturating_add(content.len() as u64);
             files_scanned += 1;
             let lines: Vec<&str> = content.lines().collect();
             let mut file_hits = 0usize;
             let mut file_pushed = 0usize;
             for (idx, line) in lines.iter().enumerate() {
+                if idx % 256 == 0 {
+                    crate::rpc::check_cancelled()?;
+                }
                 if !line_matches(query_mode, regex.as_ref(), &query_lower, line) {
                     continue;
                 }
@@ -251,6 +252,7 @@ impl CodeService {
             more_file_hits,
             bytes_scanned,
             files_scanned,
+            skipped_code,
         })
     }
 }

@@ -277,7 +277,7 @@ fn deadline_counts_queue_wait_and_the_slot_stays_held() {
         client.call(
             10 + id,
             "test_block",
-            json!({"tag":format!("busy-{id}"),"ms":1_500}),
+            json!({"tag":format!("busy-{id}"),"ms":450}),
         );
     }
     let sent = Instant::now();
@@ -556,6 +556,24 @@ fn stdio_unusable_index_falls_back_to_live_files() {
 }
 
 #[test]
+fn index_startup_retries_after_storage_is_available_again() {
+    let mut client = start(None, "a");
+    let index = client.root().join("index");
+    std::fs::remove_dir_all(&index).unwrap();
+    std::fs::write(&index, "unavailable until removed").unwrap();
+    client.init(json!({}));
+    let args = json!({"kind":"imports","path":"src/lib.rs"});
+    client.call(1, "references", args.clone());
+    assert_eq!(client.payload(1)["error"]["code"], "INDEX_UNAVAILABLE");
+    std::fs::remove_file(index).unwrap();
+    thread::sleep(Duration::from_millis(2100));
+    client.call(2, "references", args);
+    let answer = client.payload(2);
+    assert_eq!(answer["ok"], true, "{answer}");
+    client.close().unwrap();
+}
+
+#[test]
 fn stdio_rejects_an_overlimit_frame_and_accepts_the_next() {
     let mut client = start(None, "a");
     client.init(json!({}));
@@ -619,4 +637,224 @@ fn stdio_resolves_python_method_of_aliased_import() {
         wrong["data"]["files"].get("pkg/caller.py").is_none(),
         "{wrong}"
     );
+}
+
+#[test]
+fn a_file_read_can_finish_while_analysis_is_queued() {
+    let mut client = start(None, "a");
+    client.init(json!({}));
+    for id in 10..14 {
+        client.call(id, "test_block", json!({"ms":500}));
+    }
+    client.call(1, "read", json!({"refs":["src/lib.rs:1-3"]}));
+    let response = client.next();
+    assert_eq!(response["id"], 1, "{response}");
+    assert_eq!(response["result"]["isError"], false);
+    client.close().unwrap();
+}
+
+#[test]
+fn client_root_selection_excludes_broad_directories() {
+    let fixture = tree();
+    let project = fixture.path().join("a");
+    let Some(home) = dirs::home_dir() else { return };
+    let roots = json!([
+        {"uri":format!("file://{}",home.display())},
+        {"uri":format!("file://{}",project.display())}
+    ]);
+    assert_eq!(
+        super::pick_root(roots.as_array().unwrap(), fixture.path()),
+        Some(project)
+    );
+}
+
+#[test]
+fn path_spellings_select_the_same_workspace_files() {
+    let mut client = start(None, "a");
+    let path = client.root().join("a/src/lib.rs");
+    client.init(json!({}));
+    client.call(
+        1,
+        "references",
+        json!({"kind":"imports","path":"src/lib.rs"}),
+    );
+    assert_eq!(client.payload(1)["ok"], true);
+    for (id, path) in [(2, "./src//./lib.rs/"), (3, path.to_str().unwrap())] {
+        client.call(
+            id,
+            "outline",
+            json!({"view":"file","path":path,"fresh":true}),
+        );
+        let answer = client.payload(id);
+        assert_eq!(
+            answer["data"]["symbols"][0][2], "needle_alpha#function",
+            "{answer}"
+        );
+        client.call(
+            id + 10,
+            "read",
+            json!({"refs":[format!("{path}:1-3")],"fresh":true}),
+        );
+        assert!(
+            client.payload(id + 10)["data"]["items"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("needle_alpha")
+        );
+    }
+    for (id, mode, scope) in [(4, "keyword", "./src/*.rs"), (5, "regex", "./SRC/")] {
+        client.call(
+            id,
+            "search",
+            json!({"mode":mode,"query":"needle_alpha","scope":scope}),
+        );
+        let answer = client.payload(id);
+        assert!(
+            answer["data"]["rows"]
+                .as_array()
+                .is_some_and(|rows| !rows.is_empty()),
+            "{answer}"
+        );
+    }
+    client.call(
+        6,
+        "search",
+        json!({"query":"needle_alpha","scope":"./does-not-exist"}),
+    );
+    let answer = client.payload(6);
+    assert!(
+        answer["warnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|w| w == "SCOPE_NOT_INDEXED" || w["code"] == "SCOPE_NOT_INDEXED"),
+        "{answer}"
+    );
+}
+
+#[test]
+fn skipped_code_is_disclosed_by_graph_tools_and_data_does_not_affect_names() {
+    for (skipped, affects_code) in [("src/bad.rs", true), ("src/data.json", false)] {
+        let mut client = start(None, "a");
+        let root = client.root().join("a");
+        std::fs::write(
+            root.join(skipped),
+            b"fn calls_needle() { needle_alpha(); } // \xff\n",
+        )
+        .unwrap();
+        client.init(json!({}));
+        client.call(
+            9,
+            "references",
+            json!({"kind":"imports","path":"src/lib.rs"}),
+        );
+        assert_eq!(client.payload(9)["ok"], true);
+        let reference = "src/lib.rs::needle_alpha#function";
+        client.call(1, "references", json!({"kind":"symbol","ref":reference}));
+        client.call(
+            2,
+            "impact",
+            json!({"analysis":"blast_radius","ref":reference}),
+        );
+        for id in 1..=2 {
+            let answer = client.payload(id);
+            let warned = answer["warnings"].as_array().is_some_and(|warnings| {
+                warnings
+                    .iter()
+                    .any(|w| w == "INDEX_FILES_SKIPPED" || w["code"] == "INDEX_FILES_SKIPPED")
+            });
+            assert_eq!(warned, affects_code, "{answer}");
+        }
+        client.call(3, "search", json!({"query":"needle_alpha"}));
+        let answer = client.payload(3);
+        let warned = answer["warnings"].as_array().is_some_and(|warnings| {
+            warnings
+                .iter()
+                .any(|w| w == "INDEX_FILES_SKIPPED" || w["code"] == "INDEX_FILES_SKIPPED")
+        });
+        assert_eq!(warned, affects_code, "{answer}");
+        client.close().unwrap();
+    }
+}
+
+#[test]
+fn read_budget_covers_a_single_large_symbol() {
+    let mut client = start(None, "a");
+    let root = client.root().join("a");
+    let body = format!(
+        "def long_example():\n{}",
+        "    value = 'a repeated line in this example'\n".repeat(500)
+    );
+    std::fs::write(root.join("src/long.py"), body).unwrap();
+    client.init(json!({}));
+    // Cover both startup file reads and indexed reads.
+    let args =
+        json!({"refs":["src/long.py::long_example#function"], "max_tokens":200, "fresh":true});
+    client.call(1, "read", args.clone());
+    client.call(
+        2,
+        "references",
+        json!({"kind":"imports","path":"src/long.py"}),
+    );
+    assert_eq!(client.payload(2)["ok"], true);
+    client.call(3, "read", args);
+    for id in [1, 3] {
+        let answer = client.payload(id);
+        assert_eq!(answer["ok"], true, "{answer}");
+        assert!(
+            answer.to_string().len() < 2000,
+            "oversized read {}",
+            answer.to_string().len()
+        );
+        assert!(
+            answer["data"]["items"][0]["truncated"] == true
+                || answer["warnings"]
+                    .as_array()
+                    .is_some_and(|warnings| warnings
+                        .iter()
+                        .any(|w| w["code"] == "TOKEN_BUDGET_EXCEEDED")),
+            "{answer}"
+        );
+    }
+}
+
+#[test]
+fn quality_signal_reports_pending_then_returns_the_completed_analysis() {
+    let mut client = start(None, "a");
+    client.init(json!({}));
+    client.call(
+        1,
+        "references",
+        json!({"kind":"imports","path":"src/lib.rs"}),
+    );
+    assert_eq!(client.payload(1)["ok"], true);
+    let args = json!({"analysis":"quality_signal", "scope":"src"});
+    client.call(2, "health", args.clone());
+    let first = client.payload(2);
+    assert_eq!(first["data"]["status"], "computing", "{first}");
+    for id in 3..103 {
+        client.call(id, "health", args.clone());
+        let answer = client.payload(id);
+        if answer["data"]["status"] != "computing" {
+            assert_eq!(answer["ok"], true, "{answer}");
+            assert!(answer["data"]["structural_score"].is_number(), "{answer}");
+            client.close().unwrap();
+            return;
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    panic!("quality analysis did not finish");
+}
+
+#[test]
+fn an_overlimit_frame_keeps_an_id_already_read() {
+    let mut client = start(None, "a");
+    client.init(json!({}));
+    let input = client.input.as_mut().unwrap();
+    input
+        .write_all(b"{\"jsonrpc\":\"2.0\",\"id\":\"example\",\"method\":\"ping\",\"data\":\"")
+        .unwrap();
+    input.write_all(&vec![b'a'; MAX_FRAME_BYTES]).unwrap();
+    input.write_all(b"\"}\n").unwrap();
+    assert_eq!(client.next()["id"], "example");
 }

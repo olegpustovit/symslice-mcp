@@ -58,19 +58,22 @@ impl CodeService {
             if body.get().is_none() && !slot.started.swap(true, Ordering::AcqRel) {
                 let reader = store.background_reader();
                 let destination = slot.clone();
-                let worker = std::thread::Builder::new()
-                    .name("symslice-health".into())
-                    .spawn(move || {
-                        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                            service
-                                .repo_health_body(&reader)
-                                .map_err(|e| format!("{e:#}"))
-                        }))
-                        .unwrap_or_else(|_| Err("repo health computation panicked".to_owned()));
-                        let _ = destination.body.set(result);
-                    });
+                let worker = super::start_health_worker(Box::new(move || {
+                    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        service
+                            .repo_health_body(&reader)
+                            .map_err(|e| format!("{e:#}"))
+                    }))
+                    .unwrap_or_else(|_| Err("repo health computation panicked".to_owned()));
+                    let _ = destination.body.set(result);
+                }));
                 match worker {
-                    Ok(_) => return self.repo_health_pending(&args.source_id),
+                    Ok(started) => {
+                        if !started {
+                            slot.started.store(false, Ordering::Release);
+                        }
+                        return self.repo_health_pending(&args.source_id);
+                    }
                     Err(error) => {
                         let _ = body.set(Err(error.to_string()));
                     }
@@ -175,7 +178,7 @@ impl CodeService {
             1,
             5,
             false,
-        );
+        )?;
         let top_hotspots = hotspots_data
             .get("hotspots")
             .cloned()

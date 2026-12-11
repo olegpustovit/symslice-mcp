@@ -138,7 +138,7 @@ impl<'a> AgentReadinessInputs<'a> {
 
 pub fn compute_agent_readiness(inputs: &AgentReadinessInputs<'_>) -> AgentReadinessSignal {
     agent_signal_from_inputs(
-        inputs.all_symbols,
+        &inputs.all_symbols.iter().collect::<Vec<_>>(),
         inputs.adj,
         &inputs.fan_in,
         &inputs.graph_files,
@@ -151,11 +151,10 @@ pub fn compute_agent_readiness_for_scope(
     inputs: &AgentReadinessInputs<'_>,
     scope: &str,
 ) -> Option<ScopedAgentReadiness> {
-    let filtered_symbols: Vec<AnalysisSymbol> = inputs
+    let filtered_symbols: Vec<&AnalysisSymbol> = inputs
         .all_symbols
         .iter()
         .filter(|sym| path_matches_scope(&sym.file_path, scope))
-        .cloned()
         .collect();
     let filtered_facts: Vec<FunctionFacts<'_>> = inputs
         .facts
@@ -367,11 +366,11 @@ mod tests {
 
     #[test]
     fn interface_encapsulation_respects_rust_visibility() {
-        let syms = vec![
+        let syms = [
             sym("a", "src/lib.rs", "pub fn public_api() {}"),
             sym("b", "src/lib.rs", "fn private_impl() {}"),
         ];
-        let score = compute_interface_encapsulation(&syms);
+        let score = compute_interface_encapsulation(&syms.iter().collect::<Vec<_>>());
         assert!((score - 0.5).abs() < 0.001, "unexpected score {score}");
     }
 }

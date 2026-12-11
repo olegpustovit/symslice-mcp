@@ -56,6 +56,9 @@ impl SessionMemory {
         let mut stubbed = false;
         // Read items are compared by position and text only: drift flags describe the index, not the content.
         let mut remember = |key: String, item: &mut Value, stub: &dyn Fn(u64) -> Value| {
+            if item["truncated"] == true {
+                return;
+            }
             let content = if tool == "read" {
                 json!([item["lines"], item["text"]])
             } else {

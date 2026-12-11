@@ -14,7 +14,7 @@ use super::submetrics::{
 use super::{AgentReadinessDimensions, AgentReadinessSignal, AgentReadinessSubmetrics};
 
 pub(super) fn agent_signal_from_inputs(
-    all_symbols: &[AnalysisSymbol],
+    all_symbols: &[&AnalysisSymbol],
     adj: &FxHashMap<String, Vec<String>>,
     fan_in: &FxHashMap<String, usize>,
     _graph_files: &FxHashSet<String>,
@@ -52,12 +52,12 @@ pub(super) fn agent_signal_from_inputs(
         .map(|fact| fact.sym.file_path.clone())
         .collect();
     let scope_symbols: FxHashSet<&str> = facts.iter().map(|fact| fact.sym.id.as_str()).collect();
-    let relevant_symbols: Vec<AnalysisSymbol> = all_symbols
+    let relevant_symbols: Vec<&AnalysisSymbol> = all_symbols
         .iter()
         .filter(|sym| {
             scope_graph_files.contains(&sym.file_path) || scope_symbols.contains(sym.id.as_str())
         })
-        .cloned()
+        .copied()
         .collect();
 
     let submetrics = AgentReadinessSubmetrics {

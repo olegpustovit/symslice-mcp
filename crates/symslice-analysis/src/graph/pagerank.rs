@@ -1,14 +1,11 @@
 //! PageRank and degree metrics on file dependency graphs.
 //!
-//! Thin adapter over `petgraph::algo::page_rank` and petgraph's directed-edge
-//! degree iterators. petgraph's PageRank handles dangling-node mass
-//! redistribution internally, so output sums to ~1.0 like the previous
-//! hand-rolled impl.
+//! Sparse PageRank and directed-edge degree counts.
 
 use petgraph::Direction;
 use petgraph::Graph;
-use petgraph::algo::page_rank;
 use petgraph::graph::NodeIndex;
+use petgraph::visit::EdgeRef;
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde::Serialize;
 
@@ -94,37 +91,99 @@ pub fn compute_in_out_degrees(
 /// - `damping`: damping factor, typically 0.85
 /// - `max_iter`: number of iterations to run
 ///
-/// Self-loops and parallel edges are ignored. Returns scores summing to ~1.0
-/// (petgraph redistributes dangling-node mass each iteration).
+/// Self-loops and parallel edges are ignored. Each iteration redistributes
+/// dangling-node mass and normalizes the scores.
 pub fn compute_pagerank(
     adj: &FxHashMap<String, Vec<String>>,
     damping: f64,
     max_iter: usize,
     _tol: f64,
-) -> PageRankResult {
+) -> anyhow::Result<PageRankResult> {
+    use symslice_storage::cancellation::check;
+    check()?;
     if adj.is_empty() {
-        return PageRankResult {
+        return Ok(PageRankResult {
             scores: FxHashMap::default(),
             iterations: 0,
-        };
+        });
     }
     let (graph, nodes, idx) = build_graph(adj);
-    if graph.node_count() == 0 {
-        return PageRankResult {
-            scores: FxHashMap::default(),
-            iterations: 0,
-        };
+    assert!((0.0..=1.0).contains(&damping));
+    let count = nodes.len();
+    let degrees: Vec<_> = (0..count)
+        .map(|i| graph.edges(NodeIndex::new(i)).count())
+        .collect();
+    let mut scores = vec![1.0 / count as f64; count];
+    let mut next = vec![0.0; count];
+    for _ in 0..max_iter {
+        check()?;
+        // Sum the uniform contribution first, then correct for real edges.
+        let uniform = scores
+            .iter()
+            .zip(&degrees)
+            .map(|(&score, &degree)| {
+                if degree == 0 {
+                    damping * score
+                } else {
+                    (1.0 - damping) * score
+                }
+            })
+            .sum::<f64>()
+            / count as f64;
+        next.fill(uniform);
+        for (i, &degree) in degrees.iter().enumerate() {
+            if i % 256 == 0 {
+                check()?;
+            }
+            if degree == 0 {
+                continue;
+            }
+            let correction = scores[i] * (damping / degree as f64 - (1.0 - damping) / count as f64);
+            for edge in graph.edges(NodeIndex::new(i)) {
+                next[edge.target().index()] += correction;
+            }
+        }
+        let total: f64 = next.iter().sum();
+        for score in &mut next {
+            *score /= total;
+        }
+        std::mem::swap(&mut scores, &mut next);
     }
-    let raw = page_rank(&graph, damping, max_iter);
     let scores = nodes
         .into_iter()
         .map(|n| {
             let i = idx[&n].index();
-            (n, raw[i])
+            (n, scores[i])
         })
         .collect();
-    PageRankResult {
+    Ok(PageRankResult {
         scores,
         iterations: max_iter,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sparse_page_rank_preserves_scores_and_observes_cancellation() {
+        let adj = FxHashMap::from_iter([
+            (
+                "a".into(),
+                vec!["b".into(), "c".into(), "b".into(), "a".into()],
+            ),
+            ("b".into(), vec!["c".into()]),
+            ("c".into(), vec!["a".into()]),
+            ("d".into(), vec![]),
+        ]);
+        let (graph, nodes, _) = build_graph(&adj);
+        let old = petgraph::algo::page_rank(&graph, 0.85_f64, 10);
+        let new = compute_pagerank(&adj, 0.85, 10, 1e-6).unwrap();
+        for (i, node) in nodes.iter().enumerate() {
+            assert!((old[i] - new.scores[node]).abs() < 1e-12);
+        }
+        let _scope = symslice_storage::cancellation::enter(|| true);
+        assert!(compute_pagerank(&adj, 0.85, 10, 1e-6).is_err());
     }
 }

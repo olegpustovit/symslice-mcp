@@ -42,7 +42,7 @@ pub fn test_gap_payload(
     let fan_in = compute_fan_in(&adj);
     let tested = tested_file_set(&all_symbols, &adj);
 
-    let mut gaps = compute_gaps(&all_symbols, &tested, &fan_in, &churn, min_complexity);
+    let mut gaps = compute_gaps(&all_symbols, &tested, &fan_in, &churn, min_complexity)?;
 
     let total_untested = gaps.len();
     gaps.sort_by(|a, b| {
@@ -88,10 +88,11 @@ fn compute_gaps(
     fan_in: &FxHashMap<String, usize>,
     churn: &FxHashMap<String, u64>,
     min_complexity: u64,
-) -> Vec<TestGap> {
+) -> anyhow::Result<Vec<TestGap>> {
     let mut gaps = Vec::new();
 
     for sym in all_symbols {
+        symslice_storage::cancellation::check()?;
         if !is_fn_method(&sym.kind) {
             continue;
         }
@@ -124,5 +125,5 @@ fn compute_gaps(
         });
     }
 
-    gaps
+    Ok(gaps)
 }

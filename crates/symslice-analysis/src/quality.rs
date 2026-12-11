@@ -92,7 +92,7 @@ pub fn hotspots_payload(
     top_n: usize,
     include_conventional: bool,
 ) -> anyhow::Result<Value> {
-    let all_symbols = store.all_symbols_cached()?;
+    let all_symbols = store.all_symbols_for_analysis()?;
     let root_path = store.root_path().ok();
     let git_available = root_path
         .as_ref()
@@ -104,14 +104,14 @@ pub fn hotspots_payload(
         .map(|root| compute_file_churn(root))
         .unwrap_or_default();
 
-    Ok(hotspots_payload_from_cached(
+    hotspots_payload_from_cached(
         &all_symbols,
         &file_churn,
         git_available,
         min_complexity,
         top_n,
         include_conventional,
-    ))
+    )
 }
 
 /// Build the `analysis=hotspots` JSON payload from pre-loaded inputs.
@@ -130,9 +130,15 @@ pub fn hotspots_payload_from_cached(
     min_complexity: u64,
     top_n: usize,
     include_conventional: bool,
-) -> Value {
+) -> anyhow::Result<Value> {
     let mut hotspots = Vec::new();
+    let trim_at = top_n.saturating_mul(2).max(1);
+    let prioritize = |hotspots: &mut Vec<(&AnalysisSymbol, u64, u64, f64)>| {
+        hotspots.sort_by(|left, right| right.3.total_cmp(&left.3));
+        hotspots.truncate(top_n);
+    };
     for symbol in all_symbols {
+        symslice_storage::cancellation::check()?;
         let kind = symbol.kind.to_ascii_lowercase();
         if kind != "function" && kind != "method" {
             continue;
@@ -151,34 +157,37 @@ pub fn hotspots_payload_from_cached(
         let churn = file_churn.get(&symbol.file_path).copied().unwrap_or(0);
         let test_weight = test_weight_multiplier(&symbol.file_path);
         let hotspot_score = cyclomatic as f64 * (1.0f64 + churn as f64).ln() * test_weight;
-        let assessment = HotspotAssessment::classify(hotspot_score, git_available, churn);
-
         let rounded_score = (hotspot_score * 100.0).round() / 100.0;
-        hotspots.push(json!({
-            "name": symbol.name,
-            "file": symbol.file_path,
-            "line": symbol.start_line,
-            "cyclomatic": cyclomatic,
-            "churn": churn,
-            "hotspot_score": rounded_score,
-            "assessment": assessment,
-        }));
+        hotspots.push((symbol, cyclomatic, churn, rounded_score));
+        if hotspots.len() >= trim_at {
+            prioritize(&mut hotspots);
+        }
     }
+    prioritize(&mut hotspots);
+    let hotspots: Vec<_> = hotspots
+        .into_iter()
+        .map(|(symbol, cyclomatic, churn, rounded_score)| {
+            let score = cyclomatic as f64
+                * (1.0 + churn as f64).ln()
+                * test_weight_multiplier(&symbol.file_path);
+            let assessment = HotspotAssessment::classify(score, git_available, churn);
+            json!({
+                "name": symbol.name,
+                "file": symbol.file_path,
+                "line": symbol.start_line,
+                "cyclomatic": cyclomatic,
+                "churn": churn,
+                "hotspot_score": rounded_score,
+                "assessment": assessment,
+            })
+        })
+        .collect();
 
-    hotspots.sort_by(|left, right| {
-        let left_score = left["hotspot_score"].as_f64().unwrap_or(0.0);
-        let right_score = right["hotspot_score"].as_f64().unwrap_or(0.0);
-        right_score
-            .partial_cmp(&left_score)
-            .unwrap_or(std::cmp::Ordering::Equal)
-    });
-    hotspots.truncate(top_n);
-
-    json!({
+    Ok(json!({
         "analysis": "hotspots",
         "hotspots": hotspots,
         "git_available": git_available,
-    })
+    }))
 }
 
 /// Pick the files containing the top-`top_n` hottest function/method symbols

@@ -228,12 +228,13 @@ fn is_source_file_candidate(path: &str) -> bool {
 pub fn build_symbol_usage_adjacency(
     store: &IndexStore,
 ) -> anyhow::Result<FxHashMap<String, Vec<String>>> {
-    let symbols = store.all_symbols_with_source()?;
-    let contents = store.all_file_contents().unwrap_or_default();
+    let symbols = store.analysis_symbols(false)?;
+    let root = store.root_path()?;
     let stoplist = build_identifier_stoplist();
 
     let mut by_name: FxHashMap<String, FxHashSet<String>> = FxHashMap::default();
-    for sym in &symbols {
+    for sym in symbols {
+        symslice_storage::cancellation::check()?;
         // Only named types and top-level free functions produce
         // high-signal edges. Methods collide on name across types
         // (every type has a `record`, `load`, `store`); treating each
@@ -255,29 +256,36 @@ pub fn build_symbol_usage_adjacency(
         // vocab entry, SCM query capture) aren't real targets for a
         // usage edge — excluding them matches find_references behavior
         // and keeps the graph honest.
-        if !is_source_file_candidate(&sym.file) {
+        if !is_source_file_candidate(&sym.file_path) {
             continue;
         }
         by_name
             .entry(terminal_name.to_string())
             .or_default()
-            .insert(sym.file.clone());
+            .insert(sym.file_path);
     }
 
     let mut adj: FxHashMap<String, FxHashSet<String>> = FxHashMap::default();
-    for (file_path, content) in &contents {
+    for file_path in store.all_file_paths()? {
+        symslice_storage::cancellation::check()?;
         // A roadmap, tokenizer dump, or tree-sitter query file can't
         // "import" a symbol. Skip the whole scan for these — also the
         // cheapest filter we can apply before the per-token loop.
-        if !is_source_file_candidate(file_path) {
+        if !is_source_file_candidate(&file_path) {
             continue;
         }
-        for m in IDENT_RE.find_iter(content) {
+        let Ok((content, _)) = symslice_storage::source_file::read_source(&root, &file_path) else {
+            continue;
+        };
+        for (i, m) in IDENT_RE.find_iter(&content).enumerate() {
+            if i % 256 == 0 {
+                symslice_storage::cancellation::check()?;
+            }
             let Some(defining_files) = by_name.get(m.as_str()) else {
                 continue;
             };
             for def_file in defining_files {
-                if def_file == file_path {
+                if def_file == &file_path {
                     continue;
                 }
                 adj.entry(file_path.clone())

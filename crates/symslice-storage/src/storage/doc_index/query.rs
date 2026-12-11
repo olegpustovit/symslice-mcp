@@ -140,6 +140,11 @@ impl DocStore {
         Ok((total.max(0) as usize, files.max(0) as usize))
     }
 
+    pub fn scope_has_files(&self, scope: &str) -> anyhow::Result<bool> {
+        let conn = self.open_read_only()?;
+        super::super::row_utils::scope_has_files(&conn, "doc_files", scope)
+    }
+
     pub fn sum_file_sizes_for_paths(&self, paths: &[String]) -> anyhow::Result<u64> {
         if paths.is_empty() {
             return Ok(0);

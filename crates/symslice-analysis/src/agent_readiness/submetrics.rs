@@ -83,6 +83,7 @@ pub(super) fn build_function_facts<'a>(
 ) -> Vec<FunctionFacts<'a>> {
     all_symbols
         .iter()
+        .take_while(|_| !symslice_storage::cancellation::stopped())
         .filter(|sym| is_fn_method(&sym.kind))
         .filter_map(|sym| {
             let family = language_family_for_path(&sym.file_path);
@@ -128,12 +129,13 @@ fn is_idiomatic_for_language(sym: &AnalysisSymbol) -> bool {
 }
 
 pub(super) fn compute_symbol_uniqueness(
-    all_symbols: &[AnalysisSymbol],
+    all_symbols: &[&AnalysisSymbol],
     fan_in: &FxHashMap<String, usize>,
     churn: &FxHashMap<String, u64>,
 ) -> f64 {
     let important: Vec<&AnalysisSymbol> = all_symbols
         .iter()
+        .copied()
         .filter(|sym| is_navigability_symbol(&sym.kind))
         .filter(|sym| !is_test_symbol(&sym.file_path, &sym.id))
         .filter(|sym| !is_idiomatic_for_language(sym))
@@ -230,7 +232,7 @@ pub(super) fn weighted_type_density(facts: &[FunctionFacts<'_>]) -> f64 {
 }
 
 pub(super) fn compute_test_oracle_quality(
-    all_symbols: &[AnalysisSymbol],
+    all_symbols: &[&AnalysisSymbol],
     adj: &FxHashMap<String, Vec<String>>,
     facts: &[FunctionFacts<'_>],
 ) -> f64 {
@@ -341,7 +343,7 @@ pub(super) fn compute_change_locality(
     (1.0 / (1.0 + avg_surface / 8.0)).clamp(0.0, 1.0)
 }
 
-pub(super) fn compute_interface_encapsulation(all_symbols: &[AnalysisSymbol]) -> f64 {
+pub(super) fn compute_interface_encapsulation(all_symbols: &[&AnalysisSymbol]) -> f64 {
     let mut total = 0usize;
     let mut restricted = 0usize;
     for sym in all_symbols {
@@ -411,7 +413,11 @@ mod idiomatic_exemption_tests {
         let syms: Vec<AnalysisSymbol> = (0..50)
             .map(|i| sym(&format!("src/mod_{i}.rs"), "new"))
             .collect();
-        let score = compute_symbol_uniqueness(&syms, &FxHashMap::default(), &FxHashMap::default());
+        let score = compute_symbol_uniqueness(
+            &syms.iter().collect::<Vec<_>>(),
+            &FxHashMap::default(),
+            &FxHashMap::default(),
+        );
         assert!(
             score >= 0.99,
             "expected ~1.0 when every symbol is idiomatic Rust `new`, got {score}"
@@ -423,7 +429,11 @@ mod idiomatic_exemption_tests {
         let syms: Vec<AnalysisSymbol> = (0..40)
             .map(|i| sym(&format!("pkg/mod_{i}.py"), "__init__"))
             .collect();
-        let score = compute_symbol_uniqueness(&syms, &FxHashMap::default(), &FxHashMap::default());
+        let score = compute_symbol_uniqueness(
+            &syms.iter().collect::<Vec<_>>(),
+            &FxHashMap::default(),
+            &FxHashMap::default(),
+        );
         assert!(
             score >= 0.99,
             "expected ~1.0 when every symbol is Python `__init__`, got {score}"
@@ -436,7 +446,11 @@ mod idiomatic_exemption_tests {
         let syms: Vec<AnalysisSymbol> = (0..20)
             .map(|i| sym(&format!("src/mod_{i}.rs"), "frobnicate"))
             .collect();
-        let score = compute_symbol_uniqueness(&syms, &FxHashMap::default(), &FxHashMap::default());
+        let score = compute_symbol_uniqueness(
+            &syms.iter().collect::<Vec<_>>(),
+            &FxHashMap::default(),
+            &FxHashMap::default(),
+        );
         assert!(
             score < 0.1,
             "expected heavy penalty for 20-way collision on non-idiomatic name, got {score}"
@@ -447,7 +461,7 @@ mod idiomatic_exemption_tests {
     fn exemption_is_per_language_not_global() {
         // `initialize` is idiomatic Ruby, not Rust. A Rust file with
         // `fn initialize` should not get the free pass Ruby gets.
-        let syms = vec![
+        let syms = [
             sym("lib/a.rb", "initialize"),
             sym("lib/b.rb", "initialize"),
             sym("lib/c.rb", "initialize"),
@@ -457,7 +471,11 @@ mod idiomatic_exemption_tests {
         ];
         // The Ruby trio is exempt; the Rust trio still collides 3-way.
         // Variants-minus-1 = 2 on three remaining files; score = 1/(1+2)=0.33.
-        let score = compute_symbol_uniqueness(&syms, &FxHashMap::default(), &FxHashMap::default());
+        let score = compute_symbol_uniqueness(
+            &syms.iter().collect::<Vec<_>>(),
+            &FxHashMap::default(),
+            &FxHashMap::default(),
+        );
         assert!(
             (0.3..0.4).contains(&score),
             "expected Rust-only collision around 0.33, got {score}"

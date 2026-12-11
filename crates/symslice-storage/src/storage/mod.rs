@@ -42,12 +42,6 @@ pub struct IndexStore {
     pub(crate) cached_total_bytes: std::sync::Arc<std::sync::OnceLock<u64>>,
     pub(crate) cached_root_path: std::sync::Arc<std::sync::OnceLock<PathBuf>>,
     pub(crate) ro_conn: std::sync::Arc<crate::db::RoConnCache>,
-    /// Lazy cache of the full `all_symbols_for_analysis` result for the
-    /// current `IndexStore` instance. Shared across clones (so every caller
-    /// that unwraps the same store handle sees the same cached vec) and
-    /// cleared by `apply_index_with_deps` after each commit.
-    pub(crate) cached_all_symbols:
-        std::sync::Arc<std::sync::Mutex<Option<std::sync::Arc<Vec<AnalysisSymbol>>>>>,
 }
 
 impl std::fmt::Debug for IndexStore {

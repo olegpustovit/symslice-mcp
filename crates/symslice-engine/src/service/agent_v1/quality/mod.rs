@@ -4,7 +4,10 @@ mod test_gaps;
 
 use rustc_hash::FxHashMap;
 use std::hash::Hash;
-use std::sync::{Mutex, OnceLock};
+use std::sync::{
+    Mutex, OnceLock,
+    atomic::{AtomicBool, Ordering},
+};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
@@ -149,18 +152,69 @@ fn quality_signal_cache() -> &'static GenerationalCache<QualitySignalCacheKey> {
     CACHE.get_or_init(|| GenerationalCache::new(QUALITY_SIGNAL_TTL, QUALITY_CACHE_MAX))
 }
 
+static HEALTH_RUNNING: AtomicBool = AtomicBool::new(false);
+
+struct HealthWorker;
+
+impl HealthWorker {
+    fn try_acquire() -> Option<Self> {
+        if HEALTH_RUNNING.swap(true, Ordering::AcqRel) {
+            None
+        } else {
+            Some(Self)
+        }
+    }
+}
+
+impl Drop for HealthWorker {
+    fn drop(&mut self) {
+        #[cfg(all(target_os = "linux", target_env = "gnu"))]
+        {
+            unsafe extern "C" {
+                fn malloc_trim(pad: usize) -> std::ffi::c_int;
+            }
+            // SAFETY: malloc_trim accepts any padding size and is thread safe.
+            unsafe {
+                malloc_trim(0);
+            }
+        }
+        HEALTH_RUNNING.store(false, Ordering::Release);
+    }
+}
+
+fn start_health_worker(job: Box<dyn FnOnce() + Send>) -> std::io::Result<bool> {
+    let Some(guard) = HealthWorker::try_acquire() else {
+        return Ok(false);
+    };
+    std::thread::Builder::new()
+        .name("symslice-health".into())
+        .spawn(move || {
+            let _guard = guard;
+            crate::rpc::run_background_analysis(job);
+        })?;
+    Ok(true)
+}
+
 impl CodeService {
     pub(in crate::service) fn evaluate_quality(&self, v: Value) -> anyhow::Result<Value> {
         let args: EvaluateQualityArgs = ValidatedArgs::from_validated(v)?.into_inner();
         let a = args.analysis.to_ascii_lowercase();
         let timer = MetaBuilder::new(0);
+        let _health = if matches!(a.as_str(), "dead_code" | "hotspots" | "test_gaps")
+            && self.shared_handle().is_some()
+        {
+            let Some(guard) = HealthWorker::try_acquire() else {
+                return self.success_response(&timer, json!({"analysis": a, "status":"computing"}));
+            };
+            Some(guard)
+        } else {
+            None
+        };
         // ROADMAP P3.6: wall-clock budget. Wrap the inner dispatch so every
         // analysis handler plays by the same rules: when `max_wait_ms` is
         // set and elapsed time exceeds it, either error out
         // (`DEADLINE_EXCEEDED`) or return the finished payload stamped with
-        // a `BUDGET_EXCEEDED` warning when `partial_ok=true`. Finer-grained
-        // cancellation inside the heavier handlers is follow-up work — this
-        // contract gives callers the bound they can act on now.
+        // a `BUDGET_EXCEEDED` warning when `partial_ok=true`.
         let start = std::time::Instant::now();
         let inner = match a.as_str() {
             "repo_health" => self.quality_repo_health(&args, &timer),
@@ -370,16 +424,44 @@ impl CodeService {
         };
         let generation = self.catalog_generation();
         if let Some(cached) = quality_signal_cache().lookup(&cache_key, generation) {
+            if let Some(error) = cached["error"].as_str() {
+                anyhow::bail!("{error}");
+            }
             return self.success_response(&timer, cached);
         }
+        if let Some(service) = self.shared_handle() {
+            let reader = store.background_reader();
+            let scope = args.scope.clone();
+            start_health_worker(Box::new(move || {
+                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    service.quality_signal_body(&reader, scope.as_deref())
+                }))
+                .unwrap_or_else(|_| Err(anyhow::anyhow!("quality signal computation panicked")));
+                let data = result.unwrap_or_else(|error| json!({"error":format!("{error:#}")}));
+                quality_signal_cache().store(cache_key, generation, data);
+            }))?;
+            return self.success_response(
+                &timer,
+                json!({"analysis":"quality_signal", "status":"computing"}),
+            );
+        }
+        let data = self.quality_signal_body(&store, args.scope.as_deref())?;
+        quality_signal_cache().store(cache_key, generation, data.clone());
+        self.success_response(&timer, data)
+    }
 
+    fn quality_signal_body(
+        &self,
+        store: &symslice_storage::storage::IndexStore,
+        scope: Option<&str>,
+    ) -> anyhow::Result<Value> {
         let adj = store.dependency_graph_strict()?;
         let cycles = find_cycles(&adj);
         let all_symbols = store.all_symbols_for_analysis()?;
         let readiness_inputs =
             AgentReadinessInputs::build(&all_symbols, &adj, store.root_path().ok().as_deref());
         let gov = quality_signal::compute_governance_signal_precomputed(
-            &store,
+            store,
             &cycles,
             &readiness_inputs,
         )?;
@@ -414,7 +496,7 @@ impl CodeService {
                 "dimensions_available": gov.structural.coverage.dimensions_available,
             }),
         );
-        if let Some(scope) = args.scope.as_deref()
+        if let Some(scope) = scope
             && let Some(scoped) = compute_agent_readiness_for_scope(&readiness_inputs, scope)
         {
             // ROADMAP P2.5: the scoped readiness block used to share the
@@ -460,7 +542,6 @@ impl CodeService {
                 current_thresholds().agent_readiness_min,
             );
         }
-        quality_signal_cache().store(cache_key, generation, data.clone());
-        self.success_response(&timer, data)
+        Ok(data)
     }
 }

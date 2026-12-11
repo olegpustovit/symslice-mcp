@@ -50,28 +50,6 @@ enum FileClass {
     Vendored = 5,
 }
 
-fn skipped_in_scope(
-    store: &IndexStore,
-    scope: Option<&str>,
-    exclude: &[String],
-) -> anyhow::Result<bool> {
-    let Some(paths) = store.get_meta("search_skipped_paths")? else {
-        return Ok(false);
-    };
-    let paths: Vec<String> = serde_json::from_str(&paths)?;
-    let glob = scope
-        .filter(|scope| scope.contains(['*', '?']))
-        .and_then(|scope| globset::Glob::new(scope).ok())
-        .map(|glob| glob.compile_matcher());
-    Ok(paths.iter().any(|path| {
-        !exclude.iter().any(|pattern| path.contains(pattern))
-            && glob.as_ref().map_or_else(
-                || scope.is_none_or(|scope| path.contains(scope)),
-                |glob| glob.is_match(path),
-            )
-    }))
-}
-
 fn classify_path(path: &str) -> FileClass {
     let has_prefix = |p: &str| path == p || path.split('/').rev().skip(1).any(|part| part == p);
     if symslice_language_support::is_vendored_path(path) {
@@ -643,17 +621,41 @@ impl CodeService {
                 Err(e) => return self.error_response(&MetaBuilder::new(0), e),
             };
 
+        use crate::service::helpers::{
+            ScopeMatcher, skipped_in_scope, skipped_warning, unknown_scope_warning,
+        };
+        let scope = ScopeMatcher::new(plan.scope.as_deref());
+        let scope_unindexed = if let Some(scope) = plan.scope.as_deref() {
+            !code_store
+                .as_ref()
+                .map(|store| store.scope_has_files(scope))
+                .transpose()?
+                .unwrap_or(false)
+                && !doc_store
+                    .as_ref()
+                    .map(|store| store.scope_has_files(scope))
+                    .transpose()?
+                    .unwrap_or(false)
+        } else {
+            false
+        };
+        if scope_unindexed {
+            warnings.push(unknown_scope_warning(
+                plan.scope.as_deref().unwrap_or_default(),
+            ));
+        }
         let scope_skipped = if let Some(store) = &code_store {
             skipped_in_scope(
                 store,
-                plan.scope.as_deref(),
+                &scope,
                 args.exclude.as_deref().unwrap_or(&[]),
+                plan.query_mode_effective == "regex",
             )?
         } else {
             false
         };
         if scope_skipped {
-            warnings.push(json!({"code":"INDEX_FILES_SKIPPED", "message":"Some source files in this search scope could not be indexed."}));
+            warnings.push(skipped_warning());
         }
 
         let generation = |code: Option<&IndexStore>, docs: Option<&DocStore>| match (code, docs) {
@@ -700,7 +702,7 @@ impl CodeService {
                 let confidence = if rows.len() > 1 {
                     warnings.push(json!({"code":"AMBIGUOUS_IDENTIFIER"}));
                     Confidence::Partial
-                } else if stale || scope_skipped {
+                } else if stale || scope_skipped || scope_unindexed {
                     Confidence::Partial
                 } else {
                     Confidence::Safe
@@ -745,6 +747,7 @@ impl CodeService {
             &mut counts,
         );
         drop(count);
+        crate::rpc::check_cancelled()?;
         let lexical = tracing::debug_span!("query_lexical_pass").entered();
         let stats = match self.run_lexical_pass(
             &args,
@@ -761,6 +764,7 @@ impl CodeService {
         };
 
         drop(lexical);
+        crate::rpc::check_cancelled()?;
         let semantic = tracing::debug_span!("query_semantic_pass").entered();
         let semantic_requested = match self.run_semantic_pass(
             &args,
@@ -775,6 +779,7 @@ impl CodeService {
         };
 
         drop(semantic);
+        crate::rpc::check_cancelled()?;
         if bounded {
             warnings.push(json!({"code":"SEARCH_CANDIDATES_BOUNDED",
                 "message":"NL ranked a capped lexical candidate set. Match totals are lower bounds."}));
@@ -860,16 +865,8 @@ impl CodeService {
         {
             let mut ids = Vec::new();
             for (file, line) in ranking::frames(&args.query, &store.root_path()?) {
-                if let Some(scope) = plan.scope.as_deref() {
-                    let within = if scope.contains(['*', '?']) {
-                        globset::Glob::new(scope)
-                            .is_ok_and(|glob| glob.compile_matcher().is_match(&file))
-                    } else {
-                        file.contains(scope)
-                    };
-                    if !within {
-                        continue;
-                    }
+                if !scope.matches(&file) {
+                    continue;
                 }
                 if let Some(id) = store.symbol_id_at_location(&file, line)?
                     && !ids.contains(&id)
@@ -887,6 +884,14 @@ impl CodeService {
             pinned.append(&mut items);
             dedupe_by_stable_id(&mut pinned);
             items = pinned;
+        }
+
+        if plan.scope.is_some() && plan.query_mode_effective == "natural_language" {
+            items.retain(|item| {
+                item.pointer("/ref/path")
+                    .and_then(Value::as_str)
+                    .is_some_and(|path| scope.matches(path))
+            });
         }
 
         // ROADMAP P2.1: when a hybrid search returns only doc-section hits
@@ -936,7 +941,9 @@ impl CodeService {
         //   *relative* signals only.
         let confidence = match plan.query_mode_effective.as_str() {
             "natural_language" => Confidence::Partial,
-            _ if stats.fuzzy_applied || semantic_requested || scope_skipped => Confidence::Partial,
+            _ if stats.fuzzy_applied || semantic_requested || scope_skipped || scope_unindexed => {
+                Confidence::Partial
+            }
             _ => {
                 let (conf, calib) = calibrate_keyword_confidence(
                     &items,

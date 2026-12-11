@@ -111,7 +111,6 @@ impl IndexStore {
             cached_total_bytes: Default::default(),
             cached_root_path: Default::default(),
             ro_conn: Default::default(),
-            cached_all_symbols: Default::default(),
         };
         let conn = db::open_rw(&store.db_path)?;
         migrations::apply_code_index_migrations(&conn)?;
@@ -128,7 +127,6 @@ impl IndexStore {
             cached_total_bytes: Default::default(),
             cached_root_path: Default::default(),
             ro_conn: Default::default(),
-            cached_all_symbols: Default::default(),
         };
         let ready = (|| -> anyhow::Result<bool> {
             let conn = store.open_read_only()?;
@@ -180,7 +178,6 @@ impl IndexStore {
             cached_root_path: self.cached_root_path.clone(),
             ro_conn: self.ro_conn.clone(),
             cached_total_bytes: Default::default(),
-            cached_all_symbols: Default::default(),
         }
     }
 
@@ -445,11 +442,6 @@ impl IndexStore {
             Self::reset_repo_info(&writer.conn, repo, root, indexed_at, version, stamp)?;
         }
         tx.commit()?;
-        if !writer.keep_generation.get()
-            && let Ok(mut guard) = self.cached_all_symbols.lock()
-        {
-            *guard = None;
-        }
         Ok(())
     }
 

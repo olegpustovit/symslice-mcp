@@ -1,6 +1,52 @@
 use super::*;
 use std::fs;
 
+#[test]
+fn watched_encoding_change_removes_old_facts_and_recovers_on_a_valid_edit() {
+    let (_folder, root, config, indexer) = fixture();
+    let path = root.join("edited.py");
+    fs::write(&path, "def old(): pass\n").unwrap();
+    let initial = index_workspace(&config, &root, &indexer).unwrap();
+    let db = config.repo_db_path(&initial.summary.repo);
+    let store = IndexStore::open_existing(db).unwrap().unwrap();
+    assert!(store.file_exists("edited.py").unwrap());
+    let model = EmbedderSlot::new();
+    let edit = || {
+        reconcile_watched(
+            &config,
+            &root,
+            &indexer,
+            &model,
+            Some(std::slice::from_ref(&path)),
+            &|| Ok(()),
+        )
+        .unwrap()
+    };
+    fs::write(&path, b"def old(): pass\n# \xff\n").unwrap();
+    let skipped = edit();
+    assert!(!store.file_exists("edited.py").unwrap());
+    assert_eq!(
+        store.get_meta("search_skipped_paths").unwrap().as_deref(),
+        Some("[\"edited.py\"]")
+    );
+    assert!(
+        !skipped
+            .warnings
+            .iter()
+            .any(|w| w.code == "INDEX_FILES_FAILED")
+    );
+    fs::write(&path, "def recovered(): pass\n").unwrap();
+    edit();
+    assert_eq!(
+        store.file_outline("edited.py").unwrap()[0]["name"],
+        "recovered"
+    );
+    assert_eq!(
+        store.get_meta("search_skipped_paths").unwrap().as_deref(),
+        Some("[]")
+    );
+}
+
 fn fixture() -> (tempfile::TempDir, PathBuf, AppConfig, Arc<Indexer>) {
     let folder = tempfile::tempdir().unwrap();
     let root = folder.path().canonicalize().unwrap().join("project");
@@ -239,7 +285,7 @@ fn unindexed_non_utf8_source_does_not_make_future_edits_retry_the_repo() {
 }
 
 #[test]
-fn invalid_source_preserves_last_good_fingerprint_and_recovers() {
+fn invalid_source_is_removed_and_recovers_on_a_valid_rebuild() {
     let (_folder, root, config, indexer) = fixture();
     let path = root.join("a.ts");
     fs::write(
@@ -259,21 +305,14 @@ fn invalid_source_preserves_last_good_fingerprint_and_recovers() {
     let old_hash = store.file_content_hash("a.ts").unwrap();
     fs::write(&path, [0xff]).unwrap();
     let failed = index_workspace(&config, &root, &indexer).unwrap();
-    assert_eq!(failed.summary.file_count, 2);
+    assert_eq!(failed.summary.file_count, 1);
     assert!(
         failed
             .warnings
             .iter()
-            .any(|warning| warning.code == "INDEX_FILES_FAILED")
+            .any(|warning| warning.code == "INDEX_FILES_SKIPPED")
     );
-    assert_eq!(store.file_content_hash("a.ts").unwrap(), old_hash);
-    assert!(
-        !store
-            .get_meta("index_failures")
-            .unwrap()
-            .unwrap()
-            .is_empty()
-    );
+    assert_eq!(store.file_content_hash("a.ts").unwrap(), None);
     fs::write(
         &path,
         "export function newCode() {}
@@ -509,7 +548,7 @@ fn changing_alias_configuration_rebinds_unchanged_importers() {
 }
 
 #[test]
-fn full_ingest_keeps_the_generation_and_last_good_data_on_read_failure() {
+fn full_ingest_commits_the_removal_of_an_undecodable_file() {
     let (_folder, root, config, _) = fixture();
     let path = root.join("a.ts");
     fs::write(&path, "export function keep() {}\n").unwrap();
@@ -528,6 +567,6 @@ fn full_ingest_keeps_the_generation_and_last_good_data_on_read_failure() {
         store
             .symbol_record("a.ts::keep#function")
             .unwrap()
-            .is_some()
+            .is_none()
     );
 }

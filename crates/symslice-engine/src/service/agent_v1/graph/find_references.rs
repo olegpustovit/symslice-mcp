@@ -10,7 +10,7 @@ use crate::service::require_store;
 use crate::service::savings::{Confidence, MetaBuilder};
 
 struct RefFilter<'a> {
-    scope: Option<&'a str>,
+    scope: crate::service::helpers::ScopeMatcher,
     exclude: &'a [String],
     include_non_code: bool,
     include_vendored: bool,
@@ -25,7 +25,7 @@ impl<'a> RefFilter<'a> {
             .map(symslice_language_support::scope_opts_in)
             .unwrap_or(false);
         Self {
-            scope,
+            scope: crate::service::helpers::ScopeMatcher::new(scope),
             exclude: args.exclude.as_deref().unwrap_or(&[]),
             include_non_code: args.include_non_code.unwrap_or(false),
             include_vendored: args.include_vendored.unwrap_or(false) || scope_opts_in,
@@ -39,10 +39,7 @@ impl<'a> RefFilter<'a> {
         if !self.include_vendored && symslice_language_support::is_vendored_path(path) {
             return false;
         }
-        if let Some(prefix) = self.scope
-            && !path.starts_with(prefix)
-            && !path.contains(prefix)
-        {
+        if !self.scope.matches(path) {
             return false;
         }
         for pattern in self.exclude {
@@ -110,7 +107,11 @@ pub(crate) struct Grouped {
     pub lexical: Vec<Value>,
 }
 
-fn group(resolution: &Resolution, filter: &RefFilter<'_>, definitions: bool) -> Grouped {
+fn group(
+    resolution: &Resolution,
+    filter: &RefFilter<'_>,
+    definitions: bool,
+) -> anyhow::Result<Grouped> {
     let mut grouped = Grouped {
         resolved: Vec::new(),
         ambiguous: Vec::new(),
@@ -124,6 +125,7 @@ fn group(resolution: &Resolution, filter: &RefFilter<'_>, definitions: bool) -> 
         }
     }
     for hit in &resolution.hits {
+        crate::rpc::check_cancelled()?;
         if !filter.admits(&hit.file) {
             continue;
         }
@@ -134,13 +136,14 @@ fn group(resolution: &Resolution, filter: &RefFilter<'_>, definitions: bool) -> 
         };
         rows.push(hit_json(resolution, hit));
     }
-    grouped
+    Ok(grouped)
 }
 
 /// Calling symbols per file, from resolved records' enclosing symbols.
-fn callers(resolution: &Resolution, filter: &RefFilter<'_>) -> Value {
+fn callers(resolution: &Resolution, filter: &RefFilter<'_>) -> anyhow::Result<Value> {
     let mut per_file: std::collections::BTreeMap<&str, Vec<&str>> = Default::default();
     for hit in &resolution.hits {
+        crate::rpc::check_cancelled()?;
         if hit.quality != Quality::Resolved || !filter.admits(&hit.file) {
             continue;
         }
@@ -151,12 +154,12 @@ fn callers(resolution: &Resolution, filter: &RefFilter<'_>) -> Value {
             }
         }
     }
-    Value::Array(
+    Ok(Value::Array(
         per_file
             .into_iter()
             .map(|(file, callers)| json!({ "file": file, "calling_symbols": callers }))
             .collect(),
-    )
+    ))
 }
 
 /// File-level evidence for `impact`, with the default reference filter and
@@ -187,6 +190,7 @@ pub(crate) fn impact_sets(
         .iter()
         .filter(|hit| filter.admits(&hit.file))
     {
+        crate::rpc::check_cancelled()?;
         let slot = match hit.quality {
             Quality::Resolved => 0,
             Quality::Ambiguous => 1,
@@ -259,7 +263,7 @@ impl CodeService {
         let (mut total_resolved, mut total_ambiguous, mut total_lexical) = (0, 0, 0);
         for ident in identifiers {
             let resolution = reference_index::resolve(store, ident, None)?;
-            let grouped = group(&resolution, &filter, false);
+            let grouped = group(&resolution, &filter, false)?;
             total_resolved += grouped.resolved.len();
             total_ambiguous += grouped.ambiguous.len();
             total_lexical += grouped.lexical.len();
@@ -298,7 +302,7 @@ impl CodeService {
             mut resolved,
             mut ambiguous,
             mut lexical,
-        } = group(&resolution, &filter, true);
+        } = group(&resolution, &filter, true)?;
         let totals = (resolved.len(), ambiguous.len(), lexical.len());
         let limit = args.limit.unwrap_or(50).clamp(1, 500);
         let mut remaining = limit;
@@ -329,7 +333,7 @@ impl CodeService {
             "candidate_text_hits": lexical,
         });
         if args.include_call_chain.unwrap_or(false) {
-            data["call_chain"] = callers(&resolution, &filter);
+            data["call_chain"] = callers(&resolution, &filter)?;
         }
         let mut warnings = weak_warning(totals.1, totals.2);
         if definition_count > 1 {

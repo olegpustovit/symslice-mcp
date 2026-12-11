@@ -14,6 +14,11 @@ use crate::db;
 // large ones, including while a replaced generation is still serving a call.
 pub(super) const MIN_ROWS: i64 = 65_536;
 const MAX_ROWS: usize = 1_000_000;
+// Scan the vector chunks by row ID, looking up their metadata by primary key.
+// Ordering on c.chunk_id makes SQLite materialize the vector blobs in a sort.
+const READ_CHUNKS: &str = "SELECT c.rowids,c.validity,v.vectors
+    FROM vec_symbol_embeddings_vector_chunks00 v
+    CROSS JOIN vec_symbol_embeddings_chunks c ON c.chunk_id=v.rowid ORDER BY v.rowid";
 
 #[derive(Default)]
 pub(super) struct DenseCache(Mutex<Option<Build>>);
@@ -97,7 +102,7 @@ impl IndexStore {
         let query_array = <&[f32; EMBEDDING_DIM]>::try_from(query)?;
         let q = Quantized::new(0, query_array);
         let candidates =
-            tracing::debug_span!("query_dense_scan").in_scope(|| matrix.candidates(&q, k));
+            tracing::debug_span!("query_dense_scan").in_scope(|| matrix.candidates(&q, k))?;
         let conn = self.open_read_only()?;
         let snapshot = conn.unchecked_transaction()?;
         if generation(&snapshot)? != matrix.generation {
@@ -157,10 +162,7 @@ impl Matrix {
             "accelerator capacity exceeded ({count} vectors)"
         );
         let mut rows = Vec::with_capacity(count);
-        let mut statement = conn.prepare(
-            "SELECT c.rowids,c.validity,v.vectors FROM vec_symbol_embeddings_chunks c
-             JOIN vec_symbol_embeddings_vector_chunks00 v ON v.rowid=c.chunk_id ORDER BY c.chunk_id",
-        )?;
+        let mut statement = conn.prepare(READ_CHUNKS)?;
         let mut chunks = statement.query([])?;
         while let Some(row) = chunks.next()? {
             let ids = row.get_ref(0)?.as_blob()?;
@@ -194,14 +196,17 @@ impl Matrix {
         Ok(Self { generation, rows })
     }
 
-    fn candidates(&self, q: &Quantized, k: usize) -> BinaryHeap<Candidate> {
+    fn candidates(&self, q: &Quantized, k: usize) -> anyhow::Result<BinaryHeap<Candidate>> {
         let retain = k.min(self.rows.len());
         if retain == 0 {
-            return BinaryHeap::new();
+            return Ok(BinaryHeap::new());
         }
         let mut nearest = BinaryHeap::with_capacity(retain);
         let dot = dot_product();
-        for row in &self.rows {
+        for (i, row) in self.rows.iter().enumerate() {
+            if i % 1024 == 0 {
+                crate::cancellation::check()?;
+            }
             // Query norm is constant across the candidates.
             let distance =
                 row.norm_sq - (dot(&q.values, &row.values) as f32 * q.scale * row.scale * 2.0);
@@ -217,7 +222,7 @@ impl Matrix {
                 *worst = candidate;
             }
         }
-        nearest
+        Ok(nearest)
     }
 }
 
@@ -332,10 +337,18 @@ mod tests {
             )?;
         }
         conn.execute("DELETE FROM vec_symbol_embeddings WHERE symbol_rowid=3", [])?;
+        let mut explain = conn.prepare(&format!("EXPLAIN QUERY PLAN {READ_CHUNKS}"))?;
+        let plan = explain
+            .query_map([], |row| row.get::<_, String>(3))?
+            .collect::<Result<Vec<_>, _>>()?;
+        assert!(
+            plan.iter().all(|step| !step.contains("TEMP B-TREE")),
+            "vector chunks must stream without materializing a sort: {plan:?}"
+        );
         let matrix = Matrix::load(&conn)?;
         assert_eq!(matrix.rows.len(), 2);
         let quantized = Quantized::new(0, &query);
-        let results = matching_ids(&conn, quantized.norm_sq, matrix.candidates(&quantized, 2))?;
+        let results = matching_ids(&conn, quantized.norm_sq, matrix.candidates(&quantized, 2)?)?;
         let exact = vector_index::query_knn(&conn, vector_index::Domain::Symbol, &query, 2)?;
         assert_eq!(results.len(), exact.len());
         for (estimate, original) in results.iter().zip(&exact) {

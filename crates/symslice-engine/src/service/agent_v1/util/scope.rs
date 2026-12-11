@@ -15,10 +15,7 @@ pub(in crate::service) fn path_matches_filter(
     exclude: Option<&[String]>,
     file_pattern: Option<&str>,
 ) -> bool {
-    if let Some(scope) = scope
-        && !scope.is_empty()
-        && !path.contains(scope)
-    {
+    if !crate::service::helpers::ScopeMatcher::new(scope).matches(path) {
         return false;
     }
     if let Some(excludes) = exclude {

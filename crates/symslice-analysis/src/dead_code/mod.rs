@@ -3,7 +3,7 @@
 mod entrypoints;
 mod reachability;
 
-use rustc_hash::FxHashSet;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use serde_json::{Value, json};
 
@@ -71,13 +71,59 @@ pub fn dead_code_payload(
     include_vendored: bool,
     paranoid: bool,
 ) -> anyhow::Result<Value> {
+    let all_symbols = store.analysis_symbols(false)?;
+    let dep_graph = store.dependency_graph_strict()?;
+    dead_code_payload_with_inputs(
+        store,
+        granularity,
+        min_confidence,
+        include_tests,
+        entry_patterns,
+        limit,
+        include_vendored,
+        paranoid,
+        &all_symbols,
+        &dep_graph,
+    )
+}
+
+pub(crate) fn count_dead_files(
+    store: &IndexStore,
+    all_symbols: &[AnalysisSymbol],
+    dep_graph: &FxHashMap<String, Vec<String>>,
+) -> anyhow::Result<usize> {
+    let data = dead_code_payload_with_inputs(
+        store,
+        "file",
+        0.5,
+        true,
+        &[],
+        None,
+        false,
+        false,
+        all_symbols,
+        dep_graph,
+    )?;
+    Ok(data["dead_file_count"].as_u64().unwrap_or(0) as usize)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn dead_code_payload_with_inputs(
+    store: &IndexStore,
+    granularity: &str,
+    min_confidence: f64,
+    include_tests: bool,
+    entry_patterns: &[String],
+    limit: Option<usize>,
+    include_vendored: bool,
+    paranoid: bool,
+    all_symbols: &[AnalysisSymbol],
+    dep_graph: &FxHashMap<String, Vec<String>>,
+) -> anyhow::Result<Value> {
     let effective_min_confidence = if paranoid { 0.0 } else { min_confidence };
     let symbol_pass = paranoid || granularity == "symbol";
-    let all_symbols = store.all_symbols_for_analysis()?;
-    let dep_graph = store.dependency_graph_strict()?;
     let all_files = store.all_file_paths()?;
     let root_path = store.root_path().ok();
-    let file_contents = store.all_file_contents().unwrap_or_default();
 
     // Files that actually contain executable code. A file with only
     // JSON keys (tags.scm captures them as `constant`) or other data-only
@@ -100,13 +146,12 @@ pub fn dead_code_payload(
     let reachability = build_repo_reachability(
         store,
         &all_files,
-        &dep_graph,
+        dep_graph,
         root_path.as_deref(),
         include_tests,
         entry_patterns,
-        &all_symbols,
-        &file_contents,
-    );
+        all_symbols,
+    )?;
 
     // Filter shared across both the `dead_files` pass and the
     // `heuristic_disagreements` pass — only files that meaningfully sit
@@ -130,6 +175,7 @@ pub fn dead_code_payload(
     let mut dead_files: Vec<Value> = Vec::new();
     let mut new_dead_set: FxHashSet<&str> = FxHashSet::default();
     for file in &all_files {
+        symslice_storage::cancellation::check()?;
         if !in_scope(file.as_str()) {
             continue;
         }
@@ -217,6 +263,7 @@ pub fn dead_code_payload(
     let mut heuristic_disagreements: Vec<Value> = Vec::new();
     if paranoid {
         for file in &all_files {
+            symslice_storage::cancellation::check()?;
             if !in_scope(file.as_str()) {
                 continue;
             }
@@ -280,7 +327,8 @@ pub fn dead_code_payload(
             .names_mentioned_outside_self(&candidates)
             .unwrap_or_default();
 
-        for symbol in &all_symbols {
+        for symbol in all_symbols {
+            symslice_storage::cancellation::check()?;
             if !include_vendored && symslice_language_support::is_vendored_path(&symbol.file_path) {
                 continue;
             }
@@ -412,8 +460,7 @@ pub fn dead_code_v2_payload(store: &IndexStore, min_confidence: f64) -> anyhow::
         false,
         &[],
         &all_symbols,
-        &all_file_contents,
-    );
+    )?;
 
     let mut dead_symbols: Vec<Value> = Vec::new();
     for symbol in &all_symbols {

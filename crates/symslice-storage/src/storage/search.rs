@@ -14,6 +14,11 @@ use super::row_utils::{
 use super::types::SearchCandidate;
 
 impl IndexStore {
+    pub fn scope_has_files(&self, scope: &str) -> anyhow::Result<bool> {
+        let conn = self.open_read_only()?;
+        super::row_utils::scope_has_files(&conn, "files", scope)
+    }
+
     pub fn has_large_symbol_index(&self) -> anyhow::Result<bool> {
         let conn = self.open_read_only()?;
         let row: i64 = conn.query_row("SELECT COALESCE(MAX(row_id),0) FROM symbols", [], |r| {
@@ -60,12 +65,7 @@ impl IndexStore {
             sql.push_str(" AND s.kind = ?");
             params.push(kind.to_owned().into());
         }
-        if let Some(scope) = scope.filter(|scope| scope.contains(['*', '?'])) {
-            sql.push_str(" AND s.file_path GLOB ?");
-            params.push(scope.to_owned().into());
-        } else {
-            push_scope_clause(&mut sql, &mut params, "s.file_path", scope);
-        }
+        push_scope_clause(&mut sql, &mut params, "s.file_path", scope);
         push_exclude_clause(&mut sql, &mut params, "s.file_path", exclude);
         sql.push_str(" ORDER BY s.file_path, s.start_line, s.id LIMIT 50");
         let conn = self.open_read_only()?;

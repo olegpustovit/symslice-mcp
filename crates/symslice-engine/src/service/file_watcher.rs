@@ -156,6 +156,7 @@ fn run_watcher(
     watcher.watch(root, RecursiveMode::Recursive)?;
     let model = EmbedderSlot::new();
     let mut periodic = Instant::now() + RETRY_AFTER;
+    let mut retry_delay = Duration::ZERO;
     let mut pending = FxHashSet::default();
     let mut deadline = None;
     let mut claim = false;
@@ -182,7 +183,7 @@ fn run_watcher(
             claim = false;
             periodic = now;
         }
-        if now >= periodic || !pending.is_empty() {
+        if now >= periodic || (!pending.is_empty() && retry_delay.is_zero()) {
             deadline.get_or_insert(now + DEBOUNCE);
             if !claim {
                 states.mark_watcher_start(repo);
@@ -232,6 +233,7 @@ fn run_watcher(
         });
         match result {
             Ok(()) => {
+                retry_delay = Duration::ZERO;
                 states.mark_watcher_done(repo);
                 if !selective {
                     periodic = Instant::now() + RECONCILE_EVERY;
@@ -240,7 +242,8 @@ fn run_watcher(
             Err(error) => {
                 tracing::warn!(%repo, %error, "watcher reconciliation failed");
                 states.mark_watcher_error(repo, &format!("{error:#}"));
-                periodic = Instant::now() + RETRY_AFTER;
+                retry_delay = (retry_delay * 2).clamp(RETRY_AFTER, RECONCILE_EVERY);
+                periodic = Instant::now() + retry_delay;
             }
         }
         claim = false;

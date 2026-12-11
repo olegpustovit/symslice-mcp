@@ -181,6 +181,16 @@ from the index, so a Rust enum is `#type` (for example
 | `impact` | `ref` (`analysis` = `blast_radius` (default) \| `rename_safety`) | `new_name` (rename); `limit` (50) | Files that use a symbol; rename coverage and name collisions |
 | `health` | `analysis` = `quality_signal` \| `hotspots` \| `dead_code` \| `repo_health` \| `test_gaps` | `scope`; `top_n`; `min_confidence`; `include_tests`; `max_tokens` | Agent-readiness dimensions, churn × complexity hotspots, dead-code and heuristic test-gap candidates |
 
+Workspace paths may be relative or absolute within the workspace. A scope
+without indexed paths returns `SCOPE_NOT_INDEXED`. Read items clipped by
+`max_tokens` carry `truncated: true`. `health` can return
+`status: "computing"` while a background result is being prepared or
+another health analysis is running. Retry the request to get the result.
+
+MCP stdio frames have an 8 MiB limit. An oversized frame returns a parse
+error with a complete top-level id recovered from the prefix, or `null`
+when the prefix contains no readable id.
+
 Keyword search checks exact declarations first, including `Type::method` and `Type.method`. A unique declaration includes its body when it fits. Unmatched code-shaped names return `NO_MATCH`. Use `fuzzy=true` for approximate names. Natural-language search ranks code candidates and promotes indexed locations named in a stack trace.
 
 Natural-language search combines semantic results with source-body matches for queries up to 200 bytes. Pass `literal_text=false` to use the previous ranker with the current model, or `nl_ranking=true` to enable identifier-aware reranking.

@@ -75,8 +75,7 @@ pub(crate) fn normalize_scope(scope: &str) -> String {
         .to_string()
 }
 
-/// Append an `AND (col = ? OR col LIKE ? OR col LIKE ?)` clause matching an
-/// optional scope (exact / prefix / contains). No-op when `scope` is `None`.
+/// Match a case-insensitive path substring or glob.
 pub(crate) fn push_scope_clause(
     sql: &mut String,
     params: &mut Vec<rusqlite::types::Value>,
@@ -86,13 +85,32 @@ pub(crate) fn push_scope_clause(
     let Some(scope) = scope else {
         return;
     };
-    let scope = normalize_scope(scope);
-    sql.push_str(&format!(
-        " AND ({column} = ? OR {column} LIKE ? OR {column} LIKE ?)"
-    ));
-    params.push(rusqlite::types::Value::from(scope.clone()));
-    params.push(rusqlite::types::Value::from(format!("{scope}%")));
-    params.push(rusqlite::types::Value::from(format!("%{scope}%")));
+    let scope = scope.replace('\\', "/");
+    if let Some(tail) = scope.strip_prefix("**/") {
+        sql.push_str(&format!(
+            " AND (lower({column}) GLOB lower(?) OR lower({column}) GLOB lower(?))"
+        ));
+        params.extend([tail.to_owned().into(), scope.into()]);
+    } else if scope.contains(['*', '?']) {
+        sql.push_str(&format!(" AND lower({column}) GLOB lower(?)"));
+        params.push(scope.into());
+    } else {
+        sql.push_str(&format!(" AND instr(lower({column}), lower(?)) > 0"));
+        params.push(scope.into());
+    }
+}
+
+pub(crate) fn scope_has_files(
+    conn: &rusqlite::Connection,
+    table: &str,
+    scope: &str,
+) -> anyhow::Result<bool> {
+    let mut sql = format!("SELECT EXISTS(SELECT 1 FROM {table} WHERE 1=1");
+    let mut params = Vec::new();
+    push_scope_clause(&mut sql, &mut params, "file_path", Some(scope));
+    sql.push(')');
+    let mut query = conn.prepare_cached(&sql)?;
+    Ok(query.query_row(rusqlite::params_from_iter(params.iter()), |row| row.get(0))?)
 }
 
 /// Append `AND (col NOT LIKE ? AND col NOT LIKE ?)` for each exclude pattern.

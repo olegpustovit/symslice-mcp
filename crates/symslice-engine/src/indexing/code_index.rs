@@ -296,6 +296,11 @@ fn reconcile_with(
     };
     let selective = edits.is_some();
     let mut unsupported_encoding = Vec::new();
+    let mut rejected: BTreeSet<String> = store
+        .get_meta("unsupported_encoding")?
+        .map(|json| serde_json::from_str(&json))
+        .transpose()?
+        .unwrap_or_default();
     let (inventory, known, existing) = if let Some(files) = edits {
         let mut existing = FxHashMap::default();
         for file in &files {
@@ -322,11 +327,6 @@ fn reconcile_with(
         )
     } else {
         let mut inventory = walk_candidates(&root, config, &registry, checkpoint)?;
-        let rejected: BTreeSet<String> = store
-            .get_meta("unsupported_encoding")?
-            .map(|json| serde_json::from_str(&json))
-            .transpose()?
-            .unwrap_or_default();
         inventory.files.retain(|file| {
             if rejected.contains(&file.relative)
                 && read_source(&root, &file.relative)
@@ -362,7 +362,7 @@ fn reconcile_with(
     let mut skipped = inventory.skipped;
     let mut known_vec: Vec<_> = known.iter().cloned().collect();
     known_vec.sort_unstable();
-    let removed: Vec<_> = existing
+    let mut removed: Vec<_> = existing
         .keys()
         .filter(|path| !known.contains(*path))
         .cloned()
@@ -412,7 +412,10 @@ fn reconcile_with(
     if selective {
         for file in &candidates {
             skipped.remove(&file.relative);
+            rejected.remove(&file.relative);
         }
+    } else {
+        rejected.clear();
     }
     let mut counts = PayloadCounts {
         candidate_files: candidates.len(),
@@ -493,11 +496,16 @@ fn reconcile_with(
                         let entry = match entry {
                             Ok(file) => file,
                             Err(error)
-                                if !existing.contains_key(candidate)
-                                    && error
-                                        .downcast_ref::<std::io::Error>()
-                                        .is_some_and(|io| io.kind() == ErrorKind::InvalidData) =>
+                                if error
+                                    .downcast_ref::<std::io::Error>()
+                                    .is_some_and(|io| io.kind() == ErrorKind::InvalidData) =>
                             {
+                                if existing.contains_key(candidate) {
+                                    let path = candidate.to_owned();
+                                    writer.mark_dispatch_changes(&path)?;
+                                    writer.remove_files(std::slice::from_ref(&path))?;
+                                    removed.push(path);
+                                }
                                 unsupported_encoding.push(candidate.to_owned());
                                 continue;
                             }
@@ -571,12 +579,8 @@ fn reconcile_with(
                 symslice_language_support::packages::extract_package_names(&root.to_string_lossy());
             writer.set_meta("package_names", &serde_json::to_string(&names)?)?;
         }
-        if !selective {
-            writer.set_meta(
-                "unsupported_encoding",
-                &serde_json::to_string(&unsupported_encoding)?,
-            )?;
-        }
+        rejected.extend(unsupported_encoding.iter().cloned());
+        writer.set_meta("unsupported_encoding", &serde_json::to_string(&rejected)?)?;
         skipped.extend(unsupported_encoding.iter().cloned());
         writer.set_meta("search_skipped_paths", &serde_json::to_string(&skipped)?)?;
         if failures.is_empty() {

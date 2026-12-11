@@ -116,9 +116,10 @@ pub fn open_ro(path: &Path) -> StorageResult<Connection> {
         path,
         OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )?;
-    conn.busy_timeout(Duration::from_millis(5000))?;
+    conn.busy_handler(Some(wait_for_reader))?;
     conn.pragma_update(None, "mmap_size", 268_435_456i64)?;
     conn.set_prepared_statement_cache_capacity(32);
+    conn.progress_handler(2048, Some(crate::cancellation::stopped))?;
     Ok(conn)
 }
 
@@ -127,7 +128,16 @@ pub fn open_rw(path: &Path) -> StorageResult<Connection> {
     let conn = Connection::open(path)?;
     apply_rw_pragmas(&conn)?;
     conn.set_prepared_statement_cache_capacity(32);
+    conn.progress_handler(2048, Some(crate::cancellation::stopped))?;
     Ok(conn)
+}
+
+fn wait_for_reader(attempt: i32) -> bool {
+    if attempt >= 1_000 || crate::cancellation::stopped() {
+        return false;
+    }
+    std::thread::sleep(Duration::from_millis(5));
+    !crate::cancellation::stopped()
 }
 
 /// Best-effort passive WAL checkpoint against an existing database file.

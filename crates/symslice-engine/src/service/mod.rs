@@ -628,7 +628,7 @@ impl CodeService {
             .flatten();
         // Public answers are reshaped after dispatch; keep the few arguments that steer it.
         let shape = compact::compacts(tool_name).then(|| {
-            json!({"view": arguments.get("view"), "kind": arguments.get("kind"), "goal": arguments.get("goal")})
+            json!({"view": arguments.get("view"), "kind": arguments.get("kind"), "goal": arguments.get("goal"), "max_tokens": arguments.get("max_tokens")})
         });
         let variant = match tool_name {
             // New surface.

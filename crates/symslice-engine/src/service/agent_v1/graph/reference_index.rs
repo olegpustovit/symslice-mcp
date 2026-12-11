@@ -71,6 +71,7 @@ pub(crate) fn resolve(
     resolver.follow_reexports(&rows)?;
     let mut hits = Vec::new();
     for (file, row) in rows {
+        crate::rpc::check_cancelled()?;
         if let Some((quality, target)) = resolver.classify(&file, &row)? {
             hits.push(Hit {
                 file,
@@ -129,6 +130,7 @@ impl Resolver<'_> {
         );
         let mut sources = Vec::new();
         for (file, specifier) in imports {
+            crate::rpc::check_cancelled()?;
             if let Some(target) = self.import_target(file, specifier)? {
                 sources.push((file.clone(), target));
             }
@@ -136,7 +138,10 @@ impl Resolver<'_> {
         for _ in 0..8 {
             let mut changed = false;
             for reach in &mut self.reach {
-                for (file, target) in &sources {
+                for (i, (file, target)) in sources.iter().enumerate() {
+                    if i % 256 == 0 {
+                        crate::rpc::check_cancelled()?;
+                    }
                     if reach.contains(target) && !reach.contains(file) {
                         reach.insert(file.clone());
                         changed = true;

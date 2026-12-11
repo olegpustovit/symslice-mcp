@@ -1,3 +1,4 @@
+pub mod cancellation;
 pub mod class_hierarchy;
 pub mod config;
 pub mod db;

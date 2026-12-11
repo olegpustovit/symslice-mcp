@@ -54,6 +54,7 @@ use std::path::Path;
 use symslice_core::reachability::EdgeKind;
 use symslice_language_support::is_test_file;
 use symslice_language_support::traits::LiveRootConfidence;
+use symslice_storage::cancellation::check;
 use symslice_storage::storage::{AnalysisSymbol, IndexStore};
 
 use crate::evidence::EvidenceNote;
@@ -105,8 +106,7 @@ pub(crate) fn build_repo_reachability(
     include_tests: bool,
     entry_patterns: &[String],
     all_symbols: &[AnalysisSymbol],
-    file_contents: &[(String, String)],
-) -> RepoReachability {
+) -> anyhow::Result<RepoReachability> {
     let language_roots = detect_language_live_roots(root_path, all_files);
     let all_files_set: FxHashSet<&str> = all_files.iter().map(String::as_str).collect();
 
@@ -117,6 +117,7 @@ pub(crate) fn build_repo_reachability(
     let mut language_entry_contributed = false;
 
     for file in all_files {
+        check()?;
         if !include_tests && is_test_file(file) {
             continue;
         }
@@ -163,14 +164,14 @@ pub(crate) fn build_repo_reachability(
         strong_roots,
         weak_roots,
     } = if include_tests {
-        detect_string_dispatch_signals(all_symbols, file_contents, include_tests)
+        detect_string_dispatch_signals(all_symbols, all_files, root_path, include_tests)?
     } else {
         match store.dispatch_root_file_sets() {
             Ok((strong, weak)) if !strong.is_empty() || !weak.is_empty() => StringDispatchSignals {
                 strong_roots: strong,
                 weak_roots: weak,
             },
-            _ => detect_string_dispatch_signals(all_symbols, file_contents, include_tests),
+            _ => detect_string_dispatch_signals(all_symbols, all_files, root_path, include_tests)?,
         }
     };
     let string_dispatch_strong_roots: FxHashSet<String> = strong_roots.iter().cloned().collect();
@@ -208,6 +209,7 @@ pub(crate) fn build_repo_reachability(
     let mut strong_inbound: FxHashSet<String> = FxHashSet::default();
     let mut strong_inbound_symbols: FxHashSet<String> = FxHashSet::default();
     for edge in &stored_edges {
+        check()?;
         if !include_tests && is_test_file(&edge.source_file) {
             continue;
         }
@@ -271,7 +273,7 @@ pub(crate) fn build_repo_reachability(
         )
     };
 
-    RepoReachability {
+    Ok(RepoReachability {
         live_roots,
         explicit_live_roots,
         reachable_files,
@@ -283,7 +285,7 @@ pub(crate) fn build_repo_reachability(
         strong_inbound_symbols,
         evidence_notes,
         framework_warning,
-    }
+    })
 }
 
 /// `name -> set of files defining a symbol with that name`. Limited to
@@ -342,9 +344,10 @@ struct StringDispatchSignals {
 /// language without hard-coding specific frameworks.
 fn detect_string_dispatch_signals(
     all_symbols: &[AnalysisSymbol],
-    file_contents: &[(String, String)],
+    files: &[String],
+    root: Option<&Path>,
     include_tests: bool,
-) -> StringDispatchSignals {
+) -> anyhow::Result<StringDispatchSignals> {
     let is_dispatchable = |kind: &str| {
         matches!(
             kind.to_ascii_lowercase().as_str(),
@@ -354,6 +357,7 @@ fn detect_string_dispatch_signals(
 
     let mut name_to_defs: FxHashMap<&str, FxHashSet<&str>> = FxHashMap::default();
     for symbol in all_symbols {
+        check()?;
         if !is_dispatchable(&symbol.kind) {
             continue;
         }
@@ -368,26 +372,31 @@ fn detect_string_dispatch_signals(
             .or_default()
             .insert(symbol.file_path.as_str());
     }
-    if name_to_defs.is_empty() {
-        return StringDispatchSignals {
+    let Some(root) = root.filter(|_| !name_to_defs.is_empty()) else {
+        return Ok(StringDispatchSignals {
             strong_roots: FxHashSet::default(),
             weak_roots: FxHashSet::default(),
-        };
-    }
+        });
+    };
 
-    let mut external_referrers: FxHashMap<&str, FxHashSet<&str>> = FxHashMap::default();
-    for (file, content) in file_contents {
+    let mut external_referrers: FxHashMap<&str, (&str, bool)> = FxHashMap::default();
+    for file in files {
+        check()?;
         if !include_tests && is_test_file(file) {
             continue;
         }
-        for token in iter_string_literal_identifiers(content) {
+        let Ok((content, _)) = symslice_storage::source_file::read_source(root, file) else {
+            continue;
+        };
+        for token in iter_string_literal_identifiers(&content) {
             if let Some(defining_files) = name_to_defs.get(token) {
                 for def in defining_files {
+                    check()?;
                     if *def != file.as_str() {
-                        external_referrers
+                        let evidence = external_referrers
                             .entry(*def)
-                            .or_default()
-                            .insert(file.as_str());
+                            .or_insert((file.as_str(), false));
+                        evidence.1 |= evidence.0 != file;
                     }
                 }
             }
@@ -396,17 +405,17 @@ fn detect_string_dispatch_signals(
 
     let mut strong_roots = FxHashSet::default();
     let mut weak_roots = FxHashSet::default();
-    for (def, referrers) in external_referrers {
-        if referrers.len() >= STRING_DISPATCH_STRONG_REFS {
+    for (def, (_, multiple)) in external_referrers {
+        if multiple {
             strong_roots.insert(def.to_string());
         } else {
             weak_roots.insert(def.to_string());
         }
     }
-    StringDispatchSignals {
+    Ok(StringDispatchSignals {
         strong_roots,
         weak_roots,
-    }
+    })
 }
 
 /// Yield identifier-shaped tokens that appear inside `"…"` or `'…'` string

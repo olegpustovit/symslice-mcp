@@ -96,7 +96,7 @@ impl CodeService {
         } else {
             Some(symslice_analysis::graph::compute_pagerank(
                 &adj, 0.85, 100, 1e-6,
-            ))
+            )?)
         };
 
         // FIXUP T3.1: ask each registered Language whether the directory
@@ -105,7 +105,7 @@ impl CodeService {
         // not a crate, but the old code put it in `workspace.crates`.
         let root = store.root_path().ok();
         let (crates, extra_roots) =
-            partition_workspace(&filtered_rows, root.as_deref(), pagerank.as_ref());
+            partition_workspace(&filtered_rows, root.as_deref(), pagerank.as_ref())?;
         let top_by_centrality = top_modules_by_centrality(pagerank.as_ref(), 10);
         // FIXUP T3.2: the sort key is file size (bytes), not lines of
         // code. Rename the response field to match `top_modules_by_size`
@@ -293,13 +293,13 @@ fn partition_workspace(
     rows: &[&(String, String, i64, u64)],
     root: Option<&Path>,
     pagerank: Option<&symslice_analysis::graph::PageRankResult>,
-) -> (Vec<Value>, Vec<Value>) {
+) -> anyhow::Result<(Vec<Value>, Vec<Value>)> {
     let candidate_dirs: BTreeSet<String> = rows
         .iter()
         .filter_map(|(p, _, _, _)| dir_of(p).map(str::to_string))
         .collect();
     let package_roots = match root {
-        Some(r) => discover_package_roots(&candidate_dirs, r),
+        Some(r) => discover_package_roots(&candidate_dirs, r)?,
         None => BTreeMap::new(),
     };
 
@@ -316,6 +316,7 @@ fn partition_workspace(
     let mut extras: BTreeMap<String, ExtraAcc> = BTreeMap::new();
 
     for (path, _lang, size, sym_count) in rows {
+        crate::rpc::check_cancelled()?;
         let assigned = nearest_package_root(path, &package_roots);
         if let Some(rel) = assigned {
             let name = package_roots
@@ -396,7 +397,7 @@ fn partition_workspace(
         })
         .collect();
 
-    (crates_json, extras_json)
+    Ok((crates_json, extras_json))
 }
 
 #[derive(Default)]
@@ -418,7 +419,7 @@ fn dir_of(path: &str) -> Option<&str> {
 fn discover_package_roots(
     candidate_dirs: &BTreeSet<String>,
     root: &Path,
-) -> BTreeMap<String, String> {
+) -> anyhow::Result<BTreeMap<String, String>> {
     let registry = symslice_language_support::builtin_registry();
     let mut found: BTreeMap<String, String> = BTreeMap::new();
     // Include all ancestor dirs as candidates too — files live N levels
@@ -438,6 +439,7 @@ fn discover_package_roots(
     all_dirs.insert(String::new());
 
     for rel in &all_dirs {
+        crate::rpc::check_cancelled()?;
         let abs: PathBuf = if rel.is_empty() {
             root.to_path_buf()
         } else {
@@ -450,25 +452,21 @@ fn discover_package_roots(
             found.insert(rel.clone(), name);
         }
     }
-    found
+    Ok(found)
 }
 
 /// Find the longest package-root prefix that contains `file_path`.
 fn nearest_package_root(file_path: &str, roots: &BTreeMap<String, String>) -> Option<String> {
-    let mut best: Option<&str> = None;
-    for root in roots.keys() {
-        let matches = if root.is_empty() {
-            true
-        } else {
-            file_path.starts_with(root.as_str())
-                && (file_path.len() == root.len()
-                    || file_path.as_bytes().get(root.len()) == Some(&b'/'))
-        };
-        if matches && best.map(|b| root.len() > b.len()).unwrap_or(true) {
-            best = Some(root.as_str());
+    let mut path = file_path;
+    loop {
+        if roots.contains_key(path) {
+            return Some(path.to_owned());
         }
+        if path.is_empty() {
+            return None;
+        }
+        path = dir_of(path).unwrap_or_default();
     }
-    best.map(str::to_string)
 }
 
 /// Classify a non-package file into an `extra_roots` bucket. Returns

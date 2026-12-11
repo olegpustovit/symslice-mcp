@@ -96,6 +96,8 @@ pub fn compute_quality_signal_precomputed(
     cycles: &[Vec<String>],
     all_symbols: &[AnalysisSymbol],
 ) -> anyhow::Result<QualitySignal> {
+    use symslice_storage::cancellation::check;
+    check()?;
     let modularity =
         compute_module_cohesion(adj).map(|cohesion| ((cohesion - 0.2) / 0.8).clamp(0.0, 1.0));
 
@@ -103,11 +105,12 @@ pub fn compute_quality_signal_precomputed(
 
     let depth = condensed_dependency_depth(adj, cycles).map(|d| 1.0 / (1.0 + d as f64 / 8.0));
 
-    let complexities: Vec<f64> = all_symbols
-        .iter()
-        .filter(|s| is_fn_method(&s.kind))
-        .map(|s| cyclomatic_complexity_for_path(&s.source_text, &s.file_path) as f64)
-        .collect();
+    let mut complexities = Vec::new();
+    for symbol in all_symbols.iter().filter(|s| is_fn_method(&s.kind)) {
+        check()?;
+        complexities
+            .push(cyclomatic_complexity_for_path(&symbol.source_text, &symbol.file_path) as f64);
+    }
     let equality = if complexities.is_empty() {
         0.5
     } else {
@@ -117,14 +120,9 @@ pub fn compute_quality_signal_precomputed(
     let total_files = store.file_count()?.max(1);
     let total_functions = complexities.len().max(1);
 
-    let dead_data =
-        dead_code::dead_code_payload(store, "file", 0.5, true, &[], None, false, false)?;
-    let dead_files = dead_data
-        .get("dead_file_count")
-        .and_then(|v| v.as_u64())
-        .unwrap_or(0) as usize;
+    let dead_files = dead_code::count_dead_files(store, all_symbols, adj)?;
 
-    let dup_functions = duplicate_function_count(all_symbols);
+    let dup_functions = duplicate_function_count(all_symbols)?;
 
     let dead_ratio = dead_files as f64 / total_files as f64;
     let dup_ratio = dup_functions as f64 / total_functions as f64;
@@ -219,10 +217,11 @@ pub fn compute_quality_signal_precomputed(
 }
 
 /// Count functions with identical body hashes (after language-aware normalization).
-fn duplicate_function_count(all_symbols: &[AnalysisSymbol]) -> usize {
+fn duplicate_function_count(all_symbols: &[AnalysisSymbol]) -> anyhow::Result<usize> {
     let registry = builtin_registry();
     let mut body_hashes: FxHashMap<u64, usize> = FxHashMap::default();
     for sym in all_symbols {
+        symslice_storage::cancellation::check()?;
         if !is_fn_method(&sym.kind) {
             continue;
         }
@@ -241,11 +240,11 @@ fn duplicate_function_count(all_symbols: &[AnalysisSymbol]) -> usize {
         );
         *body_hashes.entry(hash).or_default() += 1;
     }
-    body_hashes
+    Ok(body_hashes
         .values()
         .filter(|&&c| c >= 2)
         .map(|c| c - 1)
-        .sum()
+        .sum())
 }
 
 #[cfg(test)]
@@ -269,6 +268,6 @@ mod tests {
             make_sym("b", long_body),
             make_sym("c", "fn c() {}"),
         ];
-        assert_eq!(duplicate_function_count(&syms), 1);
+        assert_eq!(duplicate_function_count(&syms).unwrap(), 1);
     }
 }

@@ -14,6 +14,7 @@ use std::sync::{
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+use serde::de::{Deserializer, IgnoredAny, MapAccess, Visitor};
 use serde_json::{Value, json};
 
 use crate::config::{BUILD_VERSION, defaults::DISPATCH_CONCURRENCY};
@@ -74,11 +75,21 @@ impl Drop for CancelScope {
 
 /// Cooperative checkpoint for loops and phase boundaries inside a tool.
 pub(crate) fn check_cancelled() -> anyhow::Result<()> {
-    anyhow::ensure!(
-        !CURRENT.with(|slot| slot.borrow().as_ref().is_some_and(|flag| flag.stopped())),
-        "request cancelled"
-    );
+    anyhow::ensure!(!request_stopped(), "request cancelled");
     Ok(())
+}
+
+fn request_stopped() -> bool {
+    CURRENT.with(|slot| slot.borrow().as_ref().is_some_and(|flag| flag.stopped()))
+}
+
+pub(crate) fn run_background_analysis(job: Box<dyn FnOnce() + Send>) {
+    let cancel = Arc::new(Cancellation::new(Some(
+        Instant::now() + Duration::from_secs(30),
+    )));
+    let _scope = cancel.enter();
+    let _storage = symslice_storage::cancellation::enter(request_stopped);
+    job();
 }
 
 struct Job {
@@ -95,6 +106,7 @@ struct Active {
     remember_fresh: Option<bool>,
     cancel: Arc<Cancellation>,
     answered: bool,
+    cheap: bool,
 }
 
 impl Active {
@@ -122,7 +134,7 @@ impl Active {
 
 enum Event {
     Input(Instant, Vec<u8>),
-    OversizedInput,
+    OversizedInput(Value),
     Done(Value, Option<JobReply>),
     Eof,
     Io(io::Error),
@@ -150,7 +162,7 @@ pub fn serve(
     let (events_tx, events_rx) = mpsc::sync_channel(MAX_CALLS * 3);
     let (output_tx, output_rx) = mpsc::channel::<Output>();
     let (jobs_tx, jobs_rx) = mpsc::sync_channel::<Job>(MAX_CALLS);
-    let jobs_rx = Arc::new(Mutex::new(jobs_rx));
+    let (cheap_tx, cheap_rx) = mpsc::sync_channel::<Job>(MAX_CALLS);
     let input_tx = events_tx.clone();
     let reader = thread::spawn(move || {
         let mut line = Vec::new();
@@ -163,7 +175,10 @@ pub fn serve(
             {
                 Ok(0) => Event::Eof,
                 Ok(_) if line.len() > MAX_FRAME_BYTES => {
-                    if input_tx.send(Event::OversizedInput).is_err() {
+                    if input_tx
+                        .send(Event::OversizedInput(prefix_id(&line)))
+                        .is_err()
+                    {
                         break;
                     }
                     if line.last() != Some(&b'\n')
@@ -216,31 +231,36 @@ pub fn serve(
         Ok(())
     });
     let mut workers = Vec::new();
-    for _ in 0..DISPATCH_CONCURRENCY {
-        let jobs = jobs_rx.clone();
-        let events = events_tx.clone();
-        let svc = service.clone();
-        workers.push(thread::spawn(move || {
-            loop {
-                let Ok(job) = jobs
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .recv()
-                else {
-                    break;
-                };
-                let response = run_job(&svc, &job);
-                if events.send(Event::Done(job.id, response)).is_err() {
-                    break;
+    // Repository scans can hold large working sets, so run one at a time.
+    for (count, jobs) in [(1, jobs_rx), (DISPATCH_CONCURRENCY - 1, cheap_rx)] {
+        let jobs = Arc::new(Mutex::new(jobs));
+        for _ in 0..count {
+            let jobs = jobs.clone();
+            let events = events_tx.clone();
+            let svc = service.clone();
+            workers.push(thread::spawn(move || {
+                loop {
+                    let Ok(job) = jobs
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .recv()
+                    else {
+                        break;
+                    };
+                    let response = run_job(&svc, &job);
+                    if events.send(Event::Done(job.id, response)).is_err() {
+                        break;
+                    }
                 }
-            }
-        }));
+            }));
+        }
     }
     drop(events_tx);
     let mut session = Session {
         service: &service,
         output: output_tx,
         jobs: jobs_tx,
+        cheap_jobs: cheap_tx,
         explicit_root,
         start,
         active: HashMap::new(),
@@ -284,6 +304,7 @@ struct Session<'a> {
     service: &'a Arc<CodeService>,
     output: mpsc::Sender<Output>,
     jobs: mpsc::SyncSender<Job>,
+    cheap_jobs: mpsc::SyncSender<Job>,
     explicit_root: Option<PathBuf>,
     start: PathBuf,
     active: HashMap<String, Active>,
@@ -356,8 +377,8 @@ impl Session<'_> {
                         }
                     }
                 }
-                Event::OversizedInput => {
-                    self.send(rpc_error(&Value::Null, -32700, "MCP request exceeds 8 MiB"))
+                Event::OversizedInput(id) => {
+                    self.send(rpc_error(&id, -32700, "MCP request exceeds 8 MiB"))
                 }
                 Event::Eof => {
                     eof_deadline = Some(Instant::now() + EOF_DRAIN);
@@ -462,7 +483,12 @@ impl Session<'_> {
         let root = self
             .explicit_root
             .take()
-            .or_else(|| client.as_deref().map(nearest_workspace))
+            .or_else(|| {
+                client
+                    .as_deref()
+                    .map(nearest_workspace)
+                    .filter(|root| !broad_root(root))
+            })
             .or_else(|| project_workspace(&self.start));
         let cancel = Arc::new(Cancellation::new(None));
         let flag = cancel.clone();
@@ -475,7 +501,12 @@ impl Session<'_> {
         self.warm = Some((cancel, job));
         for job in self.waiting.drain(..) {
             // active bounds the sum of waiting, queued and running jobs.
-            let _ = self.jobs.try_send(job);
+            let _ = if cheap_call(&job.tool, &job.args) {
+                &self.cheap_jobs
+            } else {
+                &self.jobs
+            }
+            .try_send(job);
         }
     }
 
@@ -498,7 +529,10 @@ impl Session<'_> {
             self.send(rpc_error(id, -32600, "Request id is already in use"));
             return;
         }
-        if self.active.len() >= MAX_CALLS {
+        let cheap = cheap_call(tool, &args);
+        if self.active.len() >= MAX_CALLS
+            || (!cheap && self.active.values().filter(|call| !call.cheap).count() >= MAX_CALLS - 1)
+        {
             self.send(tool_result(
                 id,
                 tool_error(tool, "BUSY", "tool queue is full; retry".into(), json!({})),
@@ -524,6 +558,7 @@ impl Session<'_> {
                     }),
                 cancel: cancel.clone(),
                 answered: false,
+                cheap,
             },
         );
         let job = Job {
@@ -538,7 +573,7 @@ impl Session<'_> {
             if self.warm.is_none() {
                 self.select_root(None);
             }
-            let _ = self.jobs.try_send(job);
+            let _ = if cheap { &self.cheap_jobs } else { &self.jobs }.try_send(job);
         }
     }
 
@@ -552,8 +587,48 @@ enum JobReply {
     Rpc(Value),
 }
 
+fn cheap_call(tool: &str, args: &Value) -> bool {
+    let enabled = |key: &str| {
+        args[key] == true
+            || args[key]
+                .as_str()
+                .is_some_and(|s| s.eq_ignore_ascii_case("true"))
+    };
+    match tool {
+        "read" => {
+            !enabled("with_neighbors")
+                && args["refs"].as_array().is_some_and(|refs| refs.len() <= 8)
+        }
+        "outline" => {
+            (args["view"] == "file"
+                || (args["view"].is_null()
+                    && (args["path"].is_string() || args["paths"].is_array())))
+                && args["paths"]
+                    .as_array()
+                    .is_none_or(|paths| paths.len() <= 8)
+        }
+        "search" => {
+            (args["mode"].is_null() || args["mode"] == "keyword")
+                && (args["exact_names"].is_null() || enabled("exact_names"))
+                && !enabled("fuzzy")
+                && args["query"].as_str().is_some_and(|query| {
+                    let query = query.trim();
+                    !query.is_empty()
+                        && query
+                            .bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || b"_.:".contains(&b))
+                })
+        }
+        "references" | "impact" | "health" => false,
+        #[cfg(test)]
+        "test_block" => false,
+        _ => true,
+    }
+}
+
 fn run_job(service: &CodeService, job: &Job) -> Option<JobReply> {
     let _scope = job.cancel.enter();
+    let _storage = symslice_storage::cancellation::enter(request_stopped);
     if job.cancel.stopped() {
         return None;
     }
@@ -608,6 +683,35 @@ fn result(id: &Value, value: Value) -> Value {
     json!({"jsonrpc":"2.0", "id":id, "result":value})
 }
 
+fn prefix_id(bytes: &[u8]) -> Value {
+    struct RequestId<'a>(&'a mut Value);
+    impl<'de> Visitor<'de> for RequestId<'_> {
+        type Value = ();
+
+        fn expecting(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            out.write_str("a request object")
+        }
+
+        fn visit_map<M: MapAccess<'de>>(self, mut map: M) -> Result<(), M::Error> {
+            while let Some(key) = map.next_key::<String>()? {
+                if key == "id" {
+                    let id = map.next_value::<Value>()?;
+                    if id.is_string() || id.is_i64() || id.is_u64() {
+                        *self.0 = id;
+                    }
+                    return Ok(());
+                }
+                map.next_value::<IgnoredAny>()?;
+            }
+            Ok(())
+        }
+    }
+    let mut id = Value::Null;
+    // The rest of the frame is deliberately unavailable, including the closing brace.
+    let _ = serde_json::Deserializer::from_slice(bytes).deserialize_map(RequestId(&mut id));
+    id
+}
+
 fn rpc_error(id: &Value, code: i32, message: &str) -> Value {
     json!({"jsonrpc":"2.0", "id":id, "error":{"code":code,"message":message}})
 }
@@ -627,7 +731,7 @@ fn tool_error(tool: &str, code: &str, message: String, mut detail: Value) -> Val
 
 fn project_workspace(start: &Path) -> Option<PathBuf> {
     let root = nearest_workspace(start);
-    if dirs::home_dir().is_some_and(|home| home.canonicalize().unwrap_or(home) == root) {
+    if broad_root(&root) {
         return None;
     }
     let markers = [
@@ -654,10 +758,18 @@ pub(crate) fn nearest_workspace(start: &Path) -> PathBuf {
         .to_path_buf()
 }
 
+fn broad_root(root: &Path) -> bool {
+    let canonical = root.canonicalize().ok();
+    let root = canonical.as_deref().unwrap_or(root);
+    root.parent().is_none()
+        || dirs::home_dir().is_some_and(|home| home.canonicalize().unwrap_or(home) == root)
+}
+
 fn pick_root(roots: &[Value], start: &Path) -> Option<PathBuf> {
     let roots: Vec<PathBuf> = roots
         .iter()
         .filter_map(|r| file_uri(r["uri"].as_str()?))
+        .filter(|root| !broad_root(root))
         .collect();
     roots
         .iter()

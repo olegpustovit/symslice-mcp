@@ -2,7 +2,10 @@
 //! importance weighting used across every submetric.
 
 use rustc_hash::FxHashMap;
+use std::io::{BufRead, BufReader};
 use std::path::Path;
+use std::process::{Command, Stdio};
+use std::time::Duration;
 
 pub fn compute_fan_in(adj: &FxHashMap<String, Vec<String>>) -> FxHashMap<String, usize> {
     let mut fan_in: FxHashMap<String, usize> = FxHashMap::default();
@@ -18,26 +21,50 @@ pub fn compute_fan_in(adj: &FxHashMap<String, Vec<String>>) -> FxHashMap<String,
 }
 
 pub fn compute_file_churn(root: &Path) -> FxHashMap<String, u64> {
-    let mut churn = FxHashMap::default();
-    if !root.join(".git").exists() {
-        return churn;
+    if !root.join(".git").exists() || symslice_storage::cancellation::stopped() {
+        return FxHashMap::default();
     }
-    let Ok(output) = std::process::Command::new("git")
+    let Ok(mut child) = Command::new("git")
         .args(["log", "--format=", "--name-only"])
         .current_dir(root)
-        .output()
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
     else {
-        return churn;
+        return FxHashMap::default();
     };
-    if !output.status.success() {
-        return churn;
-    }
-    let text = String::from_utf8_lossy(&output.stdout);
-    for line in text.lines() {
-        let trimmed = line.trim();
-        if !trimmed.is_empty() {
-            *churn.entry(trimmed.to_string()).or_default() += 1;
+
+    let stdout = child.stdout.take().expect("git stdout was piped");
+    std::thread::scope(|scope| {
+        let reader = scope.spawn(move || {
+            let mut input = BufReader::new(stdout);
+            let mut line = Vec::new();
+            let mut churn = FxHashMap::default();
+            while input.read_until(b'\n', &mut line)? > 0 {
+                let path = String::from_utf8_lossy(&line);
+                let path = path.trim();
+                if !path.is_empty() {
+                    *churn.entry(path.to_owned()).or_default() += 1;
+                }
+                line.clear();
+            }
+            Ok::<_, std::io::Error>(churn)
+        });
+        loop {
+            match child.try_wait() {
+                Ok(Some(status)) if status.success() => {
+                    return reader.join().ok().and_then(Result::ok).unwrap_or_default();
+                }
+                Ok(Some(_)) => return FxHashMap::default(),
+                Ok(None) if !symslice_storage::cancellation::stopped() => {
+                    std::thread::sleep(Duration::from_millis(5))
+                }
+                _ => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return FxHashMap::default();
+                }
+            }
         }
-    }
-    churn
+    })
 }

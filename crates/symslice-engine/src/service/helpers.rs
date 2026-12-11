@@ -75,13 +75,60 @@ pub fn canonicalize_root(path: &str) -> anyhow::Result<PathBuf> {
     Ok(canonical)
 }
 
-/// Turn UI scopes like `src/*.py` into a repo-relative path prefix (`src`) so fts-style
-/// globs match gitignore-style glob behavior.
-pub fn normalize_search_scope(scope: &str) -> String {
-    let s = scope.replace('\\', "/");
-    // Infallible: split always yields at least one (possibly empty) segment.
-    let head = s.split('*').next().unwrap_or("").trim_matches('/').trim();
-    head.to_string()
+pub(super) enum ScopeMatcher {
+    All,
+    Text(String),
+    Glob(globset::GlobMatcher),
+}
+
+impl ScopeMatcher {
+    pub(super) fn new(scope: Option<&str>) -> Self {
+        let Some(scope) = scope else {
+            return Self::All;
+        };
+        let scope = scope.replace('\\', "/");
+        if scope.contains(['*', '?'])
+            && let Ok(glob) = globset::GlobBuilder::new(&scope)
+                .case_insensitive(true)
+                .build()
+        {
+            return Self::Glob(glob.compile_matcher());
+        }
+        Self::Text(scope.to_ascii_lowercase())
+    }
+
+    pub(super) fn matches(&self, path: &str) -> bool {
+        match self {
+            Self::All => true,
+            Self::Text(text) => path.to_ascii_lowercase().contains(text),
+            Self::Glob(glob) => glob.is_match(path),
+        }
+    }
+}
+
+pub(super) fn skipped_in_scope(
+    store: &symslice_storage::storage::IndexStore,
+    scope: &ScopeMatcher,
+    exclude: &[String],
+    include_data: bool,
+) -> anyhow::Result<bool> {
+    let Some(paths) = store.get_meta("search_skipped_paths")? else {
+        return Ok(false);
+    };
+    let paths: Vec<String> = serde_json::from_str(&paths)?;
+    Ok(paths.iter().any(|path| {
+        scope.matches(path)
+            && !exclude.iter().any(|pattern| path.contains(pattern))
+            && (include_data || !symslice_language_support::is_non_code_reference_path(path))
+    }))
+}
+
+pub(super) fn skipped_warning() -> serde_json::Value {
+    serde_json::json!({"code":"INDEX_FILES_SKIPPED", "message":"Some source files in this scope could not be indexed."})
+}
+
+pub(super) fn unknown_scope_warning(scope: &str) -> serde_json::Value {
+    serde_json::json!({"code":"SCOPE_NOT_INDEXED", "message":format!("Scope '{scope}' contains no indexed paths.")})
 }
 
 /// 1-based line semantics (matches prior retrieval tests `get_file_content` tests).

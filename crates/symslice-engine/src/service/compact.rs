@@ -71,7 +71,7 @@ pub(super) fn compact_tool(tool: &str, args: &Value, value: &mut Value) {
             entrypoints(data);
         }
         "outline" => outline(data),
-        "read" => read(data, args["goal"].as_str()),
+        "read" => read(data, args),
         "references" if args["kind"] == "symbol" => references(data),
         "references" => imports(data),
         "impact" => impact(data),
@@ -160,8 +160,16 @@ fn signature(sig: &str) -> &str {
 
 // ── read ────────────────────────────────────────────────────────────────────
 
-fn read(data: &mut Value, goal: Option<&str>) {
+fn read(data: &mut Value, args: &Value) {
     let Value::Object(obj) = data else { return };
+    let goal = args["goal"].as_str();
+    let mut remaining = args["max_tokens"]
+        .as_u64()
+        .or_else(|| args["max_tokens"].as_str().and_then(|n| n.parse().ok()))
+        .map_or(usize::MAX, |n| {
+            n.saturating_mul(symslice_storage::config::BYTES_PER_TOKEN)
+                .min(usize::MAX as u64) as usize
+        });
     if let Some(Value::Array(items)) = obj.get_mut("items") {
         for item in items.iter_mut() {
             *item = read_item(item);
@@ -171,6 +179,15 @@ fn read(data: &mut Value, goal: Option<&str>) {
             if let Some((text, elided)) = short {
                 item["text"] = json!(text);
                 item["elided"] = json!(elided);
+            }
+            if let Some(Value::String(text)) = item.get_mut("text") {
+                let cap = text.floor_char_boundary(remaining.min(text.len()));
+                let truncated = text.len() > cap;
+                text.truncate(cap);
+                remaining -= cap;
+                if truncated {
+                    item["truncated"] = json!(true);
+                }
             }
         }
     }

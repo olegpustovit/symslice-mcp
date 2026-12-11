@@ -82,6 +82,10 @@ impl IndexStore {
 
     /// Return all symbols with basic metadata needed for dead-code / hotspot analyses.
     pub fn all_symbols_for_analysis(&self) -> anyhow::Result<Vec<AnalysisSymbol>> {
+        self.analysis_symbols(true)
+    }
+
+    pub fn analysis_symbols(&self, include_body: bool) -> anyhow::Result<Vec<AnalysisSymbol>> {
         let conn = self.open_read_only()?;
         let root = self.root_path()?;
         let mut bodies = crate::source_file::LiveBodies::new(root);
@@ -94,10 +98,14 @@ impl IndexStore {
         let rows = stmt.query_map([], |row| {
             let file_path: String = row.get(3)?;
             let hash: String = row.get(8)?;
-            let source_text = bodies
-                .get(&file_path, &hash, row.get(6)?, row.get(7)?)
-                .unwrap_or_default()
-                .to_owned();
+            let source_text = if include_body {
+                bodies
+                    .get(&file_path, &hash, row.get(6)?, row.get(7)?)
+                    .unwrap_or_default()
+                    .to_owned()
+            } else {
+                String::new()
+            };
             Ok(AnalysisSymbol {
                 id: row.get(0)?,
                 kind: row.get(1)?,
@@ -108,24 +116,12 @@ impl IndexStore {
                 source_text,
             })
         })?;
-        rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
-    }
-
-    /// Cached, shared-Arc variant of [`IndexStore::all_symbols_for_analysis`].
-    /// First call loads from SQL; subsequent calls on the same store instance
-    /// (including clones) return a cheap `Arc::clone`. Cleared automatically
-    /// after each `apply_index_with_deps` commit.
-    pub fn all_symbols_cached(&self) -> anyhow::Result<std::sync::Arc<Vec<AnalysisSymbol>>> {
-        let mut guard = self
-            .cached_all_symbols
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        if let Some(existing) = guard.as_ref() {
-            return Ok(existing.clone());
+        let mut symbols = Vec::new();
+        for row in rows {
+            crate::cancellation::check()?;
+            symbols.push(row?);
         }
-        let loaded = std::sync::Arc::new(self.all_symbols_for_analysis()?);
-        *guard = Some(loaded.clone());
-        Ok(loaded)
+        Ok(symbols)
     }
 
     /// Count how many symbols in the repo reference the given needle.
@@ -179,6 +175,7 @@ impl IndexStore {
         let mut rows = stmt.query([])?;
         let mut found: FxHashSet<String> = FxHashSet::default();
         while let Some(row) = rows.next()? {
+            crate::cancellation::check()?;
             let sid: String = row.get(0)?;
             let path: String = row.get(1)?;
             let hash: String = row.get(4)?;
