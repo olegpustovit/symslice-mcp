@@ -604,6 +604,7 @@ impl CodeService {
         if tool_name == "impact" && arguments.get("analysis").is_none() && arguments.is_object() {
             arguments["analysis"] = json!("blast_radius");
         }
+        let capped = compact::cap_args(tool_name, &mut arguments);
         let meta_verbose = match arguments.get("_meta_verbose") {
             Some(Value::Bool(b)) => *b,
             Some(Value::String(s)) => s.eq_ignore_ascii_case("true"),
@@ -628,7 +629,8 @@ impl CodeService {
             .flatten();
         // Public answers are reshaped after dispatch; keep the few arguments that steer it.
         let shape = compact::compacts(tool_name).then(|| {
-            json!({"view": arguments.get("view"), "kind": arguments.get("kind"), "goal": arguments.get("goal"), "max_tokens": arguments.get("max_tokens"), "full": arguments.get("full")})
+            let full = arguments["full"] == true || arguments["full"] == "true";
+            json!({"view": arguments.get("view"), "kind": arguments.get("kind"), "goal": arguments.get("goal"), "max_tokens": arguments.get("max_tokens"), "full": full})
         });
         let variant = match tool_name {
             // New surface.
@@ -735,6 +737,13 @@ impl CodeService {
                         compact::compact_tool(tool_name, shape, &mut value);
                         if tool_name == "read" {
                             compact::finish_read(self, shape, &mut value);
+                        }
+                        if let Some(message) = capped {
+                            value["data"]["truncated"] = json!(true);
+                            agent_v1::warnings::push(
+                                &mut value,
+                                json!({"code":"LIMIT_CAPPED", "message":message}),
+                            );
                         }
                     }
                     compact::compact_envelope(&mut value, meta_verbose);

@@ -284,6 +284,24 @@ mod tests {
     }
 
     #[test]
+    fn round4_periodic_watcher_probe_with_no_changes_is_quiet() {
+        let states = ReindexStateManager::new();
+        states.mark_watcher_start("r", Vec::new());
+        let body = json!({"ok":true,"warnings":[]});
+        let annotated = annotate_with(&states, "r", &[], body.clone());
+        assert!(
+            annotated["warnings"].as_array().unwrap().is_empty(),
+            "{annotated}"
+        );
+        states.mark_watcher_start("r", vec!["src/edited.rs".into()]);
+        let annotated = annotate_with(&states, "r", &["src/edited.rs".into()], body.clone());
+        assert_eq!(annotated["warnings"][0]["code"], "STALE_DATA_WARNING");
+        states.mark_watcher_error("r", "could not reconcile");
+        let annotated = annotate_with(&states, "r", &[], body);
+        assert_eq!(annotated["warnings"][0]["code"], "STALE_DATA_WARNING");
+    }
+
+    #[test]
     fn skips_warning_when_fresh() {
         let states = ReindexStateManager::new();
         let body = json!({ "ok": true, "data": {}, "warnings": [] });

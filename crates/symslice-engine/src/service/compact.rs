@@ -5,6 +5,30 @@
 
 use serde_json::{Map, Value, json};
 
+const READ_REF_CAP: usize = 64;
+pub(super) const IMPACT_FILE_CAP: usize = 200;
+
+pub(super) fn cap_args(tool: &str, args: &mut Value) -> Option<String> {
+    if tool == "read"
+        && let Some(refs) = args.get_mut("refs").and_then(Value::as_array_mut)
+        && refs.len() > READ_REF_CAP
+    {
+        refs.truncate(READ_REF_CAP);
+        return Some(format!(
+            "Batch capped at {READ_REF_CAP} refs. Send the remaining refs separately."
+        ));
+    }
+    if tool == "impact"
+        && args["limit"]
+            .as_u64()
+            .is_some_and(|n| n > IMPACT_FILE_CAP as u64)
+    {
+        args["limit"] = json!(IMPACT_FILE_CAP);
+        return Some(format!("limit capped at {IMPACT_FILE_CAP} files"));
+    }
+    None
+}
+
 /// Tools whose answers this module reshapes. search owns its own rows.
 pub(super) fn compacts(tool: &str) -> bool {
     matches!(
@@ -215,9 +239,6 @@ pub(super) const READ_PREVIEW_THRESHOLD: usize = 6_000;
 fn wants_preview(args: &Value, item: &Value) -> bool {
     args["max_tokens"].is_null()
         && args["full"] != true
-        && !item["id"]
-            .as_str()
-            .is_some_and(|id| id.starts_with("section:"))
         && item["text"]
             .as_str()
             .is_some_and(|text| text.len() > READ_PREVIEW_THRESHOLD)
@@ -267,6 +288,16 @@ pub(super) fn finish_read(svc: &super::CodeService, args: &Value, value: &mut Va
     if !missing.is_empty() || previewed {
         value["_meta"]["confidence"] = json!("partial");
     }
+    if previewed
+        && args["goal"]
+            .as_str()
+            .is_some_and(|goal| !goal.trim().is_empty())
+    {
+        crate::service::agent_v1::warnings::push(
+            value,
+            json!({"code":"GOAL_NOT_APPLIED", "message":"Large items use a preview. Pass goal with full=true or a narrower range to filter the body."}),
+        );
+    }
     if !missing.is_empty()
         && !value["warnings"]
             .as_array()
@@ -277,10 +308,13 @@ pub(super) fn finish_read(svc: &super::CodeService, args: &Value, value: &mut Va
 }
 
 fn preview_read(svc: &super::CodeService, item: &mut Value) -> bool {
-    let Some(path) = item["path"]
-        .as_str()
-        .or_else(|| item["id"].as_str()?.split_once("::").map(|(path, _)| path))
-    else {
+    let id = item["id"].as_str();
+    let section = id.is_some_and(|id| id.starts_with("section:"));
+    let Some(path) = item["path"].as_str().or_else(|| {
+        id?.trim_start_matches("section:")
+            .split_once("::")
+            .map(|(path, _)| path)
+    }) else {
         return false;
     };
     let Some((start, end)) = item["lines"][0].as_u64().zip(item["lines"][1].as_u64()) else {
@@ -293,7 +327,10 @@ fn preview_read(svc: &super::CodeService, item: &mut Value) -> bool {
     let next = start + shown.bytes().filter(|&b| b == b'\n').count() as u64;
     let follow_up = json!({"tool":"read","args":{"refs":[format!("{path}:{}-{end}", next.min(end))],"full":true}});
     let preview = shown.trim_end_matches('\n').to_owned();
-    if !item["outline"].is_array() {
+    if section {
+        item["signature"] = json!(preview.lines().next().unwrap_or_default());
+        item["outline"] = json!([]);
+    } else if !item["outline"].is_array() {
         let (signature, docstring, outline) = preview_structure(svc, path, start, end);
         if let Some(signature) = signature {
             item["signature"] = json!(signature);

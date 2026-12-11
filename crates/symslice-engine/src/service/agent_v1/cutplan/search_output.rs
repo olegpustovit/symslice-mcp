@@ -51,6 +51,7 @@ pub(super) fn render(mut response: Value, args: &SearchArgs, mut query: Value) -
     }
     if hits.is_empty()
         && args.cursor.is_none()
+        && response["data"]["truncated"] != true
         && compact
         && !diagnostics
         && response.get("index").is_none()

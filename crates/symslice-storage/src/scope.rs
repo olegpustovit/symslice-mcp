@@ -25,6 +25,7 @@ impl ScopeMatcher {
             return Self::Prefix(scope.to_ascii_lowercase());
         }
         let mut builder = GitignoreBuilder::new("");
+        builder.allow_unclosed_class(false);
         match builder
             .case_insensitive(true)
             .and_then(|b| b.add_line(None, &format!("/{scope}")))

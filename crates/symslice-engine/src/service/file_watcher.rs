@@ -163,11 +163,15 @@ fn run_watcher(
     while !stop.load(Ordering::Acquire) {
         let scan_revision = revision.load(Ordering::Acquire);
         let mut error = None;
+        let mut received_paths = false;
         match receive.recv_timeout(POLL) {
             Ok(Ok(event)) if event.need_rescan() => {
                 error = Some("file watcher requested a rescan".to_owned())
             }
-            Ok(Ok(event)) => pending.extend(event.paths),
+            Ok(Ok(event)) => {
+                received_paths = true;
+                pending.extend(event.paths);
+            }
             Ok(Err(failure)) => return Err(failure.into()),
             Err(mpsc::RecvTimeoutError::Disconnected) => anyhow::bail!("file watcher disconnected"),
             Err(mpsc::RecvTimeoutError::Timeout) => {}
@@ -185,8 +189,13 @@ fn run_watcher(
         }
         if now >= periodic || (!pending.is_empty() && retry_delay.is_zero()) {
             deadline.get_or_insert(now + DEBOUNCE);
-            if !claim {
-                states.mark_watcher_start(repo);
+            if !claim || received_paths {
+                let mut paths: Vec<_> = pending
+                    .iter()
+                    .filter_map(|path| path.strip_prefix(root).ok()?.to_str().map(str::to_owned))
+                    .collect();
+                paths.sort_unstable();
+                states.mark_watcher_start(repo, paths);
                 claim = true;
             }
         }

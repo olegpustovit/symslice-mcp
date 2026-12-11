@@ -69,6 +69,7 @@ struct RepoInner {
     last_error: Option<String>,
     watcher_error: Option<String>,
     watcher_since: Option<Instant>,
+    watcher_files: Vec<String>,
     watcher_reindexing: bool,
 }
 
@@ -101,6 +102,7 @@ impl RepoReindexState {
                 last_error: None,
                 watcher_error: None,
                 watcher_since: None,
+                watcher_files: Vec::new(),
                 watcher_reindexing: false,
             }),
             cvar: Condvar::new(),
@@ -197,10 +199,14 @@ impl ReindexStateManager {
 
     /// Watcher work shares the disk writer lock but does not reserve the
     /// explicit-ingest slot while collecting filesystem events.
-    pub(crate) fn mark_watcher_start(&self, repo: &str) {
+    pub(crate) fn mark_watcher_start(&self, repo: &str, files: Vec<String>) {
         let state = self.get_state(repo);
         let mut inner = state.inner.lock();
-        inner.watcher_since.get_or_insert_with(Instant::now);
+        // A periodic probe does not know of any stale files yet.
+        if !files.is_empty() {
+            inner.watcher_since.get_or_insert_with(Instant::now);
+            inner.watcher_files = files;
+        }
         inner.watcher_reindexing = true;
     }
 
@@ -208,6 +214,7 @@ impl ReindexStateManager {
         let state = self.get_state(repo);
         let mut inner = state.inner.lock();
         inner.watcher_since = None;
+        inner.watcher_files.clear();
         inner.watcher_error = None;
         inner.watcher_reindexing = false;
         state.cvar.notify_all();
@@ -246,10 +253,10 @@ impl ReindexStateManager {
             reindex_in_progress: inner.reindexing || inner.watcher_reindexing,
             index_stale: stale_since_ms.is_some(),
             stale_since_ms,
-            files_in_flight: if inner.watcher_since.is_some() {
-                Vec::new()
-            } else {
+            files_in_flight: if inner.stale_since.is_some() {
                 inner.files_in_flight.clone()
+            } else {
+                inner.watcher_files.clone()
             },
             reindex_error,
             reindex_failures,

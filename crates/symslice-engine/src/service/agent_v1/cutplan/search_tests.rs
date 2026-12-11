@@ -48,6 +48,72 @@ fn search(service: &CodeService, args: Value) -> Value {
 }
 
 #[test]
+fn round4_keyword_finds_literal_occurrences_without_a_declaration() {
+    let (_tmp, service) = fixture();
+    for (query, snippet) in [
+        ("read_pack", "def read_packet"),
+        ("'third'", "return 'third'"),
+    ] {
+        let response = search(&service, json!({"query":query,"scope":"*.py"}));
+        assert_eq!(response["_meta"]["confidence"], "partial", "{response}");
+        assert!(
+            response["warnings"].to_string().contains("TEXT_MATCHES"),
+            "{response}"
+        );
+        assert!(
+            response["data"]["rows"].as_array().is_some_and(|rows| rows
+                .iter()
+                .any(|r| r[4].as_str().is_some_and(|s| s.contains(snippet)))),
+            "{response}"
+        );
+    }
+}
+
+#[test]
+fn round4_keyword_budget_cannot_be_a_definitive_miss() {
+    let (_tmp, service) = fixture();
+    let budget = &crate::service::agent_v1::catalog_search::TEXT_SCAN_TEST_BUDGET;
+    let old = budget.replace(std::time::Duration::ZERO);
+    let response = search(&service, json!({"query":"read_pack"}));
+    budget.set(old);
+    assert_eq!(response["data"]["truncated"], true, "{response}");
+    assert_eq!(response["_meta"]["confidence"], "partial", "{response}");
+    assert!(
+        response["warnings"]
+            .to_string()
+            .contains("LIVE_SCAN_TRUNCATED"),
+        "{response}"
+    );
+}
+
+#[test]
+fn round4_markdown_scope_works_without_a_docs_index() {
+    let (tmp, service) = fixture();
+    std::fs::write(
+        tmp.path().join("repo/README.md"),
+        "# Retry policy\nWait before retrying.\n",
+    )
+    .unwrap();
+    for mode in ["keyword", "nl"] {
+        let response = search(
+            &service,
+            json!({"query":"Retry policy","mode":mode,"scope":"*.md"}),
+        );
+        assert_eq!(
+            response["data"]["files"],
+            json!(["README.md"]),
+            "{response}"
+        );
+        assert!(
+            response["data"]["rows"]
+                .to_string()
+                .contains("# Retry policy"),
+            "{response}"
+        );
+    }
+}
+
+#[test]
 fn exact_qualified_body_miss_and_neighbors() {
     let (_tmp, service) = fixture();
     let found = search(

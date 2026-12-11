@@ -79,6 +79,148 @@ struct Client {
     _dir: tempfile::TempDir,
 }
 
+#[test]
+fn round4_read_batch_has_a_bounded_reply() {
+    let mut client = start(None, "a");
+    client.init(json!({}));
+    client.call(
+        1,
+        "references",
+        json!({"kind":"imports","path":"src/lib.rs"}),
+    );
+    assert_eq!(client.payload(1)["ok"], true);
+    let refs: Vec<_> = (0..160).map(|i| format!("missing_{i:03}.py:1-4")).collect();
+    client.call(2, "read", json!({"refs":refs}));
+    let payload = client.payload(2);
+    assert!(
+        payload.to_string().len() <= 32 * 1024,
+        "{} bytes",
+        payload.to_string().len()
+    );
+    assert_eq!(payload["data"]["truncated"], true, "{payload}");
+    assert!(
+        payload["warnings"].to_string().contains("LIMIT_CAPPED"),
+        "{payload}"
+    );
+}
+
+#[test]
+fn round4_goal_is_honored_or_disclosed_on_large_previews() {
+    let mut client = start(None, "a");
+    let source = format!(
+        "def body():\n{}    return UNIQUE_SECRET_MARKER\n",
+        "    value = 'repeated neutral body text'\n".repeat(180)
+    );
+    std::fs::write(client.root().join("a/example.py"), source).unwrap();
+    client.init(json!({}));
+    client.call(
+        1,
+        "references",
+        json!({"kind":"imports","path":"example.py"}),
+    );
+    assert_eq!(client.payload(1)["ok"], true);
+    client.call(
+        2,
+        "read",
+        json!({"refs":["example.py::body#function"], "goal":"UNIQUE_SECRET_MARKER"}),
+    );
+    let payload = client.payload(2);
+    assert!(
+        payload["data"]["items"][0]["text"]
+            .as_str()
+            .is_some_and(|s| s.contains("UNIQUE_SECRET_MARKER"))
+            || payload["warnings"].to_string().contains("GOAL_NOT_APPLIED"),
+        "{payload}"
+    );
+}
+
+#[test]
+fn round4_wire_cap_discloses_an_oversized_full_read() {
+    let mut client = start(None, "a");
+    std::fs::write(client.root().join("a/example.txt"), "\"".repeat(35_000)).unwrap();
+    client.init(json!({}));
+    client.call(1, "read", json!({"refs":["example.txt:1"],"full":true}));
+    let reply = client.reply(json!(1));
+    assert!(
+        reply.to_string().len() < 64 * 1024,
+        "{} bytes",
+        reply.to_string().len()
+    );
+    let payload: Value =
+        serde_json::from_str(reply["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(payload["data"]["truncated"], true, "{payload}");
+    assert_eq!(payload["error"]["code"], "LIMIT_CAPPED", "{payload}");
+}
+
+#[test]
+fn round4_read_context_and_range_validation_work_in_both_states() {
+    let mut client = start(None, "a");
+    client.init(json!({}));
+    for id in [1, 10] {
+        if id == 10 {
+            client.call(
+                9,
+                "references",
+                json!({"kind":"imports","path":"src/lib.rs"}),
+            );
+            assert_eq!(client.payload(9)["ok"], true);
+        }
+        client.call(
+            id,
+            "read",
+            json!({"refs":["src/lib.rs:2"],"context_lines":1,"fresh":true}),
+        );
+        assert_eq!(
+            client.payload(id)["data"]["items"][0]["lines"],
+            json!([1, 3])
+        );
+        for (offset, suffix) in [":1-2-3", ":a-b", ":-5", ":3:4"].into_iter().enumerate() {
+            client.call(
+                id + offset as u64 + 1,
+                "read",
+                json!({"refs":[format!("src/lib.rs{suffix}")]}),
+            );
+            assert_eq!(
+                client.payload(id + offset as u64 + 1)["error"]["code"],
+                "INVALID_ARGUMENT"
+            );
+        }
+    }
+}
+
+#[test]
+fn round4_invalid_scope_globs_are_rejected() {
+    let mut client = start(None, "a");
+    client.init(json!({}));
+    for (id, scope) in [(1, "src/["), (2, "src/\\[x\\].py")] {
+        client.call(id, "search", json!({"query":"needle_alpha","scope":scope}));
+        assert_eq!(client.payload(id)["error"]["code"], "INVALID_ARGUMENT");
+    }
+}
+
+#[test]
+fn round4_impact_discloses_a_capped_limit() {
+    let mut client = start(None, "a");
+    client.init(json!({}));
+    client.call(
+        1,
+        "references",
+        json!({"kind":"imports","path":"src/lib.rs"}),
+    );
+    assert_eq!(client.payload(1)["ok"], true);
+    client.call(
+        2,
+        "impact",
+        json!({"ref":"src/lib.rs::needle_alpha#function","limit":100000}),
+    );
+    let payload = client.payload(2);
+    assert_eq!(payload["ok"], true, "{payload}");
+    assert!(
+        payload["warnings"].to_string().contains("LIMIT_CAPPED"),
+        "{payload}"
+    );
+}
+
 /// Temp tree: a/.git, a/src/lib.rs (needle_alpha), a/sub/, b/.git, b/src/lib.rs (needle_beta).
 fn tree() -> tempfile::TempDir {
     let dir = tempfile::tempdir().unwrap();

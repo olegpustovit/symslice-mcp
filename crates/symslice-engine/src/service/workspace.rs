@@ -21,6 +21,7 @@ enum Index {
 pub(super) struct Workspace {
     root: Result<PathBuf, ToolError>,
     index: Mutex<Index>,
+    pub(super) literal_scan: Mutex<()>,
 }
 
 impl CodeService {
@@ -42,6 +43,7 @@ impl CodeService {
                 Ok(path)
             }),
             index: Mutex::new(Index::Building),
+            literal_scan: Mutex::new(()),
         });
     }
 
@@ -192,7 +194,28 @@ fn normalize_arguments(root: &Path, args: &mut Value) -> Result<(), ToolError> {
         args["path"] = json!(normalize_path(root, path)?);
     }
     if let Some(scope) = args["scope"].as_str() {
+        let invalid = || {
+            ToolError::new(
+                ToolErrorCategory::InvalidArgument,
+                "INVALID_ARGUMENT",
+                "Invalid scope glob. Use a workspace-relative path or a glob with balanced classes and braces.",
+                json!({"scope":scope}),
+            )
+        };
+        if scope
+            .as_bytes()
+            .windows(2)
+            .any(|p| p[0] == b'\\' && b"[]{}*?".contains(&p[1]))
+        {
+            return Err(invalid());
+        }
         let scope = normalize_path(root, scope)?;
+        if matches!(
+            symslice_storage::scope::ScopeMatcher::new(Some(&scope)),
+            symslice_storage::scope::ScopeMatcher::Invalid
+        ) {
+            return Err(invalid());
+        }
         if scope.is_empty() {
             args.as_object_mut().unwrap().remove("scope");
         } else {
@@ -341,6 +364,42 @@ mod tests {
                         .contains(index.to_str().unwrap())),
             "{result}"
         );
+    }
+
+    #[test]
+    fn round4_retry_can_publish_after_disk_space_returns() {
+        use std::{
+            fs,
+            time::{Duration, Instant},
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("project");
+        fs::create_dir(&root).unwrap();
+        fs::write(root.join("main.py"), "def entry(): pass\n").unwrap();
+        let index = dir.path().join("index");
+        let svc = CodeService::new(AppConfig::new(index.clone())).unwrap();
+        svc.set_workspace(Some(root));
+        let workspace = svc.workspace.get().unwrap();
+        let error = ToolError::new(
+            ToolErrorCategory::Internal,
+            "INDEX_UNAVAILABLE",
+            "database or disk is full",
+            json!({"path":index}),
+        );
+        *workspace.index.lock() = Index::Failed(
+            error,
+            Instant::now() + Duration::from_secs(60),
+            Duration::from_secs(2),
+        );
+        let args = json!({"query":"entry"});
+        let unavailable = svc.dispatch("search", args.clone()).unwrap();
+        assert_eq!(unavailable["index"], "unavailable", "{unavailable}");
+        if let Index::Failed(_, retry_at, _) = &mut *workspace.index.lock() {
+            *retry_at = Instant::now();
+        }
+        let indexed = svc.dispatch("search", args).unwrap();
+        assert!(indexed.get("index").is_none(), "{indexed}");
+        assert!(matches!(*workspace.index.lock(), Index::Ready));
     }
 
     #[test]

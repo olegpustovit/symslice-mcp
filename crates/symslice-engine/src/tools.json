@@ -42,7 +42,9 @@
       "required": ["refs"],
       "properties": {
         "refs": { "type": "array", "items": { "type": "string" } },
-        "goal": { "type": "string" }
+        "goal": { "type": "string" },
+        "full": { "type": "boolean" },
+        "max_tokens": { "type": "integer", "minimum": 0 }
       }
     },
     "examples": [

@@ -175,7 +175,7 @@ impl CodeService {
             }
         };
 
-        let (sid, _) = match resolve_implicit_source_id(self) {
+        let (sid, path) = match resolve_implicit_source_id(self) {
             Ok(p) => p,
             Err(e) => return self.error_response(&MetaBuilder::new(0), e),
         };
@@ -236,6 +236,18 @@ impl CodeService {
             translated["per_file_limit"] = json!(cap);
         }
         let mut result = self.search_catalog(translated)?;
+        if scope_is_markdown && result["error"]["code"] == "NOT_INDEXED" {
+            result = json!({"ok":true,"data":{"items":[]},"live":true});
+            live::extend_search(self, std::path::Path::new(&path), &args, &mut result)?;
+        } else if query_mode == "keyword"
+            && result["ok"] == true
+            && !args.query.trim().is_empty()
+            && !result["data"]["items"]
+                .as_array()
+                .is_some_and(|hits| hits.iter().any(|hit| hit["match_type"] == "exact"))
+        {
+            live::extend_search(self, std::path::Path::new(&path), &args, &mut result)?;
+        }
         freeze_envelope(&mut result);
         // P2.6: fuzzy hits already merge into items[] in the underlying
         // handler when `fuzzy=true`, but defensive: if a side-channel
@@ -348,7 +360,7 @@ impl CodeService {
             .refs
             .iter()
             .map(|reference| {
-                let mut parsed = checked_read_ref(reference)?;
+                let mut parsed = checked_read_ref(reference, args.context_lines)?;
                 parsed["requested_ref"] = json!(reference);
                 Ok::<_, ToolError>(parsed)
             })
@@ -718,17 +730,21 @@ impl CodeService {
             Err(e) => return self.error_response(&MetaBuilder::new(0), e),
         };
         let mut sorted = sets.resolved;
-        let ambiguous = sets.ambiguous;
-        let weak_sorted = sets.lexical;
+        let mut ambiguous = sets.ambiguous;
+        let mut weak_sorted = sets.lexical;
         // An empty resolved set cannot establish that a change has no impact.
         let confidence = if sorted.is_empty() && !(ambiguous.is_empty() && weak_sorted.is_empty()) {
             "unreliable"
         } else {
             "partial"
         };
-        if let Some(limit) = args.limit {
-            sorted.truncate(limit);
-        }
+        let limit = args
+            .limit
+            .unwrap_or(crate::service::compact::IMPACT_FILE_CAP);
+        let truncated = sorted.len() + ambiguous.len() + weak_sorted.len() > limit;
+        sorted.truncate(limit);
+        ambiguous.truncate(limit - sorted.len());
+        weak_sorted.truncate(limit - sorted.len() - ambiguous.len());
         let count = sorted.len();
 
         let mut body = json!({
@@ -748,6 +764,12 @@ impl CodeService {
         let mut warnings = vec![
             json!({"code": "PARTIAL_REFERENCES", "message": "Files come from resolved syntactic bindings; ambiguous_files and weak_files_text_mentions are unconfirmed name matches."}),
         ];
+        if truncated {
+            body["truncated"] = json!(true);
+            warnings.push(
+                json!({"code":"LIMIT_CAPPED","message":format!("Showing at most {limit} files.")}),
+            );
+        }
         add_graph_coverage(&store, args.scope.as_deref(), true, &mut warnings)?;
         let mut response = self.success_response_with_meta_extra(
             &MetaBuilder::new(0),
@@ -918,17 +940,31 @@ impl CodeService {
 ///   "path::Name#kind"     → { kind: "symbol", path, stable_id: "path::Name#kind" }
 ///   "id:<stable_id>"      → { kind: "symbol", stable_id }
 ///   "section:path::head"  → { kind: "section", stable_id: "section:path::head" }
-fn checked_read_ref(reference: &str) -> Result<Value, ToolError> {
-    let parsed = parse_ref_string(reference);
-    if let Some(start) = parsed["start_line"].as_u64()
-        && (start == 0 || parsed["end_line"].as_u64().is_some_and(|end| end < start))
-    {
+fn checked_read_ref(reference: &str, context: Option<i64>) -> Result<Value, ToolError> {
+    let mut parsed = parse_ref_string(reference);
+    let range = parsed["start_line"]
+        .as_u64()
+        .zip(parsed["end_line"].as_u64());
+    let path = parsed["path"].as_str().unwrap_or_default();
+    let malformed = parsed["kind"] == "file"
+        && path.rsplit_once(':').is_some_and(|(prefix, tail)| {
+            // A Windows drive prefix is part of the path, not a range delimiter.
+            !(prefix.len() == 1
+                && prefix.as_bytes()[0].is_ascii_alphabetic()
+                && tail.starts_with(['/', '\\']))
+        });
+    if malformed || range.is_some_and(|(start, end)| start == 0 || end < start) {
         return Err(ToolError::new(
             ToolErrorCategory::InvalidArgument,
             "INVALID_ARGUMENT",
-            "Read ranges must start at line 1 or later and end at or after the start.",
+            "Read ranges use path:line or path:start-end with positive, ascending line numbers.",
             json!({"ref":reference}),
         ));
+    }
+    if let Some((start, end)) = range {
+        let context = context.unwrap_or_default().clamp(0, 50) as u64;
+        parsed["start_line"] = json!(start.saturating_sub(context).max(1));
+        parsed["end_line"] = json!((end + context).min(u64::from(u32::MAX)));
     }
     Ok(parsed)
 }

@@ -184,18 +184,17 @@ from the index, so a Rust enum is `#type` (for example
 Workspace paths may be relative or absolute within the workspace. Scopes are
 case-insensitive and anchored at the workspace root. Use `src/a.py` for one
 file, `src` for a directory, and `**/*.md` to match Markdown at any depth.
-A scope without indexed paths returns `SCOPE_NOT_INDEXED`.
+A scope without matching indexed paths or live files returns `SCOPE_NOT_INDEXED`. Invalid globs return `INVALID_ARGUMENT`.
 
 Read items over 6,000 bytes return a preview with available signatures and
 docstrings, an outline, `truncated: true`, and a `follow_up` call. Set
 `full: true` for the whole item or supply `max_tokens` for a byte-limited
-read. Partial batches report missing refs in `data.missing`.
+read. A preview with `goal` reports `GOAL_NOT_APPLIED`. Partial batches report missing refs in `data.missing`. A batch can include up to 64 refs.
 
 A live scan that reaches its deadline reports `LIVE_SCAN_TRUNCATED`,
 partial confidence, and scanned and total file counts. While an index is
 unavailable, live answers carry `index: "unavailable"` and `live: true`.
-Search `limit` is capped at 50 and health `top_n` at 200. Requests above
-those caps receive `LIMIT_CAPPED`. Heavy requests that expire in the
+Search `limit` is capped at 50. Impact file results and health `top_n` are capped at 200. Requests above those caps receive `LIMIT_CAPPED`. Heavy requests that expire in the
 worker queue return `BUSY` with a retry hint.
 
 `health` can return `status: "computing"` while a background result is being
@@ -204,9 +203,9 @@ refresh a completed analysis and omit `fresh` when polling for the result.
 
 MCP stdio frames have an 8 MiB limit. An oversized frame returns a parse
 error with a complete top-level id recovered from the prefix, or `null`
-when the prefix contains no readable id.
+when the prefix contains no readable id. Stdio replies are capped at 64 KiB, including JSON escaping and framing. An oversized tool reply returns `LIMIT_CAPPED` with `data.truncated: true`.
 
-Keyword search checks exact declarations first, including `Type::method` and `Type.method`. A unique declaration includes its body when it fits. Unmatched code-shaped names return `NO_MATCH`. Use `fuzzy=true` for approximate names. Natural-language search ranks code candidates and promotes indexed locations named in a stack trace.
+Keyword search checks exact declarations first, including `Type::method` and `Type.method`. A unique declaration includes its body when it fits. When there is no exact declaration, keyword search also scans current files for the literal text. `TEXT_MATCHES` identifies this fallback. A scan that could not finish reports partial coverage. Markdown scopes can scan live text without a separate documentation index. Use `fuzzy=true` for approximate names. Natural-language search ranks code candidates and promotes indexed locations named in a stack trace.
 
 Natural-language search combines semantic results with source-body matches for queries up to 200 bytes. Pass `literal_text=false` to use the previous ranker with the current model, or `nl_ranking=true` to enable identifier-aware reranking.
 

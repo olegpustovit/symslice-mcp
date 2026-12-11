@@ -88,6 +88,7 @@ pub(in crate::service) struct FileTextSearchResult {
     pub skipped_code: bool,
     pub budget_exhausted: bool,
     pub files_total: usize,
+    pub unread_files: usize,
 }
 
 fn push_hit(
@@ -180,6 +181,7 @@ impl CodeService {
         let mut bytes_scanned: u64 = 0;
         let mut files_scanned: usize = 0;
         let mut skipped_code = false;
+        let mut unread_files = 0;
         let mut budget_exhausted = false;
         let scope = ScopeMatcher::new(scope.as_deref());
 
@@ -243,6 +245,7 @@ impl CodeService {
                 break;
             }
             let source = read_source_limited(root, &rel, MAX_TEXT_FILE_BYTES).ok();
+            unread_files += usize::from(source.is_none());
             let Some((content, _)) = source.filter(|(text, _)| {
                 !text.as_bytes()[..text.len().min(BINARY_SNIFF_BYTES)].contains(&0)
             }) else {
@@ -292,6 +295,7 @@ impl CodeService {
             skipped_code,
             budget_exhausted,
             files_total,
+            unread_files,
         })
     }
 }

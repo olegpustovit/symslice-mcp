@@ -32,7 +32,7 @@ pub(in crate::service) fn dispatch_live(
     }
     if tool == "search" {
         let search_args: SearchArgs = serde_json::from_value(args.clone())?;
-        let (data, warnings) = search(svc, root, &search_args)?;
+        let (data, warnings) = search(svc, root, &search_args, true)?;
         let mut response =
             svc.success_response_with_warnings(&MetaBuilder::new(0), data, warnings)?;
         if response["data"]["truncated"] == true {
@@ -81,6 +81,7 @@ fn search(
     svc: &CodeService,
     root: &Path,
     args: &SearchArgs,
+    enclosing_symbols: bool,
 ) -> anyhow::Result<(Value, Vec<Value>)> {
     let mode = args.mode.as_deref().unwrap_or("keyword");
     let (query, query_mode) = match mode {
@@ -104,7 +105,7 @@ fn search(
                 _ => (format!("(?i)({alt}).*({alt})"), "regex"),
             }
         }
-        _ => (args.query.clone(), "keyword"),
+        _ => (args.query.trim().to_owned(), "keyword"),
     };
     let limit = args.limit.unwrap_or(25);
     let found = svc.search_code_files_text(
@@ -121,7 +122,7 @@ fn search(
     )?;
     let mut items = found.items;
     let mut parsed: Option<(String, Vec<StoredSymbol>)> = None;
-    for item in &mut items {
+    for item in items.iter_mut().filter(|_| enclosing_symbols) {
         let (Some(path), Some(line)) = (
             item["ref"]["path"].as_str().map(str::to_owned),
             item["line"].as_u64(),
@@ -146,21 +147,78 @@ fn search(
     let mut warnings: Vec<_> = args
         .scope
         .as_deref()
-        .filter(|_| !found.budget_exhausted && found.files_scanned == 0)
+        .filter(|_| !found.budget_exhausted && found.files_total == 0)
         .map(crate::service::helpers::unknown_scope_warning)
         .into_iter()
         .collect();
     if found.skipped_code {
         warnings.push(crate::service::helpers::skipped_warning());
+    } else if !enclosing_symbols && found.unread_files > 0 {
+        warnings.push(json!({"code":"TEXT_FILES_SKIPPED", "message":"Some paths could not be scanned as text.", "files":found.unread_files}));
     }
     let mut data = json!({"items": items, "total_matches": found.total_matches, "total_files_with_matches": found.files_with_matches});
-    if found.budget_exhausted {
+    if found.more_file_hits {
         data["truncated"] = json!(true);
+    }
+    if found.budget_exhausted {
         data["scan"] =
             json!({"files_scanned":found.files_scanned, "files_total":found.files_total});
         warnings.push(json!({"code":"LIVE_SCAN_TRUNCATED", "message":"Live scan reached its time budget. Narrow the scope or retry after indexing."}));
     }
     Ok((data, warnings))
+}
+
+pub(super) fn extend_search(
+    svc: &CodeService,
+    root: &Path,
+    args: &SearchArgs,
+    response: &mut Value,
+) -> anyhow::Result<()> {
+    use crate::service::agent_v1::warnings::push;
+    // At most one indexed fallback can borrow a worker from the cheap lane.
+    let guard = svc
+        .workspace
+        .get()
+        .map(|workspace| workspace.literal_scan.try_lock());
+    if matches!(guard, Some(None)) {
+        response["_meta"]["confidence"] = json!("partial");
+        response["data"]["truncated"] = json!(true);
+        push(
+            response,
+            json!({"code":"TEXT_SCAN_BUSY", "message":"Literal scan already running. Narrow the scope or retry."}),
+        );
+        return Ok(());
+    }
+    let (mut text, notices) = search(svc, root, args, false)?;
+    let hits = text["items"]
+        .as_array_mut()
+        .map(std::mem::take)
+        .unwrap_or_default();
+    let found = !hits.is_empty();
+    if let Some(items) = response["data"]["items"].as_array_mut() {
+        items.extend(hits);
+    }
+    if let Some(warnings) = response["warnings"].as_array_mut() {
+        warnings
+            .retain(|w| w["code"] != "SCOPE_NOT_INDEXED" && (!found || w["code"] != "NO_MATCH"));
+    }
+    for notice in notices {
+        response["_meta"]["confidence"] = json!("partial");
+        push(response, notice);
+    }
+    if found {
+        response["_meta"]["confidence"] = json!("partial");
+        push(
+            response,
+            json!({"code":"TEXT_MATCHES", "message":"Fallback matches are literal lines from current files."}),
+        );
+    }
+    for key in ["scan", "truncated"] {
+        if let Some(value) = text.get(key) {
+            response["data"][key] = value.clone();
+        }
+    }
+    Ok(())
 }
 
 /// Whole-word mentions of a ref's name in current files, each with its enclosing symbol:
@@ -176,7 +234,7 @@ fn mentions(
     let query: SearchArgs = serde_json::from_value(json!({
         "query": format!(r"\b{}\b", regex::escape(&name)), "mode": "regex", "limit": 50, "scope": args["scope"],
     }))?;
-    let (found, warnings) = search(svc, root, &query)?;
+    let (found, warnings) = search(svc, root, &query, true)?;
     let mut data = found
         .get("scan")
         .map_or_else(|| json!({}), |scan| json!({"truncated":true,"scan":scan}));
@@ -240,7 +298,7 @@ fn read(svc: &CodeService, root: &Path, args: ReadArgs) -> anyhow::Result<Value>
     let mut items = Vec::new();
     for text in &args.refs {
         crate::rpc::check_cancelled()?;
-        let parsed = checked_read_ref(text)?;
+        let parsed = checked_read_ref(text, args.context_lines)?;
         let item = match (parsed["kind"].as_str(), parsed["path"].as_str()) {
             (Some("file"), Some(path)) => file_slice(root, path, parsed["start_line"].as_u64(), parsed["end_line"].as_u64()),
             (Some("symbol"), Some(path)) => symbols(svc, root, path).and_then(|found| {

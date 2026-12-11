@@ -29,6 +29,7 @@ const ROOTS_ID: &str = "symslice-roots";
 const ROOTS_WAIT: Duration = Duration::from_secs(2);
 const EOF_DRAIN: Duration = Duration::from_millis(250);
 const MAX_CALLS: usize = DISPATCH_CONCURRENCY * 5;
+const MAX_REPLY_BYTES: usize = 64 * 1024;
 #[cfg(not(test))]
 const MAX_FRAME_BYTES: usize = 8 * 1024 * 1024;
 #[cfg(test)]
@@ -219,7 +220,7 @@ pub fn serve(
     let writer = thread::spawn(move || {
         let mut memory = SessionMemory::from_env();
         for message in output_rx {
-            let (value, pending) = match message {
+            let (value, mut pending) = match message {
                 Output::Wire(value) => (value, None),
                 Output::Memo {
                     id,
@@ -231,8 +232,9 @@ pub fn serve(
                     (tool_result(&id, payload), pending)
                 }
             };
-            let result = serde_json::to_writer(&mut output, &value)
+            let result = encode_reply(value, &mut pending)
                 .map_err(io::Error::from)
+                .and_then(|bytes| output.write_all(&bytes))
                 .and_then(|()| output.write_all(b"\n"))
                 .and_then(|()| output.flush());
             if let Err(err) = result {
@@ -740,6 +742,34 @@ fn prefix_id(bytes: &[u8]) -> Value {
 
 fn rpc_error(id: &Value, code: i32, message: &str) -> Value {
     json!({"jsonrpc":"2.0", "id":id, "error":{"code":code,"message":message}})
+}
+
+fn encode_reply(
+    value: Value,
+    pending: &mut Option<crate::service::session_memory::PendingMemory>,
+) -> serde_json::Result<Vec<u8>> {
+    let bytes = serde_json::to_vec(&value)?;
+    if bytes.len() < MAX_REPLY_BYTES {
+        return Ok(bytes);
+    }
+    // Nothing from an oversized reply was delivered, including memory stubs.
+    *pending = None;
+    let id = &value["id"];
+    let id = if id.is_number() || id.as_str().is_some_and(|id| id.len() <= 1024) {
+        id
+    } else {
+        &Value::Null
+    };
+    let message = "Reply exceeds 64 KiB. Narrow the scope or split the request.";
+    let capped = if value["result"]["content"].is_array() {
+        tool_result(
+            id,
+            json!({"ok":false,"data":{"truncated":true},"error":{"code":"LIMIT_CAPPED","message":message},"warnings":["LIMIT_CAPPED"]}),
+        )
+    } else {
+        rpc_error(id, -32603, message)
+    };
+    serde_json::to_vec(&capped)
 }
 
 #[tracing::instrument(level = "debug", name = "query_serialize", skip_all)]
