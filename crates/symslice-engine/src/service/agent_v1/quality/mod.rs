@@ -91,6 +91,7 @@ impl<K: Eq + Hash + Clone> GenerationalCache<K> {
 /// — ~8s cold on this repo.
 const DEAD_CODE_TTL: Duration = Duration::from_secs(30);
 const QUALITY_CACHE_MAX: usize = 32;
+const MAX_HEALTH_ROWS: usize = 200;
 
 /// `quality_signal` governance walk: cyclomatic complexity over every fn,
 /// dead-code redundancy contribution, blake3 over each body for dup
@@ -197,7 +198,11 @@ fn start_health_worker(job: Box<dyn FnOnce() + Send>) -> std::io::Result<bool> {
 
 impl CodeService {
     pub(in crate::service) fn evaluate_quality(&self, v: Value) -> anyhow::Result<Value> {
-        let args: EvaluateQualityArgs = ValidatedArgs::from_validated(v)?.into_inner();
+        let mut args: EvaluateQualityArgs = ValidatedArgs::from_validated(v)?.into_inner();
+        let top_n_capped = args.top_n.is_some_and(|limit| limit > MAX_HEALTH_ROWS);
+        if top_n_capped {
+            args.top_n = Some(MAX_HEALTH_ROWS);
+        }
         let a = args.analysis.to_ascii_lowercase();
         let timer = MetaBuilder::new(0);
         let _health = if matches!(a.as_str(), "dead_code" | "hotspots" | "test_gaps")
@@ -236,6 +241,14 @@ impl CodeService {
         };
         let elapsed_ms = start.elapsed().as_millis() as u64;
         let mut response = inner?;
+        if top_n_capped {
+            crate::service::agent_v1::warnings::push(
+                &mut response,
+                json!({
+                    "code":"LIMIT_CAPPED", "message":format!("top_n capped at {MAX_HEALTH_ROWS}"),
+                }),
+            );
+        }
         if let Some(budget) = args.max_wait_ms
             && elapsed_ms > budget
         {
@@ -327,7 +340,9 @@ impl CodeService {
             max_tokens: args.max_tokens,
         };
         let generation = self.catalog_generation();
-        let data = if let Some(cached) = dead_code_cache().lookup(&cache_key, generation) {
+        let data = if !args.fresh
+            && let Some(cached) = dead_code_cache().lookup(&cache_key, generation)
+        {
             cached
         } else {
             let mut fresh = dead_code::dead_code_payload(
@@ -423,7 +438,11 @@ impl CodeService {
             scope: args.scope.clone(),
         };
         let generation = self.catalog_generation();
-        if let Some(cached) = quality_signal_cache().lookup(&cache_key, generation) {
+        if args.fresh {
+            if let Ok(mut cache) = quality_signal_cache().inner.lock() {
+                cache.remove(&cache_key);
+            }
+        } else if let Some(cached) = quality_signal_cache().lookup(&cache_key, generation) {
             if let Some(error) = cached["error"].as_str() {
                 anyhow::bail!("{error}");
             }

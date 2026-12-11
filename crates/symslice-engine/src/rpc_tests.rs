@@ -286,7 +286,7 @@ fn deadline_counts_queue_wait_and_the_slot_stays_held() {
         "test_block",
         json!({"tag":"queued","ms":10,"budget_ms":300}),
     );
-    assert_eq!(client.payload(1)["error"]["code"], "TIMEOUT");
+    assert_eq!(client.payload(1)["error"]["code"], "BUSY");
     let waited = sent.elapsed();
     assert!(
         waited >= Duration::from_millis(250) && waited < Duration::from_millis(1_200),
@@ -300,6 +300,227 @@ fn deadline_counts_queue_wait_and_the_slot_stays_held() {
         EXITS.lock().unwrap().iter().all(|(t, ..)| t != "queued"),
         "an expired queued job must not run"
     );
+    client.close().unwrap();
+}
+
+#[test]
+fn release_limits_and_lane_cost_are_explicit() {
+    assert!(super::cheap_call(
+        "search",
+        &json!({"query":"needle_alpha"})
+    ));
+    assert!(!super::cheap_call("search", &json!({"query":"e"})));
+    assert!(!super::cheap_call(
+        "search",
+        &json!({"query":"needle_alpha","limit":100000,"compact":false})
+    ));
+    assert!(!super::cheap_call(
+        "search",
+        &json!({"query":"needle_alpha","compact":false})
+    ));
+}
+
+#[test]
+fn large_reads_preview_and_missing_refs_are_named_in_live_and_indexed_results() {
+    let mut client = start(None, "a");
+    let file = client.root().join("a/large.py");
+    let mut source = String::from(
+        "class Large:\n    \"\"\"Top-level API documentation.\"\"\"\n    def initialize(self):\n        return 1\n\n",
+    );
+    source.push_str("    def other(self):\n");
+    for i in 0..180 {
+        source.push_str(&format!(
+            "        item_{i} = 'deliberately long source text in the fixture'\n"
+        ));
+    }
+    std::fs::write(&file, &source).unwrap();
+    client.init(json!({}));
+    for offset in [0, 10] {
+        if offset == 10 {
+            client.call(9, "references", json!({"kind":"imports","path":"large.py"}));
+            assert_eq!(client.payload(9)["ok"], true);
+        }
+        let absent = "missing.py:7-8";
+        client.call(
+            offset + 1,
+            "read",
+            json!({"refs":["large.py::Large#class",absent]}),
+        );
+        let result = client.payload(offset + 1);
+        let preview = &result["data"]["items"][0];
+        assert_eq!(preview["truncated"], true, "{preview}");
+        assert_eq!(preview["signature"], "class Large:");
+        assert!(
+            preview["docstring"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("API documentation"),
+            "{preview}"
+        );
+        assert!(
+            preview["outline"].to_string().contains("Large.other"),
+            "{preview}"
+        );
+        assert_eq!(preview["follow_up"]["tool"], "read");
+        assert!(preview["text"].as_str().unwrap().len() < 1_500);
+        let missing = result["data"]["missing"].as_str().unwrap_or_default();
+        assert!(
+            missing.contains(absent) && missing.contains("NOT_FOUND") && !missing.contains('\n'),
+            "{result}"
+        );
+        client.call(offset + 2, "read", preview["follow_up"]["args"].clone());
+        let rest = client.payload(offset + 2);
+        assert!(
+            rest["data"]["items"][0]["text"]
+                .as_str()
+                .is_some_and(|text| text.contains("item_179")),
+            "{rest}"
+        );
+        client.call(
+            offset + 3,
+            "read",
+            json!({"refs":["large.py:1-186"],"full":true}),
+        );
+        let full = client.payload(offset + 3);
+        assert!(
+            full["data"]["items"][0]["text"]
+                .as_str()
+                .is_some_and(|text| text.len() > 6000),
+            "{full}"
+        );
+        client.call(
+            offset + 4,
+            "read",
+            json!({"refs":["large.py:1-186"],"fresh":true}),
+        );
+        assert_eq!(
+            client.payload(offset + 4)["data"]["items"][0]["truncated"],
+            true
+        );
+    }
+    client.close().unwrap();
+}
+
+#[test]
+fn health_caps_top_n_explicitly() {
+    let mut client = start(None, "a");
+    client.init(json!({}));
+    client.call(1, "health", json!({"analysis":"hotspots", "top_n":100000}));
+    let body = client.payload(1);
+    assert!(
+        body["warnings"].as_array().is_some_and(|warnings| warnings
+            .iter()
+            .any(|w| w == "LIMIT_CAPPED" || w["code"] == "LIMIT_CAPPED")),
+        "{body}"
+    );
+    client.close().unwrap();
+}
+
+#[test]
+fn detached_analysis_has_no_hidden_deadline() {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let worker = thread::spawn(move || {
+        super::run_background_analysis(Box::new(move || {
+            let bounded =
+                super::CURRENT.with(|p| p.borrow().as_ref().is_some_and(|c| c.deadline.is_some()));
+            tx.send(bounded).unwrap();
+        }))
+    });
+    assert!(!rx.recv_timeout(Duration::from_secs(1)).unwrap());
+    worker.join().unwrap();
+}
+
+#[test]
+fn anchored_scope_agrees_across_search_modes() {
+    let mut client = start(None, "a");
+    let root = client.root().join("a");
+    for path in [
+        "src/a.py",
+        "src/b.py",
+        "src/a.pyi",
+        "lib/src/a.py",
+        "tools/calibrate.py",
+    ] {
+        let file = root.join(path);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, "def target():\n    return 'find target'\n").unwrap();
+    }
+    client.init(json!({}));
+    client.call(
+        1,
+        "references",
+        json!({"kind":"imports","path":"src/lib.rs"}),
+    );
+    assert_eq!(client.payload(1)["ok"], true);
+    for (id, (mode, scope, expected)) in [
+        ("keyword", "src/a.py", vec!["src/a.py"]),
+        ("regex", "src/a.py", vec!["src/a.py"]),
+        ("nl", "src/a.py", vec!["src/a.py"]),
+        ("keyword", "lib", vec!["lib/src/a.py"]),
+        ("regex", "src/{a,b}.py", vec!["src/a.py", "src/b.py"]),
+        ("keyword", "src/{a,b}.py", vec!["src/a.py", "src/b.py"]),
+        ("keyword", "**/a.py", vec!["lib/src/a.py", "src/a.py"]),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let id = id as u64 + 2;
+        client.call(
+            id,
+            "search",
+            json!({"mode":mode,"scope":scope,"query":"target","limit":100000}),
+        );
+        let body = client.payload(id);
+        let mut files: Vec<_> = body["data"]["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(Value::as_str)
+            .collect();
+        files.sort_unstable();
+        assert_eq!(files, expected, "{mode} {scope} {body}");
+        assert!(
+            body["warnings"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|w| w == "LIMIT_CAPPED" || w["code"] == "LIMIT_CAPPED"),
+            "{body}"
+        );
+    }
+    client.close().unwrap();
+}
+
+#[test]
+fn a_directory_outline_returns_a_clear_error() {
+    let mut client = start(None, "a");
+    client.init(json!({}));
+    client.call(10, "outline", json!({"path":"src"}));
+    let answer = client.payload(10);
+    assert_eq!(answer["error"]["code"], "NOT_A_FILE", "{answer}");
+    client.close().unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn local_paths_accept_backslashes_and_an_absolute_workspace_alias() {
+    let mut client = start(None, "a");
+    let alias = client.root().join("alias");
+    std::os::unix::fs::symlink(client.root().join("a"), &alias).unwrap();
+    client.init(json!({}));
+    for (id, reference) in [
+        (1, r"src\lib.rs:1-3".to_owned()),
+        (2, format!("{}/src/lib.rs:1-3", alias.display())),
+    ] {
+        client.call(id, "read", json!({"refs":[reference],"fresh":true}));
+        let answer = client.payload(id);
+        assert!(
+            answer["data"]["items"][0]["text"]
+                .as_str()
+                .is_some_and(|s| s.contains("needle_alpha")),
+            "{answer}"
+        );
+    }
     client.close().unwrap();
 }
 
@@ -838,6 +1059,13 @@ fn quality_signal_reports_pending_then_returns_the_completed_analysis() {
         if answer["data"]["status"] != "computing" {
             assert_eq!(answer["ok"], true, "{answer}");
             assert!(answer["data"]["structural_score"].is_number(), "{answer}");
+            client.call(
+                103,
+                "health",
+                json!({"analysis":"quality_signal", "scope":"src", "fresh":true}),
+            );
+            let refresh = client.payload(103);
+            assert_eq!(refresh["data"]["status"], "computing", "{refresh}");
             client.close().unwrap();
             return;
         }

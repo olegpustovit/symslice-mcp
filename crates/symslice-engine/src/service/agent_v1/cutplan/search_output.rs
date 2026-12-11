@@ -3,8 +3,17 @@ use serde_json::{Value, json};
 use super::SearchArgs;
 
 const MAX_BYTES: usize = 24_000;
+pub(super) const SEARCH_RESULT_CAP: usize = 50;
 
 pub(super) fn render(mut response: Value, args: &SearchArgs, mut query: Value) -> Value {
+    if args.limit.is_some_and(|limit| limit > SEARCH_RESULT_CAP) {
+        crate::service::agent_v1::warnings::push(
+            &mut response,
+            json!({
+                "code":"LIMIT_CAPPED", "message":format!("limit capped at {SEARCH_RESULT_CAP}"),
+            }),
+        );
+    }
     let generation = response
         .as_object_mut()
         .and_then(|object| object.remove("_search_generation"));
@@ -54,7 +63,10 @@ pub(super) fn render(mut response: Value, args: &SearchArgs, mut query: Value) -
         return json!({"ok":true,"data":{"status":"NO_MATCH"}});
     }
     let fallback_limit = if args.score_gap == Some(false) { 8 } else { 25 };
-    let cap = args.limit.unwrap_or(fallback_limit).clamp(1, 50);
+    let cap = args
+        .limit
+        .unwrap_or(fallback_limit)
+        .clamp(1, SEARCH_RESULT_CAP);
     let end = if args.score_gap.unwrap_or(true) && args.mode.as_deref() != Some("regex") {
         score_cutoff(&hits)
     } else {
@@ -91,6 +103,11 @@ pub(super) fn render(mut response: Value, args: &SearchArgs, mut query: Value) -
         let mut page = response.clone();
         if compact {
             page["data"] = compact_rows(&hits[offset..cursor]);
+            for key in ["scan", "truncated"] {
+                if let Some(value) = response["data"].get(key) {
+                    page["data"][key] = value.clone();
+                }
+            }
         } else {
             page["data"]["items"] = json!(&hits[offset..cursor]);
         }
@@ -114,6 +131,17 @@ pub(super) fn render(mut response: Value, args: &SearchArgs, mut query: Value) -
         if page.to_string().len() <= budget {
             return page;
         }
+    }
+    let scan = response["data"].get("scan").cloned();
+    if scan.is_some()
+        || response.get("index").is_some()
+        || args.limit.is_some_and(|limit| limit > SEARCH_RESULT_CAP)
+    {
+        response["data"] = json!({"truncated":true});
+        if let Some(scan) = scan {
+            response["data"]["scan"] = scan;
+        }
+        return response;
     }
     json!({"ok":true,"data":{"truncated":true}})
 }

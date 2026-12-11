@@ -23,7 +23,7 @@ struct HealthSlot {
 }
 
 /// The slot for the store's current generation, replacing an older one.
-fn health_slot(store: &IndexStore) -> anyhow::Result<Option<Arc<HealthSlot>>> {
+fn health_slot(store: &IndexStore, fresh: bool) -> anyhow::Result<Option<Arc<HealthSlot>>> {
     static SLOTS: OnceLock<Mutex<FxHashMap<PathBuf, Arc<HealthSlot>>>> = OnceLock::new();
     let generation = store.index_generation()?;
     let mut slots = SLOTS
@@ -31,7 +31,7 @@ fn health_slot(store: &IndexStore) -> anyhow::Result<Option<Arc<HealthSlot>>> {
         .lock()
         .map_err(|_| anyhow::anyhow!("health cache poisoned"))?;
     let slot = slots.entry(store.db_path().to_path_buf()).or_default();
-    if slot.generation != generation {
+    if slot.generation != generation || (fresh && slot.body.get().is_some()) {
         if slot.started.load(Ordering::Acquire) && slot.body.get().is_none() {
             return Ok(None);
         }
@@ -50,7 +50,7 @@ impl CodeService {
         timer: &MetaBuilder,
     ) -> anyhow::Result<Value> {
         let store = require_store!(repo: self, &args.source_id, args.repo_path.as_deref(), timer);
-        let Some(slot) = health_slot(&store)? else {
+        let Some(slot) = health_slot(&store, args.fresh)? else {
             return self.repo_health_pending(&args.source_id);
         };
         let body = &slot.body;

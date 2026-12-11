@@ -181,11 +181,26 @@ from the index, so a Rust enum is `#type` (for example
 | `impact` | `ref` (`analysis` = `blast_radius` (default) \| `rename_safety`) | `new_name` (rename); `limit` (50) | Files that use a symbol; rename coverage and name collisions |
 | `health` | `analysis` = `quality_signal` \| `hotspots` \| `dead_code` \| `repo_health` \| `test_gaps` | `scope`; `top_n`; `min_confidence`; `include_tests`; `max_tokens` | Agent-readiness dimensions, churn × complexity hotspots, dead-code and heuristic test-gap candidates |
 
-Workspace paths may be relative or absolute within the workspace. A scope
-without indexed paths returns `SCOPE_NOT_INDEXED`. Read items clipped by
-`max_tokens` carry `truncated: true`. `health` can return
-`status: "computing"` while a background result is being prepared or
-another health analysis is running. Retry the request to get the result.
+Workspace paths may be relative or absolute within the workspace. Scopes are
+case-insensitive and anchored at the workspace root. Use `src/a.py` for one
+file, `src` for a directory, and `**/*.md` to match Markdown at any depth.
+A scope without indexed paths returns `SCOPE_NOT_INDEXED`.
+
+Read items over 6,000 bytes return a preview with available signatures and
+docstrings, an outline, `truncated: true`, and a `follow_up` call. Set
+`full: true` for the whole item or supply `max_tokens` for a byte-limited
+read. Partial batches report missing refs in `data.missing`.
+
+A live scan that reaches its deadline reports `LIVE_SCAN_TRUNCATED`,
+partial confidence, and scanned and total file counts. While an index is
+unavailable, live answers carry `index: "unavailable"` and `live: true`.
+Search `limit` is capped at 50 and health `top_n` at 200. Requests above
+those caps receive `LIMIT_CAPPED`. Heavy requests that expire in the
+worker queue return `BUSY` with a retry hint.
+
+`health` can return `status: "computing"` while a background result is being
+prepared or another health analysis is running. Pass `fresh: true` to
+refresh a completed analysis and omit `fresh` when polling for the result.
 
 MCP stdio frames have an 8 MiB limit. An oversized frame returns a parse
 error with a complete top-level id recovered from the prefix, or `null`

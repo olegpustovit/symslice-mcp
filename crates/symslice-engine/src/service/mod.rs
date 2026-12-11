@@ -628,7 +628,7 @@ impl CodeService {
             .flatten();
         // Public answers are reshaped after dispatch; keep the few arguments that steer it.
         let shape = compact::compacts(tool_name).then(|| {
-            json!({"view": arguments.get("view"), "kind": arguments.get("kind"), "goal": arguments.get("goal"), "max_tokens": arguments.get("max_tokens")})
+            json!({"view": arguments.get("view"), "kind": arguments.get("kind"), "goal": arguments.get("goal"), "max_tokens": arguments.get("max_tokens"), "full": arguments.get("full")})
         });
         let variant = match tool_name {
             // New surface.
@@ -733,6 +733,9 @@ impl CodeService {
                 if let Some(shape) = &shape {
                     if value["ok"] == true {
                         compact::compact_tool(tool_name, shape, &mut value);
+                        if tool_name == "read" {
+                            compact::finish_read(self, shape, &mut value);
+                        }
                     }
                     compact::compact_envelope(&mut value, meta_verbose);
                 }

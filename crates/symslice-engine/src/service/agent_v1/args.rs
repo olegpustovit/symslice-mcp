@@ -137,6 +137,8 @@ pub struct SearchCatalogArgs {
 #[derive(Debug, Deserialize, Serialize)]
 pub struct ContentRef {
     #[serde(default)]
+    pub requested_ref: Option<String>,
+    #[serde(default)]
     pub id: Option<String>,
     #[serde(default)]
     pub stable_id: Option<String>,
@@ -257,6 +259,8 @@ pub struct InspectGraphArgs {
 pub struct EvaluateQualityArgs {
     pub source_id: String,
     pub analysis: String,
+    #[serde(default)]
+    pub fresh: bool,
     #[serde(default)]
     pub repo_path: Option<String>,
     // dead_code fields

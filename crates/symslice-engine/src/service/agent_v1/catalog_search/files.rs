@@ -15,11 +15,18 @@ use regex::Regex;
 use serde_json::{Value, json};
 
 use crate::service::CodeService;
-use crate::service::helpers::{ScopeMatcher, ToolError, ToolErrorCategory};
+use crate::service::helpers::{ToolError, ToolErrorCategory};
+use symslice_storage::scope::ScopeMatcher;
 use symslice_storage::source_file::{read_source_limited, relative_path};
 
 /// Wall-clock budget for one text scan; requests time out at 3-5 s.
 const TEXT_SCAN_BUDGET: std::time::Duration = std::time::Duration::from_millis(2_000);
+
+#[cfg(test)]
+thread_local! {
+    pub(in crate::service) static TEXT_SCAN_TEST_BUDGET: std::cell::Cell<std::time::Duration> =
+        const { std::cell::Cell::new(TEXT_SCAN_BUDGET) };
+}
 
 /// Hard cap on individual file size for text search. Anything above this is
 /// treated as binary regardless of contents: loading a multi-MB blob into a
@@ -79,6 +86,8 @@ pub(in crate::service) struct FileTextSearchResult {
     /// scope/exclude/binary-sniff/size filters).
     pub files_scanned: usize,
     pub skipped_code: bool,
+    pub budget_exhausted: bool,
+    pub files_total: usize,
 }
 
 fn push_hit(
@@ -144,6 +153,7 @@ impl CodeService {
         query_mode: &str,
         context_lines: usize,
         per_file_limit: Option<usize>,
+        prioritize: bool,
     ) -> anyhow::Result<FileTextSearchResult> {
         let max = max_results.clamp(1, 50);
         let ctx = context_lines.min(50);
@@ -170,12 +180,19 @@ impl CodeService {
         let mut bytes_scanned: u64 = 0;
         let mut files_scanned: usize = 0;
         let mut skipped_code = false;
+        let mut budget_exhausted = false;
         let scope = ScopeMatcher::new(scope.as_deref());
 
         // Deterministic path order — matches prior retrieval-test ordering
         // (e.g. `include/` before `src/`). `ignore::Walk` itself is not
         // guaranteed to be sorted, so we collect-then-sort rather than stream.
         let mut files = Vec::new();
+        let terms = if prioritize {
+            super::ranking::query_terms(query, true)
+        } else {
+            Vec::new()
+        };
+        let now = std::time::SystemTime::now();
         for entry in build_walker(root).flatten() {
             crate::rpc::check_cancelled()?;
             if !entry.file_type().is_some_and(|ft| ft.is_file()) {
@@ -192,17 +209,37 @@ impl CodeService {
             if path_is_excluded(&rel, exclude) {
                 continue;
             }
-            files.push(rel);
+            let priority = prioritize.then(|| {
+                let basename = entry.file_name().to_string_lossy().to_ascii_lowercase();
+                let matched = terms
+                    .iter()
+                    .filter(|term| term.len() >= 3 && basename.contains(term.as_str()))
+                    .count();
+                let recent = entry
+                    .metadata()
+                    .ok()
+                    .and_then(|m| m.modified().ok())
+                    .and_then(|mtime| now.duration_since(mtime).ok())
+                    .is_some_and(|age| age < std::time::Duration::from_secs(86_400));
+                (std::cmp::Reverse(matched), std::cmp::Reverse(recent))
+            });
+            files.push((priority, rel));
         }
         files.sort_unstable();
+        let files_total = files.len();
 
         // A huge tree answers with what a soft budget found (marked truncated) instead of
         // running into the request deadline with nothing.
         let started = std::time::Instant::now();
-        for rel in files {
+        #[cfg(test)]
+        let budget = TEXT_SCAN_TEST_BUDGET.get();
+        #[cfg(not(test))]
+        let budget = TEXT_SCAN_BUDGET;
+        for (_, rel) in files {
             crate::rpc::check_cancelled()?;
-            if started.elapsed() > TEXT_SCAN_BUDGET {
+            if started.elapsed() >= budget {
                 more_file_hits = true;
+                budget_exhausted = true;
                 break;
             }
             let source = read_source_limited(root, &rel, MAX_TEXT_FILE_BYTES).ok();
@@ -253,6 +290,8 @@ impl CodeService {
             bytes_scanned,
             files_scanned,
             skipped_code,
+            budget_exhausted,
+            files_total,
         })
     }
 }

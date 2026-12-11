@@ -37,6 +37,7 @@ const INSTRUCTIONS: &str = "Use Symslice instead of grep, find, sed and whole-fi
 
 pub(crate) struct Cancellation {
     stopped: AtomicBool,
+    started: AtomicBool,
     deadline: Option<Instant>,
 }
 
@@ -44,6 +45,7 @@ impl Cancellation {
     fn new(deadline: Option<Instant>) -> Self {
         Self {
             stopped: AtomicBool::new(false),
+            started: AtomicBool::new(false),
             deadline,
         }
     }
@@ -84,11 +86,14 @@ fn request_stopped() -> bool {
 }
 
 pub(crate) fn run_background_analysis(job: Box<dyn FnOnce() + Send>) {
-    let cancel = Arc::new(Cancellation::new(Some(
-        Instant::now() + Duration::from_secs(30),
-    )));
-    let _scope = cancel.enter();
-    let _storage = symslice_storage::cancellation::enter(request_stopped);
+    #[cfg(target_os = "linux")]
+    {
+        unsafe extern "C" {
+            fn nice(inc: std::ffi::c_int) -> std::ffi::c_int;
+        }
+        // SAFETY: nice adjusts the priority of this Linux worker thread.
+        unsafe { nice(5) };
+    }
     job();
 }
 
@@ -114,6 +119,17 @@ impl Active {
         if !self.answered && self.cancel.deadline.is_some_and(|d| d <= now) {
             self.cancel.stop();
             self.answered = true;
+            if !self.cheap && !self.cancel.started.load(Ordering::Acquire) {
+                return Some(tool_result(
+                    &self.id,
+                    tool_error(
+                        &self.tool,
+                        "BUSY",
+                        "request expired in the worker queue; retry shortly".into(),
+                        json!({"hint":"retry shortly"}),
+                    ),
+                ));
+            }
             Some(tool_result(
                 &self.id,
                 tool_error(
@@ -231,8 +247,7 @@ pub fn serve(
         Ok(())
     });
     let mut workers = Vec::new();
-    // Repository scans can hold large working sets, so run one at a time.
-    for (count, jobs) in [(1, jobs_rx), (DISPATCH_CONCURRENCY - 1, cheap_rx)] {
+    for (count, jobs) in [(2, jobs_rx), (DISPATCH_CONCURRENCY - 2, cheap_rx)] {
         let jobs = Arc::new(Mutex::new(jobs));
         for _ in 0..count {
             let jobs = jobs.clone();
@@ -552,6 +567,7 @@ impl Session<'_> {
                 remember_fresh: (tool == "read" || (tool == "outline" && args["view"] == "file"))
                     .then(|| {
                         args["fresh"] == true
+                            || (tool == "read" && args["full"] == true)
                             || args["fresh"]
                                 .as_str()
                                 .is_some_and(|s| s.eq_ignore_ascii_case("true"))
@@ -597,6 +613,7 @@ fn cheap_call(tool: &str, args: &Value) -> bool {
     match tool {
         "read" => {
             !enabled("with_neighbors")
+                && !enabled("full")
                 && args["refs"].as_array().is_some_and(|refs| refs.len() <= 8)
         }
         "outline" => {
@@ -611,9 +628,17 @@ fn cheap_call(tool: &str, args: &Value) -> bool {
             (args["mode"].is_null() || args["mode"] == "keyword")
                 && (args["exact_names"].is_null() || enabled("exact_names"))
                 && !enabled("fuzzy")
+                && !enabled("with_neighbors")
+                && (args["compact"].is_null() || enabled("compact"))
+                && (args["limit"].is_null()
+                    || args["limit"]
+                        .as_u64()
+                        .or_else(|| args["limit"].as_str()?.parse().ok())
+                        .is_some_and(|n| n <= 25))
+                && args["cursor"].is_null()
                 && args["query"].as_str().is_some_and(|query| {
                     let query = query.trim();
-                    !query.is_empty()
+                    (3..=128).contains(&query.len())
                         && query
                             .bytes()
                             .all(|b| b.is_ascii_alphanumeric() || b"_.:".contains(&b))
@@ -632,6 +657,7 @@ fn run_job(service: &CodeService, job: &Job) -> Option<JobReply> {
     if job.cancel.stopped() {
         return None;
     }
+    job.cancel.started.store(true, Ordering::Release);
     let outcome = catch_unwind(AssertUnwindSafe(|| {
         dispatch(service, &job.tool, job.args.clone())
     }));

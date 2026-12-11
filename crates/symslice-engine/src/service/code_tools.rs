@@ -41,18 +41,7 @@ impl CodeService {
         config
             .ensure_layout()
             .map_err(|error| unavailable(error.to_string()))?;
-        let database = config.repo_db_path(&repo);
-        if [
-            index_root,
-            config.repos_dir().as_path(),
-            database.parent().unwrap_or(index_root),
-            database.as_path(),
-        ]
-        .iter()
-        .any(|path| {
-            path.metadata()
-                .is_ok_and(|metadata| metadata.permissions().readonly())
-        }) {
+        if self.index_is_read_only(root) {
             return Err(unavailable("read-only permissions".to_owned()));
         }
         self.ensure_repo_store(&repo, Some(&root.to_string_lossy()))
@@ -64,6 +53,33 @@ impl CodeService {
                     error
                 }
             })
+    }
+
+    pub(super) fn index_is_read_only(&self, root: &std::path::Path) -> bool {
+        let config = self.config();
+        let index_root = config.index_root();
+        let database = config.repo_db_path(&normalize_repo_id(root));
+        [
+            index_root,
+            config.repos_dir().as_path(),
+            database.parent().unwrap_or(index_root),
+            &database,
+        ]
+        .iter()
+        .any(|path| {
+            path.metadata()
+                .is_ok_and(|meta| meta.permissions().readonly())
+        }) || (database.is_file()
+            && std::fs::OpenOptions::new()
+                .write(true)
+                .open(database)
+                .is_err_and(|e| {
+                    matches!(
+                        e.kind(),
+                        std::io::ErrorKind::PermissionDenied
+                            | std::io::ErrorKind::ReadOnlyFilesystem
+                    )
+                }))
     }
     /// Index a local folder, returning warnings alongside the index result.
     pub(crate) fn do_index_folder_with_warnings(

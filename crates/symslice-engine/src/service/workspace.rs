@@ -14,7 +14,8 @@ use crate::security::{TrustCheckResult, check_trust};
 enum Index {
     Building,
     Ready,
-    Failed(ToolError, Instant),
+    Failed(ToolError, Instant, Duration),
+    Retrying(ToolError, Duration),
 }
 
 pub(super) struct Workspace {
@@ -61,17 +62,22 @@ impl CodeService {
                     json!({"path":root}),
                 ))
             });
-        *workspace.index.lock() = match result {
+        let mut state = workspace.index.lock();
+        *state = match result {
             Ok(()) => Index::Ready,
             Err(err) => {
-                tracing::warn!(path = %root.display(), code = err.code, error = %err.message, "background index failed");
-                let retry_at = Instant::now()
-                    + if err.code == "INDEX_BUSY" {
-                        Duration::ZERO
-                    } else {
-                        Duration::from_secs(2)
-                    };
-                Index::Failed(err, retry_at)
+                if !matches!(&*state, Index::Retrying(previous, _) if previous.code == err.code && previous.message == err.message)
+                {
+                    tracing::warn!(path = %root.display(), code = err.code, error = %err.message, "background index failed");
+                }
+                let delay = match &*state {
+                    Index::Retrying(_, last) => {
+                        (*last * 2).clamp(Duration::from_secs(2), Duration::from_secs(60))
+                    }
+                    _ if err.code == "INDEX_BUSY" => Duration::ZERO,
+                    _ => Duration::from_secs(2),
+                };
+                Index::Failed(err, Instant::now() + delay, delay)
             }
         };
     }
@@ -94,35 +100,53 @@ impl CodeService {
         };
         let root = workspace.root.as_ref().map_err(Clone::clone)?;
         normalize_arguments(root, &mut args)?;
+        if tool == "outline" && args["view"] != "repo" {
+            check_outline_paths(root, &args)?;
+        }
         let mut current = workspace.index.lock();
-        let state = current.clone();
-        if let Index::Failed(error, retry_at) = &state
+        if let Index::Failed(error, retry_at, delay) = &mut *current
             && matches!(error.code, "INDEX_BUSY" | "INDEX_UNAVAILABLE")
             && Instant::now() >= *retry_at
         {
-            // A failed build (e.g. another process held the store) is retried once per failure.
-            *current = Index::Building;
-            drop(current);
-            match self.shared_handle() {
-                Some(svc) => {
-                    std::thread::spawn(move || svc.warm_selected_workspace());
+            if error.code == "INDEX_UNAVAILABLE" && self.index_is_read_only(root) {
+                *delay = (*delay * 2).min(Duration::from_secs(60));
+                *retry_at = Instant::now() + *delay;
+            } else {
+                *current = Index::Retrying(error.clone(), *delay);
+                drop(current);
+                match self.shared_handle() {
+                    Some(svc) => {
+                        std::thread::spawn(move || svc.warm_selected_workspace());
+                    }
+                    None => self.warm_selected_workspace(),
                 }
-                None => self.warm_selected_workspace(),
+                current = workspace.index.lock();
             }
-        } else {
-            drop(current);
         }
-        let state = workspace.index.lock().clone();
+        let state = current.clone();
+        drop(current);
         if !matches!(state, Index::Ready)
-            && !matches!(&state, Index::Failed(..) if tool == "health")
+            && !matches!(&state, Index::Failed(..) | Index::Retrying(..) if tool == "health")
             && let Some(mut live) =
                 agent_v1::cutplan::dispatch_live(self, root, tool, args.clone())?
         {
-            if let Index::Failed(error, _) = state {
+            let unavailable = match state {
+                Index::Failed(error, ..) | Index::Retrying(error, _) => Some(error),
+                _ => match &*workspace.index.lock() {
+                    Index::Failed(error, ..) | Index::Retrying(error, _) => Some(error.clone()),
+                    _ => None,
+                },
+            };
+            if let Some(error) = unavailable {
                 live["index"] = json!("unavailable");
-                if let Some(warnings) = live["warnings"].as_array_mut() {
-                    warnings.push(json!({"code":error.code, "message":error.message}));
+                live["live"] = json!(true);
+                if let Some(path) = error.detail.get("path") {
+                    live["index_path"] = path.clone();
                 }
+                agent_v1::warnings::push(
+                    &mut live,
+                    json!({"code":error.code, "message":error.message}),
+                );
             }
             return Ok(live);
         }
@@ -130,8 +154,8 @@ impl CodeService {
         loop {
             match &*workspace.index.lock() {
                 Index::Ready => break,
-                Index::Failed(err, _) => return Err(err.clone().into()),
-                Index::Building => {}
+                Index::Failed(err, ..) => return Err(err.clone().into()),
+                Index::Building | Index::Retrying(..) => {}
             }
             crate::rpc::check_cancelled()?;
             std::thread::sleep(Duration::from_millis(20));
@@ -142,16 +166,19 @@ impl CodeService {
         if response["ok"] == true && (callers || (tool == "references" && scope.is_some())) {
             let store = self.open_repo_store(&crate::repo_id::normalize_repo_id(root))?;
             let mut notices = Vec::new();
-            use super::helpers::{
-                ScopeMatcher, skipped_in_scope, skipped_warning, unknown_scope_warning,
-            };
+            use super::helpers::{skipped_in_scope, skipped_warning, unknown_scope_warning};
             if let Some(scope) = scope.as_deref()
                 && !store.scope_has_files(scope)?
             {
                 notices.push(unknown_scope_warning(scope));
             }
             if callers
-                && skipped_in_scope(&store, &ScopeMatcher::new(scope.as_deref()), &[], false)?
+                && skipped_in_scope(
+                    &store,
+                    &symslice_storage::scope::ScopeMatcher::new(scope.as_deref()),
+                    &[],
+                    false,
+                )?
             {
                 notices.push(skipped_warning());
             }
@@ -170,12 +197,35 @@ impl CodeService {
     }
 }
 
+fn check_outline_paths(root: &Path, args: &Value) -> Result<(), ToolError> {
+    let paths = args["path"].as_str().into_iter().chain(
+        args["paths"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str),
+    );
+    for path in paths {
+        if root.join(path).is_dir() {
+            return Err(ToolError::new(
+                ToolErrorCategory::InvalidArgument,
+                "NOT_A_FILE",
+                format!(
+                    "Outline path '{path}' is a directory. Use view=repo for the workspace outline."
+                ),
+                json!({"path":path}),
+            ));
+        }
+    }
+    Ok(())
+}
+
 fn normalize_arguments(root: &Path, args: &mut Value) -> Result<(), ToolError> {
     if let Some(path) = args["path"].as_str() {
         args["path"] = json!(normalize_path(root, path)?);
     }
     if let Some(scope) = args["scope"].as_str() {
-        let scope = normalize_path(root, &scope.replace('\\', "/"))?;
+        let scope = normalize_path(root, scope)?;
         if scope.is_empty() {
             args.as_object_mut().unwrap().remove("scope");
         } else {
@@ -226,7 +276,8 @@ fn normalize_ref(root: &Path, value: &mut Value, file_ref: bool) -> Result<(), T
 }
 
 fn normalize_path(root: &Path, raw: &str) -> Result<String, ToolError> {
-    let path = Path::new(raw);
+    let normalized = raw.replace('\\', "/");
+    let path = Path::new(&normalized);
     let bad_path = || {
         ToolError::new(
             ToolErrorCategory::InvalidArgument,
@@ -236,7 +287,18 @@ fn normalize_path(root: &Path, raw: &str) -> Result<String, ToolError> {
         )
     };
     let path = if path.is_absolute() {
-        path.strip_prefix(root).map_err(|_| bad_path())?
+        if path.components().any(|part| part == Component::ParentDir) {
+            return Err(bad_path());
+        }
+        path.strip_prefix(root)
+            .ok()
+            .or_else(|| {
+                let alias = path
+                    .ancestors()
+                    .find(|ancestor| ancestor.canonicalize().ok().as_deref() == Some(root))?;
+                path.strip_prefix(alias).ok()
+            })
+            .ok_or_else(bad_path)?
     } else {
         path
     };
@@ -277,6 +339,43 @@ mod tests {
     use crate::service::CodeService;
     use crate::service::helpers::{ToolError, ToolErrorCategory};
 
+    #[cfg(unix)]
+    #[test]
+    fn a_read_only_store_keeps_the_live_fallback_when_retry_is_due() {
+        use std::{os::unix::fs::PermissionsExt, sync::Arc};
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("project");
+        let index = dir.path().join("index");
+        std::fs::create_dir(&root).unwrap();
+        std::fs::write(root.join("main.py"), "def entry(): pass\n").unwrap();
+        let svc = Arc::new(CodeService::new(AppConfig::new(index.clone())).unwrap());
+        svc.set_workspace(Some(root));
+        svc.install_arc_handle();
+        std::fs::set_permissions(&index, std::fs::Permissions::from_mode(0o555)).unwrap();
+        svc.warm_selected_workspace();
+        let workspace = svc.workspace.get().unwrap();
+        if let Index::Failed(_, retry, _) = &mut *workspace.index.lock() {
+            *retry = super::Instant::now();
+        }
+        let result = svc
+            .dispatch("search", json!({"query":"entry", "diagnostics":true}))
+            .unwrap();
+        std::fs::set_permissions(&index, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(result["index"], "unavailable", "{result}");
+        assert!(
+            result["warnings"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|w| w["code"] == "INDEX_UNAVAILABLE"
+                    && w["message"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .contains(index.to_str().unwrap())),
+            "{result}"
+        );
+    }
+
     #[test]
     fn a_failed_index_build_is_retried_on_the_next_call() {
         let dir = tempfile::tempdir().unwrap();
@@ -296,7 +395,8 @@ mod tests {
             "database is locked",
             json!({}),
         );
-        *svc.workspace.get().unwrap().index.lock() = Index::Failed(locked, super::Instant::now());
+        *svc.workspace.get().unwrap().index.lock() =
+            Index::Failed(locked, super::Instant::now(), std::time::Duration::ZERO);
         let answer = svc
             .dispatch(
                 "references",

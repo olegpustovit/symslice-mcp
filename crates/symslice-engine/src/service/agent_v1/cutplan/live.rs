@@ -12,7 +12,6 @@ use crate::service::helpers::{ToolError, ToolErrorCategory};
 use crate::service::savings::MetaBuilder;
 use symslice_core::StoredSymbol;
 
-const MAX_LIVE_LINES: usize = 400;
 const STOPWORDS: &[&str] = &[
     "the", "and", "for", "how", "does", "where", "what", "when", "which", "with", "from", "into",
     "that", "this", "are", "under", "code", "function",
@@ -36,6 +35,9 @@ pub(in crate::service) fn dispatch_live(
         let (data, warnings) = search(svc, root, &search_args)?;
         let mut response =
             svc.success_response_with_warnings(&MetaBuilder::new(0), data, warnings)?;
+        if response["data"]["truncated"] == true {
+            response["_meta"]["confidence"] = json!("partial");
+        }
         response["index"] = json!("building");
         return Ok(Some(super::search_output::render(
             response,
@@ -115,6 +117,7 @@ fn search(
         query_mode,
         0,
         args.per_file_limit,
+        true,
     )?;
     let mut items = found.items;
     let mut parsed: Option<(String, Vec<StoredSymbol>)> = None;
@@ -143,14 +146,20 @@ fn search(
     let mut warnings: Vec<_> = args
         .scope
         .as_deref()
-        .filter(|_| found.files_scanned == 0)
+        .filter(|_| !found.budget_exhausted && found.files_scanned == 0)
         .map(crate::service::helpers::unknown_scope_warning)
         .into_iter()
         .collect();
     if found.skipped_code {
         warnings.push(crate::service::helpers::skipped_warning());
     }
-    let data = json!({"items": items, "total_matches": found.total_matches, "total_files_with_matches": found.files_with_matches, "files_scanned": found.files_scanned});
+    let mut data = json!({"items": items, "total_matches": found.total_matches, "total_files_with_matches": found.files_with_matches});
+    if found.budget_exhausted {
+        data["truncated"] = json!(true);
+        data["scan"] =
+            json!({"files_scanned":found.files_scanned, "files_total":found.files_total});
+        warnings.push(json!({"code":"LIVE_SCAN_TRUNCATED", "message":"Live scan reached its time budget. Narrow the scope or retry after indexing."}));
+    }
     Ok((data, warnings))
 }
 
@@ -168,6 +177,10 @@ fn mentions(
         "query": format!(r"\b{}\b", regex::escape(&name)), "mode": "regex", "limit": 50, "scope": args["scope"],
     }))?;
     let (found, warnings) = search(svc, root, &query)?;
+    let mut data = found
+        .get("scan")
+        .map_or_else(|| json!({}), |scan| json!({"truncated":true,"scan":scan}));
+    data["identifier"] = json!(name);
     let hits = found["items"].as_array().cloned().unwrap_or_default();
     if files_only {
         let mut files: Vec<String> = hits
@@ -176,10 +189,9 @@ fn mentions(
             .collect();
         files.sort();
         files.dedup();
-        return Ok((
-            json!({"identifier": name, "status": "incomplete", "weak_files_text_mentions": files}),
-            warnings,
-        ));
+        data["status"] = json!("incomplete");
+        data["weak_files_text_mentions"] = json!(files);
+        return Ok((data, warnings));
     }
     let rows: Vec<Value> = hits.iter().map(|h| {
         let path = h["ref"]["path"].as_str().unwrap_or_default();
@@ -190,7 +202,8 @@ fn mentions(
             "enclosing_kind": enclosing.map(|(_, kind)| kind), "call_chain": enclosing.map(|(qual, _)| vec![qual]),
         })
     }).collect();
-    Ok((json!({"identifier": name, "items": rows}), warnings))
+    data["items"] = json!(rows);
+    Ok((data, warnings))
 }
 
 /// The repository's top-level folders and files, until the index can summarise it.
@@ -256,9 +269,7 @@ fn file_slice(
 ) -> Result<Value, ToolError> {
     let text = current_source(root, rel)?;
     let start = start.unwrap_or(1).max(1) as usize;
-    let end = end
-        .map_or(usize::MAX, |e| e as usize)
-        .min(start.saturating_add(MAX_LIVE_LINES - 1));
+    let end = end.map_or(usize::MAX, |e| e as usize);
     let lines: Vec<&str> = text
         .lines()
         .skip(start - 1)
@@ -312,6 +323,40 @@ mod tests {
 
     use crate::config::AppConfig;
     use crate::service::CodeService;
+
+    #[test]
+    fn live_scan_budget_is_reported_by_all_text_tools() {
+        use crate::service::agent_v1::catalog_search::TEXT_SCAN_TEST_BUDGET;
+        TEXT_SCAN_TEST_BUDGET.set(std::time::Duration::ZERO);
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("repo");
+        std::fs::create_dir(&root).unwrap();
+        std::fs::write(root.join("fixture.py"), "def target(): pass\n").unwrap();
+        let svc = CodeService::new(AppConfig::new(dir.path().join("index"))).unwrap();
+        svc.set_workspace(Some(root));
+        for (tool, args) in [
+            ("search", json!({"query":"target"})),
+            ("references", json!({"ref":"fixture.py::target#function"})),
+            ("impact", json!({"ref":"fixture.py::target#function"})),
+        ] {
+            let body = svc.dispatch(tool, args).unwrap();
+            assert_eq!(body["data"]["truncated"], true, "{body}");
+            assert_eq!(
+                body["data"]["scan"],
+                json!({"files_scanned":0,"files_total":1}),
+                "{body}"
+            );
+            assert_eq!(body["_meta"]["confidence"], "partial", "{body}");
+            assert!(
+                body["warnings"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|w| w == "LIVE_SCAN_TRUNCATED" || w["code"] == "LIVE_SCAN_TRUNCATED"),
+                "{body}"
+            );
+        }
+    }
 
     #[test]
     fn reads_a_symbol_named_without_its_kind_live_and_indexed() {

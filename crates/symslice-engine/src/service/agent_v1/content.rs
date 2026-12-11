@@ -366,6 +366,9 @@ impl CodeService {
                     // re-parsing the message. `pref.path` and `pref.id` are
                     // the two stable identifiers we expose on input.
                     if let Value::Object(obj) = &mut e {
+                        if let Some(reference) = pref.requested_ref.as_deref() {
+                            obj.insert("requested_ref".to_owned(), json!(reference));
+                        }
                         if let Some(p) = pref.path.as_deref() {
                             obj.insert("ref_path".to_string(), json!(p));
                         }

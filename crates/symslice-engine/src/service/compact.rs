@@ -174,7 +174,7 @@ fn read(data: &mut Value, args: &Value) {
         for item in items.iter_mut() {
             *item = read_item(item);
             let short = goal
-                .zip(item["text"].as_str())
+                .zip(item["text"].as_str().filter(|_| !wants_preview(args, item)))
                 .and_then(|(goal, text)| goal_lines(text, goal));
             if let Some((text, elided)) = short {
                 item["text"] = json!(text);
@@ -194,7 +194,8 @@ fn read(data: &mut Value, args: &Value) {
     if let Some(Value::Array(errors)) = obj.get_mut("errors") {
         for e in errors.iter_mut() {
             let reference = e
-                .get("ref_id")
+                .get("requested_ref")
+                .or_else(|| e.get("ref_id"))
                 .or_else(|| e.get("ref_path"))
                 .or_else(|| e.get("ref"))
                 .cloned()
@@ -207,6 +208,152 @@ fn read(data: &mut Value, args: &Value) {
         matches!(k.as_str(), "items" | "errors" | "structural_neighbors")
             && !v.as_array().is_some_and(Vec::is_empty)
     });
+}
+
+const READ_PREVIEW_THRESHOLD: usize = 6_000;
+
+fn wants_preview(args: &Value, item: &Value) -> bool {
+    args["max_tokens"].is_null()
+        && args["full"] != true
+        && !item["id"]
+            .as_str()
+            .is_some_and(|id| id.starts_with("section:"))
+        && item["text"]
+            .as_str()
+            .is_some_and(|text| text.len() > READ_PREVIEW_THRESHOLD)
+}
+
+pub(super) fn finish_read(svc: &super::CodeService, args: &Value, value: &mut Value) {
+    let data = &mut value["data"];
+    let missing: Vec<_> = data["errors"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .chain(
+            data["items"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|item| item.get("code").is_some()),
+        )
+        .filter_map(|error| {
+            let reference = error["ref"].as_str()?;
+            let code = error["code"].as_str().unwrap_or("READ_FAILED");
+            let message = error["message"]
+                .as_str()
+                .unwrap_or_default()
+                .lines()
+                .next()
+                .unwrap_or_default();
+            let end = message.floor_char_boundary(message.len().min(120));
+            let reference = reference.replace(['\n', '\r'], " ");
+            Some(format!("{reference} ({code}: {})", &message[..end]))
+        })
+        .collect();
+    if !missing.is_empty() {
+        data["missing"] = json!(format!("Missing refs: {}", missing.join(", ")));
+    }
+    let mut previewed = false;
+    if let Some(items) = data["items"].as_array_mut() {
+        for item in items {
+            if crate::rpc::check_cancelled().is_err() {
+                break;
+            }
+            if wants_preview(args, item) {
+                previewed |= preview_read(svc, item);
+            }
+        }
+    }
+    if !missing.is_empty() || previewed {
+        value["_meta"]["confidence"] = json!("partial");
+    }
+    if !missing.is_empty()
+        && !value["warnings"]
+            .as_array()
+            .is_some_and(|warnings| warnings.iter().any(|w| w["code"] == "PARTIAL_BATCH"))
+    {
+        crate::service::agent_v1::warnings::push(value, json!({"code":"PARTIAL_BATCH"}));
+    }
+}
+
+fn preview_read(svc: &super::CodeService, item: &mut Value) -> bool {
+    let Some(path) = item["path"]
+        .as_str()
+        .or_else(|| item["id"].as_str()?.split_once("::").map(|(path, _)| path))
+    else {
+        return false;
+    };
+    let Some((start, end)) = item["lines"][0].as_u64().zip(item["lines"][1].as_u64()) else {
+        return false;
+    };
+    let text = item["text"].as_str().unwrap_or_default();
+    let line_cap: usize = text.split_inclusive('\n').take(12).map(str::len).sum();
+    let bytes = text.floor_char_boundary(line_cap.min(1_200));
+    let shown = &text[..bytes];
+    let next = start + shown.bytes().filter(|&b| b == b'\n').count() as u64;
+    let follow_up = json!({"tool":"read","args":{"refs":[format!("{path}:{}-{end}", next.min(end))],"full":true}});
+    let preview = shown.trim_end_matches('\n').to_owned();
+    let (signature, docstring, outline) = preview_structure(svc, path, start, end);
+    item["text"] = json!(preview);
+    item["truncated"] = json!(true);
+    item["follow_up"] = follow_up;
+    if let Some(signature) = signature {
+        item["signature"] = json!(signature);
+    }
+    if let Some(docstring) = docstring {
+        item["docstring"] = json!(docstring);
+    }
+    item["outline"] = json!(outline);
+    true
+}
+
+fn preview_structure(
+    svc: &super::CodeService,
+    path: &str,
+    start: u64,
+    end: u64,
+) -> (Option<String>, Option<String>, Vec<Value>) {
+    let empty = (None, None, Vec::new());
+    let Ok((root, _)) = svc.workspace_root() else {
+        return empty;
+    };
+    let Ok((source, _)) = symslice_storage::source_file::read_source(&root, path) else {
+        return empty;
+    };
+    let symbols = svc
+        .indexer()
+        .extract_symbols(&root, &root.join(path), &source);
+    let enclosing = symbols
+        .iter()
+        .filter(|s| u64::from(s.start_line) <= start && u64::from(s.end_line) >= end)
+        .min_by_key(|s| s.source_text.len());
+    let head = enclosing.map(|s| s.signature.clone());
+    let docs = enclosing
+        .filter(|s| !s.summary.is_empty() && s.summary != s.signature)
+        .map(|s| s.summary[..s.summary.floor_char_boundary(s.summary.len().min(600))].to_owned());
+    let outline = symbols
+        .iter()
+        .filter(|s| {
+            u64::from(s.start_line) >= start
+                && u64::from(s.end_line) <= end
+                && enclosing.is_none_or(|outer| s.id != outer.id)
+                && matches!(
+                    <&str>::from(s.kind),
+                    "function"
+                        | "method"
+                        | "class"
+                        | "struct"
+                        | "enum"
+                        | "trait"
+                        | "interface"
+                        | "type"
+                        | "module"
+                )
+        })
+        .take(12)
+        .map(|s| json!([s.qualified_name, s.start_line, s.end_line]))
+        .collect();
+    (head, docs, outline)
 }
 
 fn read_item(item: &Value) -> Value {
@@ -359,7 +506,7 @@ fn references(data: &mut Value) {
     if obj.contains_key("weak_hits") {
         out.insert("weak".into(), group_rows(obj.get("weak_hits")));
     }
-    for key in ["truncated", "total", "total_count"] {
+    for key in ["truncated", "scan", "total", "total_count"] {
         if let Some(v) = obj.get(key).filter(|v| **v != Value::Bool(false)) {
             out.insert(key.into(), v.clone());
         }
@@ -469,7 +616,14 @@ fn imports(data: &mut Value) {
 fn impact(data: &mut Value) {
     let Value::Object(obj) = data else { return };
     let mut out = Map::new();
-    for key in ["identifier", "new_name", "status", "safe"] {
+    for key in [
+        "identifier",
+        "new_name",
+        "status",
+        "safe",
+        "truncated",
+        "scan",
+    ] {
         if let Some(v) = obj.get(key) {
             out.insert(key.into(), v.clone());
         }

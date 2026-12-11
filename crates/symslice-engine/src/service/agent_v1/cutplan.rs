@@ -102,6 +102,8 @@ pub struct ImpactArgs {
 pub struct HealthArgs {
     pub analysis: String,
     #[serde(default)]
+    pub fresh: bool,
+    #[serde(default)]
     pub scope: Option<String>,
     #[serde(default)]
     pub top_n: Option<usize>,
@@ -205,7 +207,7 @@ impl CodeService {
             "query": args.query,
             "query_mode": query_mode,
             "domain": domain,
-            "limit": 50,
+            "limit": search_output::SEARCH_RESULT_CAP,
             "fuzzy": args.fuzzy.unwrap_or(false),
             "exact_names": args.exact_names.unwrap_or(true),
             "identifier_matching": args.identifier_matching.unwrap_or(true),
@@ -340,7 +342,11 @@ impl CodeService {
         let object_refs = args
             .refs
             .iter()
-            .map(|reference| checked_read_ref(reference))
+            .map(|reference| {
+                let mut parsed = checked_read_ref(reference)?;
+                parsed["requested_ref"] = json!(reference);
+                Ok::<_, ToolError>(parsed)
+            })
             .collect::<Result<Vec<_>, _>>()?;
 
         let mut translated = json!({
@@ -871,7 +877,7 @@ impl CodeService {
             }
         };
 
-        let mut translated = json!({ "source_id": sid, "analysis": analysis });
+        let mut translated = json!({ "source_id": sid, "analysis": analysis, "fresh": args.fresh });
         if let Some(s) = args.scope {
             translated["scope"] = json!(s);
         }

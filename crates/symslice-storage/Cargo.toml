@@ -8,7 +8,7 @@ anyhow = "1"
 blake3 = "1"
 symslice-core = { path = "../symslice-core" }
 rustc-hash = "2"
-rusqlite = { version = "0.39.0", features = ["bundled", "hooks"] }
+rusqlite = { version = "0.39.0", features = ["bundled", "functions", "hooks"] }
 sqlite-vec = "0.1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

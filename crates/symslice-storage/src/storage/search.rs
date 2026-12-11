@@ -2,15 +2,13 @@
 
 use rustc_hash::FxHashSet;
 
-use rusqlite::{named_params, types::Value as SqlValue};
+use rusqlite::types::Value as SqlValue;
 
 use crate::db;
 use crate::storage::SearchSymbol;
 
 use super::IndexStore;
-use super::row_utils::{
-    normalize_scope, push_exclude_clause, push_scope_clause, search_symbol_from_row,
-};
+use super::row_utils::{push_exclude_clause, push_scope_clause, search_symbol_from_row};
 use super::types::SearchCandidate;
 
 impl IndexStore {
@@ -103,12 +101,7 @@ impl IndexStore {
             sql.push_str(" AND s.kind = ?");
             params.push(kind.to_owned().into());
         }
-        if let Some(scope) = scope.filter(|scope| scope.contains(['*', '?'])) {
-            sql.push_str(" AND s.file_path GLOB ?");
-            params.push(scope.to_owned().into());
-        } else {
-            push_scope_clause(&mut sql, &mut params, "s.file_path", scope);
-        }
+        push_scope_clause(&mut sql, &mut params, "s.file_path", scope);
         push_exclude_clause(&mut sql, &mut params, "s.file_path", exclude);
         sql.push_str(" ORDER BY bm25(symbol_fts, 0, 0, 0, 0, 0, 1), s.id LIMIT ?");
         params.push(SqlValue::Integer(limit as i64));
@@ -383,13 +376,8 @@ impl IndexStore {
         limit: usize,
         score: f64,
     ) -> anyhow::Result<Vec<SearchSymbol>> {
-        let scope_value = scope.map(normalize_scope);
-        let scope_prefix = scope_value.as_ref().map(|value| format!("{value}%"));
-        let scope_contains = scope_value.as_ref().map(|value| format!("%{value}%"));
-        let lim = limit as i64;
-
         let conn = self.open_read_only()?;
-        let mut stmt = conn.prepare_cached(
+        let mut sql = String::from(
             r#"
             SELECT
                 s.id,
@@ -400,30 +388,21 @@ impl IndexStore {
                 s.signature,
                 s.summary
             FROM symbols s
-            WHERE (:needle IS NULL OR instr(lower(s.name), lower(:needle)) > 0)
-              AND (:kind IS NULL OR s.kind = :kind)
-              AND (
-                    :scope_exact IS NULL
-                 OR s.file_path = :scope_exact
-                 OR s.file_path LIKE :scope_prefix
-                 OR s.file_path LIKE :scope_contains
-              )
-            ORDER BY s.file_path, s.start_line, s.id
-            LIMIT :lim
-        "#,
-        )?;
+            WHERE (?1 IS NULL OR instr(lower(s.name), lower(?1)) > 0)
+              AND (?2 IS NULL OR s.kind = ?2)"#,
+        );
+        let mut params = vec![
+            needle.map(str::to_owned).into(),
+            kind.map(str::to_owned).into(),
+        ];
+        push_scope_clause(&mut sql, &mut params, "s.file_path", scope);
+        sql.push_str(" ORDER BY s.file_path, s.start_line, s.id LIMIT ?");
+        params.push(SqlValue::Integer(limit as i64));
+        let mut stmt = conn.prepare_cached(&sql)?;
 
-        let rows = stmt.query_map(
-            named_params! {
-                ":needle": &needle,
-                ":kind": &kind,
-                ":scope_exact": &scope_value.as_deref(),
-                ":scope_prefix": &scope_prefix.as_deref(),
-                ":scope_contains": &scope_contains.as_deref(),
-                ":lim": &lim,
-            },
-            |row| search_symbol_from_row(row, score),
-        )?;
+        let rows = stmt.query_map(rusqlite::params_from_iter(params.iter()), |row| {
+            search_symbol_from_row(row, score)
+        })?;
 
         rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
     }

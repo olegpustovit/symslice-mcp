@@ -85,18 +85,21 @@ pub(crate) fn push_scope_clause(
     let Some(scope) = scope else {
         return;
     };
-    let scope = scope.replace('\\', "/");
-    if let Some(tail) = scope.strip_prefix("**/") {
-        sql.push_str(&format!(
-            " AND (lower({column}) GLOB lower(?) OR lower({column}) GLOB lower(?))"
-        ));
-        params.extend([tail.to_owned().into(), scope.into()]);
-    } else if scope.contains(['*', '?']) {
-        sql.push_str(&format!(" AND lower({column}) GLOB lower(?)"));
-        params.push(scope.into());
+    if crate::scope::is_glob(scope) {
+        sql.push_str(&format!(" AND scope_matches(?, {column})"));
+        params.push(scope.to_owned().into());
     } else {
-        sql.push_str(&format!(" AND instr(lower({column}), lower(?)) > 0"));
-        params.push(scope.into());
+        let scope = scope
+            .replace('\\', "/")
+            .trim_matches('/')
+            .to_ascii_lowercase();
+        if !scope.is_empty() {
+            sql.push_str(&format!(
+                " AND (lower({column}) = ? OR instr(lower({column}), ?) = 1)"
+            ));
+            params.push(scope.clone().into());
+            params.push(format!("{scope}/").into());
+        }
     }
 }
 

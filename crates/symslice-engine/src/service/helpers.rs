@@ -75,40 +75,9 @@ pub fn canonicalize_root(path: &str) -> anyhow::Result<PathBuf> {
     Ok(canonical)
 }
 
-pub(super) enum ScopeMatcher {
-    All,
-    Text(String),
-    Glob(globset::GlobMatcher),
-}
-
-impl ScopeMatcher {
-    pub(super) fn new(scope: Option<&str>) -> Self {
-        let Some(scope) = scope else {
-            return Self::All;
-        };
-        let scope = scope.replace('\\', "/");
-        if scope.contains(['*', '?'])
-            && let Ok(glob) = globset::GlobBuilder::new(&scope)
-                .case_insensitive(true)
-                .build()
-        {
-            return Self::Glob(glob.compile_matcher());
-        }
-        Self::Text(scope.to_ascii_lowercase())
-    }
-
-    pub(super) fn matches(&self, path: &str) -> bool {
-        match self {
-            Self::All => true,
-            Self::Text(text) => path.to_ascii_lowercase().contains(text),
-            Self::Glob(glob) => glob.is_match(path),
-        }
-    }
-}
-
 pub(super) fn skipped_in_scope(
     store: &symslice_storage::storage::IndexStore,
-    scope: &ScopeMatcher,
+    scope: &symslice_storage::scope::ScopeMatcher,
     exclude: &[String],
     include_data: bool,
 ) -> anyhow::Result<bool> {

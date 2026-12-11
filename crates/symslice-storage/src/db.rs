@@ -117,6 +117,19 @@ pub fn open_ro(path: &Path) -> StorageResult<Connection> {
         OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )?;
     conn.busy_handler(Some(wait_for_reader))?;
+    conn.create_scalar_function(
+        "scope_matches",
+        2,
+        rusqlite::functions::FunctionFlags::SQLITE_DETERMINISTIC,
+        |ctx| {
+            let scope = ctx.get_or_create_aux(0, |value| {
+                Ok::<_, rusqlite::types::FromSqlError>(crate::scope::ScopeMatcher::new(Some(
+                    value.as_str()?,
+                )))
+            })?;
+            Ok(scope.matches(ctx.get_raw(1).as_str()?))
+        },
+    )?;
     conn.pragma_update(None, "mmap_size", 268_435_456i64)?;
     conn.set_prepared_statement_cache_capacity(32);
     conn.progress_handler(2048, Some(crate::cancellation::stopped))?;

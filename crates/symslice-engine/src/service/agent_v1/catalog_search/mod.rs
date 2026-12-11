@@ -2,6 +2,8 @@
 
 mod dense;
 mod files;
+#[cfg(test)]
+pub(super) use files::TEXT_SCAN_TEST_BUDGET;
 mod fuzzy;
 mod intent;
 mod literal;
@@ -441,6 +443,7 @@ impl CodeService {
                     qmode,
                     ctx_lines,
                     args.per_file_limit,
+                    false,
                 )
                 .map_err(|error| error.downcast().unwrap_or_else(index_error))?;
             counts.add(result.total_matches, result.files_with_matches);
@@ -621,10 +624,8 @@ impl CodeService {
                 Err(e) => return self.error_response(&MetaBuilder::new(0), e),
             };
 
-        use crate::service::helpers::{
-            ScopeMatcher, skipped_in_scope, skipped_warning, unknown_scope_warning,
-        };
-        let scope = ScopeMatcher::new(plan.scope.as_deref());
+        use crate::service::helpers::{skipped_in_scope, skipped_warning, unknown_scope_warning};
+        let scope = symslice_storage::scope::ScopeMatcher::new(plan.scope.as_deref());
         let scope_unindexed = if let Some(scope) = plan.scope.as_deref() {
             !code_store
                 .as_ref()

@@ -15,7 +15,7 @@ pub(in crate::service) fn path_matches_filter(
     exclude: Option<&[String]>,
     file_pattern: Option<&str>,
 ) -> bool {
-    if !crate::service::helpers::ScopeMatcher::new(scope).matches(path) {
+    if !symslice_storage::scope::ScopeMatcher::new(scope).matches(path) {
         return false;
     }
     if let Some(excludes) = exclude {

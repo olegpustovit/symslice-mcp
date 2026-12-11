@@ -10,7 +10,7 @@ use crate::service::require_store;
 use crate::service::savings::{Confidence, MetaBuilder};
 
 struct RefFilter<'a> {
-    scope: crate::service::helpers::ScopeMatcher,
+    scope: symslice_storage::scope::ScopeMatcher,
     exclude: &'a [String],
     include_non_code: bool,
     include_vendored: bool,
@@ -25,7 +25,7 @@ impl<'a> RefFilter<'a> {
             .map(symslice_language_support::scope_opts_in)
             .unwrap_or(false);
         Self {
-            scope: crate::service::helpers::ScopeMatcher::new(scope),
+            scope: symslice_storage::scope::ScopeMatcher::new(scope),
             exclude: args.exclude.as_deref().unwrap_or(&[]),
             include_non_code: args.include_non_code.unwrap_or(false),
             include_vendored: args.include_vendored.unwrap_or(false) || scope_opts_in,

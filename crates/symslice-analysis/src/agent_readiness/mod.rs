@@ -151,15 +151,16 @@ pub fn compute_agent_readiness_for_scope(
     inputs: &AgentReadinessInputs<'_>,
     scope: &str,
 ) -> Option<ScopedAgentReadiness> {
+    let scope = symslice_storage::scope::ScopeMatcher::new(Some(scope));
     let filtered_symbols: Vec<&AnalysisSymbol> = inputs
         .all_symbols
         .iter()
-        .filter(|sym| path_matches_scope(&sym.file_path, scope))
+        .filter(|sym| scope.matches(&sym.file_path))
         .collect();
     let filtered_facts: Vec<FunctionFacts<'_>> = inputs
         .facts
         .iter()
-        .filter(|fact| path_matches_scope(&fact.sym.file_path, scope))
+        .filter(|fact| scope.matches(&fact.sym.file_path))
         .cloned()
         .collect();
     if filtered_symbols.is_empty() || filtered_facts.is_empty() {
@@ -236,16 +237,6 @@ pub fn compute_agent_readiness_for_scope(
         thresholds_failed,
         top_offenders,
     })
-}
-
-fn path_matches_scope(path: &str, scope: &str) -> bool {
-    let trimmed = scope.trim_matches('/');
-    if trimmed.is_empty() {
-        return true;
-    }
-    path == trimmed
-        || path.starts_with(&format!("{trimmed}/"))
-        || path.ends_with(&format!("/{trimmed}"))
 }
 
 #[cfg(test)]
