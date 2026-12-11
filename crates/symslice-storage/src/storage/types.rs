@@ -45,6 +45,10 @@ pub struct RetrievedSymbol {
     pub end_line: u32,
     pub source: String,
     pub content_hash: String,
+    #[serde(skip)]
+    pub file_hash: String,
+    #[serde(skip)]
+    pub file_size_bytes: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub source_drift: Option<bool>,
 }

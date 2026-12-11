@@ -160,40 +160,7 @@ impl CodeService {
             crate::rpc::check_cancelled()?;
             std::thread::sleep(Duration::from_millis(20));
         }
-        let scope = args["scope"].as_str().map(str::to_owned);
-        let callers = tool == "impact" || (tool == "references" && args["kind"] != "imports");
-        let mut response = agent_v1::dispatch(self, tool, args)?;
-        if response["ok"] == true && (callers || (tool == "references" && scope.is_some())) {
-            let store = self.open_repo_store(&crate::repo_id::normalize_repo_id(root))?;
-            let mut notices = Vec::new();
-            use super::helpers::{skipped_in_scope, skipped_warning, unknown_scope_warning};
-            if let Some(scope) = scope.as_deref()
-                && !store.scope_has_files(scope)?
-            {
-                notices.push(unknown_scope_warning(scope));
-            }
-            if callers
-                && skipped_in_scope(
-                    &store,
-                    &symslice_storage::scope::ScopeMatcher::new(scope.as_deref()),
-                    &[],
-                    false,
-                )?
-            {
-                notices.push(skipped_warning());
-            }
-            if !notices.is_empty() {
-                let warnings = response
-                    .as_object_mut()
-                    .unwrap()
-                    .entry("warnings")
-                    .or_insert_with(|| json!([]));
-                if let Some(warnings) = warnings.as_array_mut() {
-                    warnings.extend(notices);
-                }
-            }
-        }
-        Ok(response)
+        agent_v1::dispatch(self, tool, args)
     }
 }
 

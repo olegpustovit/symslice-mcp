@@ -100,6 +100,31 @@ pub(super) fn unknown_scope_warning(scope: &str) -> serde_json::Value {
     serde_json::json!({"code":"SCOPE_NOT_INDEXED", "message":format!("Scope '{scope}' contains no indexed paths.")})
 }
 
+#[tracing::instrument(level = "debug", name = "query_graph_coverage", skip_all)]
+pub(super) fn add_graph_coverage(
+    store: &symslice_storage::storage::IndexStore,
+    scope: Option<&str>,
+    callers: bool,
+    warnings: &mut Vec<serde_json::Value>,
+) -> anyhow::Result<()> {
+    if let Some(scope) = scope
+        && !store.scope_has_files(scope)?
+    {
+        warnings.push(unknown_scope_warning(scope));
+    }
+    if callers
+        && skipped_in_scope(
+            store,
+            &symslice_storage::scope::ScopeMatcher::new(scope),
+            &[],
+            false,
+        )?
+    {
+        warnings.push(skipped_warning());
+    }
+    Ok(())
+}
+
 /// 1-based line semantics (matches prior retrieval tests `get_file_content` tests).
 /// For an empty file, returns `(0, 0, 0, "")`.
 /// With no range, returns the **original** `content` (preserves `\r\n`) and `(line_count, 1, line_count, content)`.

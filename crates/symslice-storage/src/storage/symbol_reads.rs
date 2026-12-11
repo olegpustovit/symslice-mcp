@@ -80,7 +80,52 @@ pub fn is_in_skip_dir(path: &str) -> bool {
         .is_some_and(|first| SKIP_DIRS.contains(&first))
 }
 
+pub struct SymbolPreview {
+    pub signature: String,
+    pub summary: String,
+    pub outline: Vec<(String, u32, u32)>,
+}
+
 impl IndexStore {
+    /// Fetch preview metadata only from the same file revision as the body.
+    #[tracing::instrument(level = "debug", name = "query_sql_read_preview", skip_all)]
+    pub fn symbol_preview(
+        &self,
+        id: &str,
+        file_hash: &str,
+    ) -> anyhow::Result<Option<SymbolPreview>> {
+        let conn = self.open_read_only()?;
+        let mut stmt = conn.prepare_cached(
+            "WITH target AS (
+                SELECT id, file_path, signature, summary, start_line, end_line FROM symbols
+                WHERE id = ?1
+                  AND (SELECT content_hash FROM files WHERE file_path = symbols.file_path) = ?2
+            )
+            SELECT 0 AS part, 0 AS ordinal, signature, summary, start_line, end_line FROM target
+            UNION ALL
+            SELECT 1, s.row_id, s.qualified_name, '', s.start_line, s.end_line
+            FROM target t JOIN symbols s ON s.file_path = t.file_path
+            WHERE s.id != t.id AND s.start_line >= t.start_line AND s.end_line <= t.end_line
+              AND s.kind IN ('function','method','class','struct','enum','trait','interface','type','module')
+            ORDER BY part, ordinal LIMIT 13",
+        )?;
+        let mut rows = stmt.query([id, file_hash])?;
+        let Some(head) = rows.next()? else {
+            return Ok(None);
+        };
+        let signature = head.get(2)?;
+        let summary = head.get(3)?;
+        let mut outline = Vec::new();
+        while let Some(row) = rows.next()? {
+            outline.push((row.get(2)?, row.get(4)?, row.get(5)?));
+        }
+        Ok(Some(SymbolPreview {
+            signature,
+            summary,
+            outline,
+        }))
+    }
+
     pub fn class_index_rows(&self) -> anyhow::Result<Vec<ClassIndexRow>> {
         let conn = self.open_read_only()?;
         let mut stmt = conn.prepare_cached(
@@ -414,6 +459,35 @@ mod tests {
         let dir = tempdir().unwrap();
         let store = IndexStore::open(dir.path().join("x.sqlite")).unwrap();
         (dir, store)
+    }
+
+    #[test]
+    fn symbol_preview_uses_only_the_matching_source_revision() {
+        let (_d, store) = new_store();
+        let outer = "f.rs::outer#function";
+        insert_raw_symbol(&store, outer, "outer", "f.rs", 1, 25);
+        insert_raw_symbol(&store, "f.rs::outer.inner#function", "inner", "f.rs", 4, 8);
+        insert_raw_symbol(
+            &store,
+            "f.rs::unrelated#function",
+            "unrelated",
+            "f.rs",
+            26,
+            29,
+        );
+        let conn = store.open_connection().unwrap();
+        conn.execute("UPDATE symbols SET qualified_name = name", [])
+            .unwrap();
+        conn.execute(
+            "UPDATE symbols SET signature = 'fn outer()', summary = 'Docs' WHERE id = ?1",
+            [outer],
+        )
+        .unwrap();
+        let preview = store.symbol_preview(outer, "h").unwrap().unwrap();
+        assert_eq!(preview.signature, "fn outer()");
+        assert_eq!(preview.summary, "Docs");
+        assert_eq!(preview.outline, vec![("inner".into(), 4, 8)]);
+        assert!(store.symbol_preview(outer, "old-hash").unwrap().is_none());
     }
 
     #[test]

@@ -5,7 +5,7 @@ use symslice_language_support::is_non_code_reference_path;
 use super::reference_index::{self, Hit, Quality, Resolution};
 use crate::service::CodeService;
 use crate::service::agent_v1::args::InspectGraphArgs;
-use crate::service::helpers::{ToolError, ToolErrorCategory};
+use crate::service::helpers::{ToolError, ToolErrorCategory, add_graph_coverage};
 use crate::service::require_store;
 use crate::service::savings::{Confidence, MetaBuilder};
 
@@ -360,6 +360,7 @@ impl CodeService {
                 },
             }));
         }
+        add_graph_coverage(store, args.scope.as_deref(), true, &mut warnings)?;
         self.success_response_with_warnings(
             &MetaBuilder::new(0).with_confidence(Confidence::Partial),
             data,

@@ -8,6 +8,7 @@ use serde_json::{Value, json};
 use crate::service::CodeService;
 use crate::service::agent_v1::args::InspectGraphArgs;
 use crate::service::agent_v1::util::path_matches_filter;
+use crate::service::helpers::add_graph_coverage;
 use crate::service::require_store;
 use crate::service::savings::{Confidence, MetaBuilder};
 use symslice_language_support::imports_orchestration::{extract_imports, language_for_path};
@@ -57,10 +58,11 @@ impl CodeService {
             "candidate_imports": candidate_imports, "total_candidate_imports": candidates.len(),
             "candidate_evidence": "heuristic_import_resolution", "truncated": truncated,
         });
-        let warnings = truncated
+        let mut warnings = truncated
             .then_some(json!({"code":"TRUNCATED", "message":"imports capped by requested limit"}))
             .into_iter()
             .collect();
+        add_graph_coverage(&store, args.scope.as_deref(), false, &mut warnings)?;
         self.success_response_with_warnings(
             &MetaBuilder::new(0).with_confidence(Confidence::Partial),
             data,
@@ -160,12 +162,13 @@ impl CodeService {
             data["cross_repo_importers"] = json!(cross_importers);
         }
 
-        let warnings = truncated
+        let mut warnings = truncated
             .then_some(json!({
                 "code": "TRUNCATED", "message": "importers capped by requested limit",
             }))
             .into_iter()
             .collect();
+        add_graph_coverage(&store, args.scope.as_deref(), true, &mut warnings)?;
         self.success_response_with_warnings(
             &MetaBuilder::new(0).with_confidence(Confidence::Partial),
             data,

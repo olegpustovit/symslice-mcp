@@ -13,10 +13,11 @@ pub(in crate::service) use live::dispatch_live;
 
 use serde::Deserialize;
 use serde_json::{Value, json};
+use symslice_storage::storage::IndexStore;
 
 use crate::repo_id::normalize_repo_id;
 use crate::service::CodeService;
-use crate::service::helpers::{ToolError, ToolErrorCategory};
+use crate::service::helpers::{ToolError, ToolErrorCategory, add_graph_coverage};
 use crate::service::savings::MetaBuilder;
 
 // ── Arg structs ─────────────────────────────────────────────────────────────
@@ -67,6 +68,8 @@ pub struct ReadArgs {
     #[serde(default)]
     pub max_tokens: Option<u32>,
     #[serde(default)]
+    pub full: Option<bool>,
+    #[serde(default)]
     pub with_neighbors: Option<bool>,
 }
 
@@ -93,6 +96,8 @@ pub struct ImpactArgs {
     pub new_name: Option<String>,
     #[serde(default)]
     pub limit: Option<usize>,
+    #[serde(default)]
+    pub scope: Option<String>,
     #[serde(default)]
     #[allow(dead_code)]
     pub max_tokens: Option<u32>,
@@ -353,6 +358,7 @@ impl CodeService {
             "source_id": sid,
             "refs": object_refs,
             "verify": true,
+            "preview_large_symbols": args.max_tokens.is_none() && !args.full.unwrap_or(false),
         });
         if let Some(c) = args.context_lines {
             translated["context_lines"] = json!(c);
@@ -673,7 +679,8 @@ impl CodeService {
         sid: &str,
         ref_str: &str,
         identifier: &str,
-    ) -> anyhow::Result<Result<super::graph::find_references::ImpactSets, ToolError>> {
+    ) -> anyhow::Result<Result<(super::graph::find_references::ImpactSets, IndexStore), ToolError>>
+    {
         let target = match self.resolve_structured_ref(sid, ref_str, identifier) {
             Ok(target) => target,
             Err(e) => return Ok(Err(e)),
@@ -682,11 +689,9 @@ impl CodeService {
             Ok(store) => store,
             Err(e) => return Ok(Err(e)),
         };
-        Ok(Ok(super::graph::find_references::impact_sets(
-            &store,
-            identifier,
-            target.as_deref(),
-        )?))
+        let sets =
+            super::graph::find_references::impact_sets(&store, identifier, target.as_deref())?;
+        Ok(Ok((sets, store)))
     }
 
     fn cutplan_impact_blast_radius(&self, sid: &str, args: &ImpactArgs) -> anyhow::Result<Value> {
@@ -708,8 +713,8 @@ impl CodeService {
             }
         };
 
-        let sets = match self.impact_sets(sid, &args.r#ref, &identifier)? {
-            Ok(sets) => sets,
+        let (sets, store) = match self.impact_sets(sid, &args.r#ref, &identifier)? {
+            Ok(result) => result,
             Err(e) => return self.error_response(&MetaBuilder::new(0), e),
         };
         let mut sorted = sets.resolved;
@@ -740,10 +745,14 @@ impl CodeService {
         if !weak_sorted.is_empty() {
             body["weak_files_text_mentions"] = json!(weak_sorted);
         }
+        let mut warnings = vec![
+            json!({"code": "PARTIAL_REFERENCES", "message": "Files come from resolved syntactic bindings; ambiguous_files and weak_files_text_mentions are unconfirmed name matches."}),
+        ];
+        add_graph_coverage(&store, args.scope.as_deref(), true, &mut warnings)?;
         let mut response = self.success_response_with_meta_extra(
             &MetaBuilder::new(0),
             body,
-            vec![json!({"code": "PARTIAL_REFERENCES", "message": "Files come from resolved syntactic bindings; ambiguous_files and weak_files_text_mentions are unconfirmed name matches."})],
+            warnings,
             [("confidence".to_string(), json!(confidence))],
         )?;
         freeze_envelope(&mut response);
@@ -783,8 +792,8 @@ impl CodeService {
             }
         };
 
-        let sets = match self.impact_sets(sid, &args.r#ref, &identifier)? {
-            Ok(sets) => sets,
+        let (sets, store) = match self.impact_sets(sid, &args.r#ref, &identifier)? {
+            Ok(result) => result,
             Err(e) => return self.error_response(&MetaBuilder::new(0), e),
         };
         let identifier_count = sets.counts.0 as u64;
@@ -793,10 +802,6 @@ impl CodeService {
         let candidate_count = ambiguous_count + lexical_count;
         // A collision is an existing definition of the new name in a file the
         // rename would touch.
-        let store = match self.open_repo_store(sid) {
-            Ok(store) => store,
-            Err(e) => return self.error_response(&MetaBuilder::new(0), e),
-        };
         let mut collision_files: Vec<String> = store
             .symbols_named(new_name)?
             .into_iter()
@@ -827,10 +832,14 @@ impl CodeService {
             "collision_count_with_new_name": collisions,
             "collision_files": collision_files,
         });
+        let mut warnings = vec![
+            json!({"code": "PARTIAL_REFERENCES", "message": "Resolved references come from syntactic bindings (imports, qualifiers, same-file definitions), not type inference; ambiguous and lexical hits are unconfirmed, so rename safety stays undecided."}),
+        ];
+        add_graph_coverage(&store, args.scope.as_deref(), true, &mut warnings)?;
         let mut response = self.success_response_with_meta_extra(
             &MetaBuilder::new(0),
             body,
-            vec![json!({"code": "PARTIAL_REFERENCES", "message": "Resolved references come from syntactic bindings (imports, qualifiers, same-file definitions), not type inference; ambiguous and lexical hits are unconfirmed, so rename safety stays undecided."})],
+            warnings,
             [("confidence".to_string(), json!("partial"))],
         )?;
         freeze_envelope(&mut response);

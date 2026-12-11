@@ -165,6 +165,8 @@ pub struct ReadContentArgs {
     pub source_id: String,
     pub refs: Vec<ContentRef>,
     #[serde(default)]
+    pub preview_large_symbols: bool,
+    #[serde(default)]
     pub include: Option<Vec<String>>,
     #[serde(default)]
     pub verify: bool,

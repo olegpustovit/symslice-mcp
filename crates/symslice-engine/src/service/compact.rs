@@ -210,7 +210,7 @@ fn read(data: &mut Value, args: &Value) {
     });
 }
 
-const READ_PREVIEW_THRESHOLD: usize = 6_000;
+pub(super) const READ_PREVIEW_THRESHOLD: usize = 6_000;
 
 fn wants_preview(args: &Value, item: &Value) -> bool {
     args["max_tokens"].is_null()
@@ -293,20 +293,23 @@ fn preview_read(svc: &super::CodeService, item: &mut Value) -> bool {
     let next = start + shown.bytes().filter(|&b| b == b'\n').count() as u64;
     let follow_up = json!({"tool":"read","args":{"refs":[format!("{path}:{}-{end}", next.min(end))],"full":true}});
     let preview = shown.trim_end_matches('\n').to_owned();
-    let (signature, docstring, outline) = preview_structure(svc, path, start, end);
+    if !item["outline"].is_array() {
+        let (signature, docstring, outline) = preview_structure(svc, path, start, end);
+        if let Some(signature) = signature {
+            item["signature"] = json!(signature);
+        }
+        if let Some(docstring) = docstring {
+            item["docstring"] = json!(docstring);
+        }
+        item["outline"] = json!(outline);
+    }
     item["text"] = json!(preview);
     item["truncated"] = json!(true);
     item["follow_up"] = follow_up;
-    if let Some(signature) = signature {
-        item["signature"] = json!(signature);
-    }
-    if let Some(docstring) = docstring {
-        item["docstring"] = json!(docstring);
-    }
-    item["outline"] = json!(outline);
     true
 }
 
+#[tracing::instrument(level = "debug", name = "read_preview_parse", skip_all)]
 fn preview_structure(
     svc: &super::CodeService,
     path: &str,
@@ -413,6 +416,13 @@ fn read_item(item: &Value) -> Value {
         .or_else(|| item.get("text"));
     if let Some(text) = text {
         out.insert("text".into(), text.clone());
+    }
+    if item["outline"].is_array() && item["signature"].is_string() {
+        for field in ["signature", "docstring", "outline"] {
+            if let Some(value) = item.get(field) {
+                out.insert(field.into(), value.clone());
+            }
+        }
     }
     Value::Object(out)
 }

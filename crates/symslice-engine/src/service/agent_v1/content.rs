@@ -35,6 +35,7 @@ struct ReadOpts<'a> {
     context_lines: usize,
     want_body: bool,
     want_hash: bool,
+    preview_large_symbols: bool,
 }
 
 use symslice_storage::storage::IndexStore;
@@ -67,14 +68,24 @@ impl CodeService {
             };
             return Ok(err_item("MISSING_REF", &msg));
         };
-        *raw_bytes += store
-            .symbol_metadata(sym_id)?
-            .map(|m| m.file_size_bytes)
-            .unwrap_or(0);
         match self.retrieve_symbol(store, sym_id, opts.verify, opts.context_lines) {
             Ok(sym) => {
+                *raw_bytes += sym.file_size_bytes;
                 let mut o = serde_json::to_value(&sym)?;
                 if let Some(obj) = o.as_object_mut() {
+                    if opts.preview_large_symbols
+                        && sym.source_drift.is_none()
+                        && sym.source.len() > crate::service::compact::READ_PREVIEW_THRESHOLD
+                        && let Ok(Some(preview)) = store.symbol_preview(sym_id, &sym.file_hash)
+                    {
+                        let summary = &preview.summary;
+                        if !summary.is_empty() && *summary != preview.signature {
+                            let end = summary.floor_char_boundary(summary.len().min(600));
+                            obj.insert("docstring".into(), json!(&summary[..end]));
+                        }
+                        obj.insert("signature".into(), json!(preview.signature));
+                        obj.insert("outline".into(), json!(preview.outline));
+                    }
                     strip_and_tag(
                         obj,
                         opts.want_body,
@@ -88,7 +99,12 @@ impl CodeService {
                 }
                 Ok(o)
             }
-            Err(e) => Ok(err_item(e.code, &e.message)),
+            Err(e) => {
+                *raw_bytes += store
+                    .symbol_metadata(sym_id)?
+                    .map_or(0, |row| row.file_size_bytes);
+                Ok(err_item(e.code, &e.message))
+            }
         }
     }
 
@@ -353,6 +369,9 @@ impl CodeService {
                 context_lines,
                 want_body,
                 want_hash,
+                preview_large_symbols: args.preview_large_symbols
+                    && want_body
+                    && context_lines == 0,
             };
             match self.read_one_ref(
                 pref,

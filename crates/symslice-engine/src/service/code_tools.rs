@@ -345,6 +345,8 @@ impl CodeService {
             end_line,
             source: output_source,
             content_hash,
+            file_hash: record.file_hash,
+            file_size_bytes: record.file_size_bytes,
             source_drift: drift.then_some(true),
         })
     }

@@ -250,12 +250,8 @@ impl IndexStore {
     /// Get or set a meta key-value pair.
     pub fn get_meta(&self, key: &str) -> anyhow::Result<Option<String>> {
         let conn = self.open_read_only()?;
-        let result: Option<String> = conn
-            .query_row("SELECT value FROM meta WHERE key = ?1", [key], |row| {
-                row.get(0)
-            })
-            .optional()?;
-        Ok(result)
+        let mut stmt = conn.prepare_cached("SELECT value FROM meta WHERE key = ?1")?;
+        Ok(stmt.query_row([key], |row| row.get(0)).optional()?)
     }
 
     pub fn set_meta(&self, key: &str, value: &str) -> anyhow::Result<()> {
