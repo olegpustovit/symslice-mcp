@@ -48,6 +48,133 @@ fn search(service: &CodeService, args: Value) -> Value {
 }
 
 #[test]
+fn round5_phrase_matches_precede_lexical_candidates() {
+    let (tmp, service) = fixture();
+    let root = tmp.path().join("repo");
+    std::fs::write(
+        root.join("messages.txt"),
+        "panic: worker packet rejected by broker\n",
+    )
+    .unwrap();
+    let response = search(
+        &service,
+        json!({"query":"worker packet rejected by broker", "limit":1}),
+    );
+    assert_eq!(
+        response["data"]["files"],
+        json!(["messages.txt"]),
+        "{response}"
+    );
+}
+
+#[test]
+fn round5_declarations_do_not_enter_the_literal_lane() {
+    let (_tmp, service) = fixture();
+    let budget = &crate::service::agent_v1::catalog_search::TEXT_SCAN_TEST_BUDGET;
+    let old = budget.replace(std::time::Duration::ZERO);
+    let response = search(&service, json!({"query":"HTTP2Client"}));
+    budget.set(old);
+    assert_eq!(response["data"]["rows"][0][3], "HTTP2Client", "{response}");
+    assert_eq!(response["data"]["rows"].as_array().unwrap().len(), 1);
+    assert_ne!(response["data"]["truncated"], true, "{response}");
+}
+
+#[test]
+fn round5_unicode_declarations_and_literals_fold_case() {
+    let (tmp, service) = fixture();
+    let root = tmp.path().join("repo");
+    std::fs::write(
+        root.join("unicode.py"),
+        "def ключ():\n    return 'κόσμος установлен'\n",
+    )
+    .unwrap();
+    service
+        .dispatch(
+            "ingest_sources",
+            json!({"path": root,"domains":"code","incremental":true}),
+        )
+        .unwrap();
+    let exact = search(&service, json!({"query":"КЛЮЧ"}));
+    assert_eq!(exact["data"]["rows"][0][3], "ключ", "{exact}");
+    assert!(
+        !exact["warnings"].to_string().contains("TEXT_MATCHES"),
+        "{exact}"
+    );
+    let literal = search(&service, json!({"query":"ΚΌΣΜΟΣ УСТАНОВЛЕН"}));
+    assert!(
+        literal["data"]["rows"][0][4]
+            .as_str()
+            .is_some_and(|s| s.contains("κόσμος установлен")),
+        "{literal}"
+    );
+}
+
+#[test]
+fn round5_regex_retains_matches_far_inside_long_lines() {
+    let (tmp, service) = fixture();
+    std::fs::write(
+        tmp.path().join("repo/example.py"),
+        format!("# {}unmistakable_regex_needle\n", "x".repeat(65_000)),
+    )
+    .unwrap();
+    let response = search(
+        &service,
+        json!({"query":"unmistakable_regex_needle$","mode":"regex"}),
+    );
+    assert!(
+        response["data"]["rows"][0][4]
+            .as_str()
+            .is_some_and(|s| s.contains("unmistakable_regex_needle")),
+        "{response}"
+    );
+}
+
+#[test]
+fn round5_docs_scope_keeps_code_declarations_and_missing_scope_warning() {
+    let (tmp, service) = fixture();
+    let root = tmp.path().join("repo");
+    std::fs::create_dir_all(root.join("docs/nested")).unwrap();
+    std::fs::write(
+        root.join("docs/conf.py"),
+        "def configure_docs():\n    return None\n",
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("docs/nested/guide.md"),
+        "# Retry policy\nWait before retrying.\n",
+    )
+    .unwrap();
+    service
+        .dispatch(
+            "ingest_sources",
+            json!({"path": root,"domains":"code","incremental":true}),
+        )
+        .unwrap();
+    let code = search(
+        &service,
+        json!({"query":"configure_docs", "scope":"docs/conf.py"}),
+    );
+    assert_eq!(code["data"]["rows"][0][3], "configure_docs", "{code}");
+    let absent = search(
+        &service,
+        json!({"query":"retry", "scope":"missing/**/*.md"}),
+    );
+    assert!(
+        absent["warnings"].to_string().contains("SCOPE_NOT_INDEXED"),
+        "{absent}"
+    );
+    let docs = search(
+        &service,
+        json!({"query":"How many retries are allowed?", "mode":"nl", "scope":"**/*.md"}),
+    );
+    assert_eq!(
+        docs["data"]["files"],
+        json!(["docs/nested/guide.md"]),
+        "{docs}"
+    );
+}
+
+#[test]
 fn round4_keyword_finds_literal_occurrences_without_a_declaration() {
     let (_tmp, service) = fixture();
     for (query, snippet) in [

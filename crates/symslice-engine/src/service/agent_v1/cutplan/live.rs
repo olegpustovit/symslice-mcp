@@ -14,7 +14,7 @@ use symslice_core::StoredSymbol;
 
 const STOPWORDS: &[&str] = &[
     "the", "and", "for", "how", "does", "where", "what", "when", "which", "with", "from", "into",
-    "that", "this", "are", "under", "code", "function",
+    "that", "this", "are", "under", "code", "function", "many",
 ];
 
 /// `None` means the tool needs the finished index.
@@ -86,6 +86,28 @@ fn search(
     let mode = args.mode.as_deref().unwrap_or("keyword");
     let (query, query_mode) = match mode {
         "regex" => (args.query.clone(), "regex"),
+        "nl" if super::markdown_scope(args.scope.as_deref()) => {
+            let terms: Vec<_> = args
+                .query
+                .split(|c: char| !c.is_alphanumeric() && c != '_')
+                .filter(|word| {
+                    word.len() > 2 && !STOPWORDS.contains(&word.to_ascii_lowercase().as_str())
+                })
+                .map(|word| {
+                    let word = word.to_lowercase();
+                    if let Some(stem) = word.strip_suffix("ies").filter(|stem| stem.len() > 2) {
+                        format!("{}(?:y|ies)", regex::escape(stem))
+                    } else {
+                        regex::escape(&word)
+                    }
+                })
+                .collect();
+            if terms.is_empty() {
+                (args.query.clone(), "keyword")
+            } else {
+                (format!(r"(?i:\b(?:{})\b)", terms.join("|")), "regex")
+            }
+        }
         "nl" => {
             let words: Vec<String> = args
                 .query
@@ -175,20 +197,6 @@ pub(super) fn extend_search(
     response: &mut Value,
 ) -> anyhow::Result<()> {
     use crate::service::agent_v1::warnings::push;
-    // At most one indexed fallback can borrow a worker from the cheap lane.
-    let guard = svc
-        .workspace
-        .get()
-        .map(|workspace| workspace.literal_scan.try_lock());
-    if matches!(guard, Some(None)) {
-        response["_meta"]["confidence"] = json!("partial");
-        response["data"]["truncated"] = json!(true);
-        push(
-            response,
-            json!({"code":"TEXT_SCAN_BUSY", "message":"Literal scan already running. Narrow the scope or retry."}),
-        );
-        return Ok(());
-    }
     let (mut text, notices) = search(svc, root, args, false)?;
     let hits = text["items"]
         .as_array_mut()
@@ -196,13 +204,29 @@ pub(super) fn extend_search(
         .unwrap_or_default();
     let found = !hits.is_empty();
     if let Some(items) = response["data"]["items"].as_array_mut() {
-        items.extend(hits);
+        if args.query.split_whitespace().nth(1).is_some() {
+            items.splice(..0, hits);
+        } else {
+            items.extend(hits);
+        }
     }
-    if let Some(warnings) = response["warnings"].as_array_mut() {
-        warnings
-            .retain(|w| w["code"] != "SCOPE_NOT_INDEXED" && (!found || w["code"] != "NO_MATCH"));
+    let scanned_scope = !notices
+        .iter()
+        .any(|w| w["code"] == "SCOPE_NOT_INDEXED" || w["code"] == "LIVE_SCAN_TRUNCATED");
+    if let Some(warnings) = response.get_mut("warnings").and_then(Value::as_array_mut) {
+        warnings.retain(|w| {
+            let code = w["code"].as_str().or_else(|| w.as_str());
+            !(code == Some("SCOPE_NOT_INDEXED") && scanned_scope
+                || code == Some("NO_MATCH") && found)
+        });
     }
     for notice in notices {
+        if response["warnings"]
+            .as_array()
+            .is_some_and(|items| items.iter().any(|w| w["code"] == notice["code"]))
+        {
+            continue;
+        }
         response["_meta"]["confidence"] = json!("partial");
         push(response, notice);
     }

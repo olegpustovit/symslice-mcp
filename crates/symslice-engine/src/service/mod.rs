@@ -750,6 +750,7 @@ impl CodeService {
                 }
                 Ok(value)
             }
+            Err(err) if err.is::<crate::rpc::NeedsHeavyWorker>() => Err(err),
             Err(err) => {
                 // Any leaked error becomes a categorized error response so the MCP
                 // boundary never returns an uncategorized failure. If the underlying

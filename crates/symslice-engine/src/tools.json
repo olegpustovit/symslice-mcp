@@ -14,7 +14,7 @@
     "examples": [
       { "name": "find a symbol by name", "args": { "query": "rename_safety_payload" } },
       { "name": "regex over source files", "args": { "mode": "regex", "query": "TODO\\(.*\\)" } },
-      { "name": "doc-only search", "args": { "query": "rename safety", "scope": "*.md" } },
+      { "name": "doc-only search", "args": { "query": "rename safety", "scope": "**/*.md" } },
       { "name": "natural language", "args": { "mode": "nl", "query": "how does regex routing work" } }
     ]
   },

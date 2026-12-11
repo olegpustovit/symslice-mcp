@@ -64,13 +64,6 @@ fn build_walker(root: &Path) -> ignore::Walk {
         .build()
 }
 
-fn line_matches(query_mode: &str, regex: Option<&Regex>, query_lower: &str, line: &str) -> bool {
-    match (regex, query_mode) {
-        (Some(r), _) => r.is_match(line),
-        (None, _) => line.to_ascii_lowercase().contains(query_lower),
-    }
-}
-
 /// Pre-cap result aggregated across one full walk.
 pub(in crate::service) struct FileTextSearchResult {
     pub items: Vec<Value>,
@@ -96,10 +89,19 @@ fn push_hit(
     source_id: &str,
     lines: &[&str],
     idx: usize,
-    line: &str,
+    found: regex::Match<'_>,
     ctx: usize,
 ) -> Value {
+    const SNIPPET_BYTES: usize = 320;
     let line_num = idx + 1;
+    let line = lines[idx];
+    let from = line.floor_char_boundary(found.start().saturating_sub(32));
+    let (snippet, clipped) = if line.len() > SNIPPET_BYTES {
+        let to = line.floor_char_boundary((from + SNIPPET_BYTES).min(line.len()));
+        (line[from..to].trim(), true)
+    } else {
+        (line.trim(), false)
+    };
     let mut row = json!({
         "ref": {
             "id": rel,
@@ -110,25 +112,29 @@ fn push_hit(
             "path": rel,
             "start_line": line_num,
             "title": format!("line {}", line_num),
-            "summary": line.trim().chars().take(200).collect::<String>(),
+            "summary": snippet.chars().take(200).collect::<String>(),
         },
-        "snippet": line.trim(),
+        "snippet": snippet,
         "score": 1.0,
         "line": line_num,
     });
+    if clipped {
+        row["snippet_truncated"] = json!(true);
+    }
     if ctx > 0 {
         let start = idx.saturating_sub(ctx);
-        let before: Vec<String> = lines[start..idx].iter().map(|s| (*s).to_string()).collect();
         let end = (idx + ctx + 1).min(lines.len());
-        let after: Vec<String> = lines[idx + 1..end]
-            .iter()
-            .map(|s| (*s).to_string())
-            .collect();
-        if let Some(obj) = row.as_object_mut() {
-            obj.insert("text".to_string(), json!(line.trim()));
-            obj.insert("before".to_string(), json!(before));
-            obj.insert("after".to_string(), json!(after));
-        }
+        let mut clip = |s: &&str| {
+            if s.len() > SNIPPET_BYTES {
+                row["snippet_truncated"] = json!(true);
+            }
+            s[..s.floor_char_boundary(s.len().min(SNIPPET_BYTES))].to_owned()
+        };
+        let before: Vec<_> = lines[start..idx].iter().map(&mut clip).collect();
+        let after: Vec<_> = lines[idx + 1..end].iter().map(clip).collect();
+        row["text"] = json!(snippet);
+        row["before"] = json!(before);
+        row["after"] = json!(after);
     }
     row
 }
@@ -160,20 +166,20 @@ impl CodeService {
         let ctx = context_lines.min(50);
         let per_file = per_file_limit.unwrap_or(usize::MAX);
 
-        let regex = if query_mode == "regex" {
-            Some(Regex::new(query).map_err(|error| {
-                ToolError::new(
-                    ToolErrorCategory::InvalidArgument,
-                    "INVALID_ARGUMENT",
-                    format!("Regex failed to compile: {error}"),
-                    json!({"argument":"query"}),
-                )
-            })?)
+        crate::rpc::require_heavy_worker()?;
+        let pattern = if query_mode == "regex" {
+            std::borrow::Cow::Borrowed(query)
         } else {
-            None
+            std::borrow::Cow::Owned(format!("(?i:{})", regex::escape(query)))
         };
-
-        let query_lower = query.to_ascii_lowercase();
+        let regex = Regex::new(&pattern).map_err(|error| {
+            ToolError::new(
+                ToolErrorCategory::InvalidArgument,
+                "INVALID_ARGUMENT",
+                format!("Search pattern failed to compile: {error}"),
+                json!({"argument":"query"}),
+            )
+        })?;
         let mut items: Vec<Value> = Vec::new();
         let mut total_matches = 0usize;
         let mut files_with_matches = 0usize;
@@ -265,16 +271,16 @@ impl CodeService {
                 if idx % 256 == 0 {
                     crate::rpc::check_cancelled()?;
                 }
-                if !line_matches(query_mode, regex.as_ref(), &query_lower, line) {
+                let Some(found) = regex.find(line) else {
                     continue;
-                }
+                };
                 file_hits += 1;
                 total_matches += 1;
                 // Tier 2.1: respect both the optional per-file cap (ripgrep
                 // semantics) and the global cap. Either being hit flips
                 // `more_file_hits` so the caller surfaces a `TRUNCATED`.
                 if file_pushed < per_file && items.len() < max {
-                    items.push(push_hit(&rel, source_id, &lines, idx, line, ctx));
+                    items.push(push_hit(&rel, source_id, &lines, idx, found, ctx));
                     file_pushed += 1;
                 } else {
                     more_file_hits = true;

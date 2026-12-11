@@ -36,6 +36,10 @@ pub(super) fn render(mut response: Value, args: &SearchArgs, mut query: Value) -
         .as_array_mut()
         .map(std::mem::take)
         .unwrap_or_default();
+    if hits.iter().any(|hit| hit["snippet_truncated"] == true) {
+        response["_meta"]["confidence"] = json!("partial");
+        crate::service::agent_v1::warnings::push(&mut response, json!({"code":"LINE_TRUNCATED"}));
+    }
     let budget = args.max_tokens.map_or(MAX_BYTES, |cap| {
         (cap as usize).saturating_mul(4).clamp(64, MAX_BYTES)
     });

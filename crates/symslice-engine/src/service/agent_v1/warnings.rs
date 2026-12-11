@@ -110,6 +110,9 @@ pub fn push(response: &mut Value, warning_value: Value) {
     let warnings = body
         .entry("warnings".to_string())
         .or_insert_with(|| Value::Array(Vec::new()));
+    if warnings.is_null() {
+        *warnings = json!([]);
+    }
     if let Value::Array(arr) = warnings {
         arr.push(warning_value);
     }

@@ -24,6 +24,10 @@ use crate::service::{
     session_memory::SessionMemory,
 };
 
+#[path = "rpc_pages.rs"]
+mod pages;
+use pages::ReplyPages;
+
 const PROTOCOLS: &[&str] = &["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 const ROOTS_ID: &str = "symslice-roots";
 const ROOTS_WAIT: Duration = Duration::from_secs(2);
@@ -66,6 +70,7 @@ impl Cancellation {
 
 thread_local! {
     static CURRENT: RefCell<Option<Arc<Cancellation>>> = const { RefCell::new(None) };
+    static CHEAP_WORKER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 struct CancelScope(Option<Arc<Cancellation>>);
@@ -84,6 +89,17 @@ pub(crate) fn check_cancelled() -> anyhow::Result<()> {
 
 fn request_stopped() -> bool {
     CURRENT.with(|slot| slot.borrow().as_ref().is_some_and(|flag| flag.stopped()))
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error("request needs a heavy worker")]
+pub(crate) struct NeedsHeavyWorker;
+
+pub(crate) fn require_heavy_worker() -> anyhow::Result<()> {
+    if CHEAP_WORKER.get() {
+        return Err(NeedsHeavyWorker.into());
+    }
+    Ok(())
 }
 
 pub(crate) fn run_background_analysis(job: Box<dyn FnOnce() + Send>) {
@@ -123,7 +139,7 @@ impl Active {
             if !self.cheap && !self.cancel.started.load(Ordering::Acquire) {
                 return Some(tool_result(
                     &self.id,
-                    tool_error(
+                    &tool_error(
                         &self.tool,
                         "BUSY",
                         "request expired in the worker queue; retry shortly".into(),
@@ -133,7 +149,7 @@ impl Active {
             }
             Some(tool_result(
                 &self.id,
-                tool_error(
+                &tool_error(
                     &self.tool,
                     "TIMEOUT",
                     format!(
@@ -153,17 +169,23 @@ enum Event {
     Input(Instant, Vec<u8>),
     OversizedInput(Value),
     Done(Value, Option<JobReply>),
+    NeedsHeavy(Job),
     Eof,
     Io(io::Error),
 }
 
 enum Output {
     Wire(Value),
-    Memo {
+    Tool {
         id: Value,
         tool: String,
-        fresh: bool,
+        remember_fresh: Option<bool>,
         payload: Value,
+    },
+    Continuation {
+        id: Value,
+        tool: String,
+        cursor: Value,
     },
 }
 
@@ -219,24 +241,41 @@ pub fn serve(
     let io_tx = events_tx.clone();
     let writer = thread::spawn(move || {
         let mut memory = SessionMemory::from_env();
+        let mut pages = ReplyPages::default();
         for message in output_rx {
-            let (value, mut pending) = match message {
-                Output::Wire(value) => (value, None),
-                Output::Memo {
+            let mut pending = None;
+            let result = match message {
+                Output::Wire(value) => encode_reply(value),
+                Output::Continuation { id, tool, cursor } => {
+                    encode_reply(tool_result(&id, &pages.resume(&tool, &cursor)))
+                }
+                Output::Tool {
                     id,
                     tool,
-                    fresh,
+                    remember_fresh,
                     mut payload,
                 } => {
-                    let pending = memory.prepare(&tool, fresh, &mut payload);
-                    (tool_result(&id, payload), pending)
+                    pending =
+                        remember_fresh.and_then(|fresh| memory.prepare(&tool, fresh, &mut payload));
+                    let value = tool_result(&id, &payload);
+                    let bytes = serde_json::to_vec(&value);
+                    match bytes {
+                        Ok(bytes) if bytes.len() >= MAX_REPLY_BYTES => {
+                            // Session memory may only remember complete items delivered to the client.
+                            pending = None;
+                            let first = (payload["ok"] == true)
+                                .then(|| pages.start(&id, tool, payload))
+                                .flatten();
+                            encode_reply(first.map_or(value, |page| tool_result(&id, &page)))
+                        }
+                        bytes => bytes,
+                    }
                 }
-            };
-            let result = encode_reply(value, &mut pending)
-                .map_err(io::Error::from)
-                .and_then(|bytes| output.write_all(&bytes))
-                .and_then(|()| output.write_all(b"\n"))
-                .and_then(|()| output.flush());
+            }
+            .map_err(io::Error::from)
+            .and_then(|bytes| output.write_all(&bytes))
+            .and_then(|()| output.write_all(b"\n"))
+            .and_then(|()| output.flush());
             if let Err(err) = result {
                 let kind = err.kind();
                 let _ = io_tx.try_send(Event::Io(io::Error::new(kind, err.to_string())));
@@ -249,13 +288,17 @@ pub fn serve(
         Ok(())
     });
     let mut workers = Vec::new();
-    for (count, jobs) in [(2, jobs_rx), (DISPATCH_CONCURRENCY - 2, cheap_rx)] {
+    for (cheap, count, jobs) in [
+        (false, 2, jobs_rx),
+        (true, DISPATCH_CONCURRENCY - 2, cheap_rx),
+    ] {
         let jobs = Arc::new(Mutex::new(jobs));
         for _ in 0..count {
             let jobs = jobs.clone();
             let events = events_tx.clone();
             let svc = service.clone();
             workers.push(thread::spawn(move || {
+                CHEAP_WORKER.set(cheap);
                 loop {
                     let Ok(job) = jobs
                         .lock()
@@ -264,8 +307,11 @@ pub fn serve(
                     else {
                         break;
                     };
-                    let response = run_job(&svc, &job);
-                    if events.send(Event::Done(job.id, response)).is_err() {
+                    let event = match run_job(&svc, &job) {
+                        Some(JobReply::NeedsHeavy) => Event::NeedsHeavy(job),
+                        response => Event::Done(job.id, response),
+                    };
+                    if events.send(event).is_err() {
                         break;
                     }
                 }
@@ -371,6 +417,27 @@ impl Session<'_> {
             };
             match event {
                 Event::Input(at, line) => self.message(at, &line),
+                Event::NeedsHeavy(job) => {
+                    let key = job.id.to_string();
+                    if let Some(call) = self.active.get_mut(&key).filter(|call| !call.answered) {
+                        call.cheap = false;
+                        call.cancel.started.store(false, Ordering::Release);
+                        if let Err(mpsc::TrySendError::Full(job)) = self.jobs.try_send(job) {
+                            self.active.remove(&key);
+                            self.send(tool_result(
+                                &job.id,
+                                &tool_error(
+                                    &job.tool,
+                                    "BUSY",
+                                    "tool queue is full; retry".into(),
+                                    json!({}),
+                                ),
+                            ));
+                        }
+                    } else {
+                        self.active.remove(&key);
+                    }
+                }
                 Event::Done(id, response) => {
                     if let Some(mut call) = self.active.remove(&id.to_string())
                         && !call.answered
@@ -379,16 +446,14 @@ impl Session<'_> {
                             self.send(reply);
                         } else if let Some(response) = response {
                             let output = match response {
-                                JobReply::Tool(payload) => match call.remember_fresh {
-                                    Some(fresh) => Output::Memo {
-                                        id,
-                                        tool: call.tool,
-                                        fresh,
-                                        payload,
-                                    },
-                                    None => Output::Wire(tool_result(&id, payload)),
+                                JobReply::Tool(payload) => Output::Tool {
+                                    id,
+                                    tool: call.tool,
+                                    remember_fresh: call.remember_fresh,
+                                    payload,
                                 },
                                 JobReply::Rpc(reply) => Output::Wire(reply),
+                                JobReply::NeedsHeavy => unreachable!(),
                             };
                             let _ = self.output.send(output);
                         }
@@ -546,13 +611,23 @@ impl Session<'_> {
             self.send(rpc_error(id, -32600, "Request id is already in use"));
             return;
         }
+        if let Some(cursor) = args.get("reply_cursor")
+            && tool_definitions().iter().any(|entry| entry["name"] == tool)
+        {
+            let _ = self.output.send(Output::Continuation {
+                id: id.clone(),
+                tool: tool.into(),
+                cursor: cursor.clone(),
+            });
+            return;
+        }
         let cheap = cheap_call(tool, &args);
         if self.active.len() >= MAX_CALLS
             || (!cheap && self.active.values().filter(|call| !call.cheap).count() >= MAX_CALLS - 1)
         {
             self.send(tool_result(
                 id,
-                tool_error(tool, "BUSY", "tool queue is full; retry".into(), json!({})),
+                &tool_error(tool, "BUSY", "tool queue is full; retry".into(), json!({})),
             ));
             return;
         }
@@ -601,6 +676,7 @@ impl Session<'_> {
 }
 
 enum JobReply {
+    NeedsHeavy,
     Tool(Value),
     Rpc(Value),
 }
@@ -668,6 +744,7 @@ fn run_job(service: &CodeService, job: &Job) -> Option<JobReply> {
     }
     Some(match outcome {
         Ok(Ok(payload)) => JobReply::Tool(payload),
+        Ok(Err(err)) if err.is::<NeedsHeavyWorker>() => JobReply::NeedsHeavy,
         Ok(Err(err)) => JobReply::Rpc(rpc_error(
             &job.id,
             -32603,
@@ -744,16 +821,11 @@ fn rpc_error(id: &Value, code: i32, message: &str) -> Value {
     json!({"jsonrpc":"2.0", "id":id, "error":{"code":code,"message":message}})
 }
 
-fn encode_reply(
-    value: Value,
-    pending: &mut Option<crate::service::session_memory::PendingMemory>,
-) -> serde_json::Result<Vec<u8>> {
+fn encode_reply(value: Value) -> serde_json::Result<Vec<u8>> {
     let bytes = serde_json::to_vec(&value)?;
     if bytes.len() < MAX_REPLY_BYTES {
         return Ok(bytes);
     }
-    // Nothing from an oversized reply was delivered, including memory stubs.
-    *pending = None;
     let id = &value["id"];
     let id = if id.is_number() || id.as_str().is_some_and(|id| id.len() <= 1024) {
         id
@@ -764,7 +836,7 @@ fn encode_reply(
     let capped = if value["result"]["content"].is_array() {
         tool_result(
             id,
-            json!({"ok":false,"data":{"truncated":true},"error":{"code":"LIMIT_CAPPED","message":message},"warnings":["LIMIT_CAPPED"]}),
+            &json!({"ok":false,"data":{"truncated":true},"error":{"code":"LIMIT_CAPPED","message":message},"warnings":["LIMIT_CAPPED"]}),
         )
     } else {
         rpc_error(id, -32603, message)
@@ -773,7 +845,7 @@ fn encode_reply(
 }
 
 #[tracing::instrument(level = "debug", name = "query_serialize", skip_all)]
-fn tool_result(id: &Value, payload: Value) -> Value {
+fn tool_result(id: &Value, payload: &Value) -> Value {
     result(
         id,
         json!({"content":[{"type":"text","text":payload.to_string()}],"isError":payload.get("error").is_some()}),

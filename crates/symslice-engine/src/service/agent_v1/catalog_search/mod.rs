@@ -677,12 +677,23 @@ impl CodeService {
             && plan.output_mode == "items"
         {
             let query = args.query.trim();
-            let rows = store.search_exact_symbols(
-                query,
-                args.kind.as_deref(),
-                plan.scope.as_deref(),
-                args.exclude.as_deref().unwrap_or(&[]),
-            )?;
+            let kind = args.kind.as_deref();
+            let scope = plan.scope.as_deref();
+            let exclude = args.exclude.as_deref().unwrap_or(&[]);
+            let mut rows = store.search_exact_symbols(query, kind, scope, exclude)?;
+            if rows.is_empty() {
+                let folded = regex::Regex::new(&format!(
+                    r"(?i:\A{}\z)",
+                    regex::escape(&query.replace("::", ".")),
+                ))?;
+                rows = store.search_folded_symbols(
+                    query,
+                    kind,
+                    scope,
+                    exclude,
+                    Box::new(move |name| folded.is_match(name)),
+                )?;
+            }
             if !rows.is_empty()
                 || query.contains(['_', '.', ':'])
                 || query

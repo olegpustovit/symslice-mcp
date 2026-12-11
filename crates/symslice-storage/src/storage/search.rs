@@ -11,6 +11,12 @@ use super::IndexStore;
 use super::row_utils::{push_exclude_clause, push_scope_clause, search_symbol_from_row};
 use super::types::SearchCandidate;
 
+fn exact_symbol_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<SearchSymbol> {
+    let mut symbol = search_symbol_from_row(row, 1.0)?;
+    symbol.match_type = Some("exact".into());
+    Ok(symbol)
+}
+
 impl IndexStore {
     pub fn scope_has_files(&self, scope: &str) -> anyhow::Result<bool> {
         let conn = self.open_read_only()?;
@@ -69,8 +75,50 @@ impl IndexStore {
         let conn = self.open_read_only()?;
         let mut stmt = conn.prepare_cached(&sql)?;
         let rows = stmt.query_map(rusqlite::params_from_iter(params.iter()), |row| {
-            search_symbol_from_row(row, 1.0)
+            exact_symbol_from_row(row)
         })?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
+    }
+
+    /// Use the name postings to narrow case-insensitive lookup. The caller's
+    /// predicate checks the complete identifier with Unicode simple folding.
+    pub fn search_folded_symbols(
+        &self,
+        query: &str,
+        kind: Option<&str>,
+        scope: Option<&str>,
+        exclude: &[String],
+        matches_name: Box<dyn Fn(&str) -> bool + Send + std::panic::UnwindSafe>,
+    ) -> anyhow::Result<Vec<SearchSymbol>> {
+        let terms = db::tokenize(query).join(" ");
+        if terms.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut sql = String::from(
+            "SELECT s.id, s.kind, s.name, s.file_path, s.start_line, s.signature, s.summary
+             FROM symbol_fts JOIN symbols s ON s.row_id = symbol_fts.rowid
+             WHERE symbol_fts MATCH ? AND (folded_name(s.name) OR folded_name(s.qualified_name))",
+        );
+        let mut params = vec![format!("{{name qualified_name}}: \"{terms}\"").into()];
+        if let Some(kind) = kind {
+            sql.push_str(" AND s.kind = ?");
+            params.push(kind.to_owned().into());
+        }
+        push_scope_clause(&mut sql, &mut params, "s.file_path", scope);
+        push_exclude_clause(&mut sql, &mut params, "s.file_path", exclude);
+        sql.push_str(" ORDER BY s.file_path, s.start_line, s.id LIMIT 50");
+        let conn = self.open_read_only()?;
+        conn.create_scalar_function(
+            "folded_name",
+            1,
+            rusqlite::functions::FunctionFlags::SQLITE_DETERMINISTIC,
+            move |ctx| Ok(matches_name(ctx.get_raw(0).as_str()?)),
+        )?;
+        let mut stmt = conn.prepare_cached(&sql)?;
+        let rows = stmt.query_map(
+            rusqlite::params_from_iter(params.iter()),
+            exact_symbol_from_row,
+        )?;
         rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
     }
 

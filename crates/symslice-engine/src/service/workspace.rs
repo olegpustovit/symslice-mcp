@@ -21,7 +21,6 @@ enum Index {
 pub(super) struct Workspace {
     root: Result<PathBuf, ToolError>,
     index: Mutex<Index>,
-    pub(super) literal_scan: Mutex<()>,
 }
 
 impl CodeService {
@@ -43,7 +42,6 @@ impl CodeService {
                 Ok(path)
             }),
             index: Mutex::new(Index::Building),
-            literal_scan: Mutex::new(()),
         });
     }
 

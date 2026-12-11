@@ -135,7 +135,7 @@ fn round4_goal_is_honored_or_disclosed_on_large_previews() {
 }
 
 #[test]
-fn round4_wire_cap_discloses_an_oversized_full_read() {
+fn round5_wire_cap_pages_an_oversized_full_read() {
     let mut client = start(None, "a");
     std::fs::write(client.root().join("a/example.txt"), "\"".repeat(35_000)).unwrap();
     client.init(json!({}));
@@ -149,7 +149,21 @@ fn round4_wire_cap_discloses_an_oversized_full_read() {
     let payload: Value =
         serde_json::from_str(reply["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
     assert_eq!(payload["data"]["truncated"], true, "{payload}");
-    assert_eq!(payload["error"]["code"], "LIMIT_CAPPED", "{payload}");
+    assert_eq!(payload["ok"], true);
+    let mut page = payload;
+    let mut reconstructed = String::new();
+    for id in 2..=10 {
+        let text = page["data"]["items"][0]["text"].as_str().unwrap();
+        assert!(!text.is_empty() && text.len() < 35_000);
+        reconstructed.push_str(text);
+        let Some(next) = page.pointer("/data/follow_up/args") else {
+            break;
+        };
+        client.call(id, "read", next.clone());
+        page = client.payload(id);
+        assert_eq!(page["ok"], true);
+    }
+    assert_eq!(reconstructed, "\"".repeat(35_000));
 }
 
 #[test]
@@ -1000,6 +1014,25 @@ fn stdio_resolves_python_method_of_aliased_import() {
         wrong["data"]["files"].get("pkg/caller.py").is_none(),
         "{wrong}"
     );
+}
+
+#[test]
+fn round5_literal_misses_wait_for_a_heavy_worker() {
+    let mut client = start(None, "a");
+    client.init(json!({}));
+    for id in 10..14 {
+        client.call(id, "test_block", json!({"ms":500}));
+    }
+    client.call(
+        1,
+        "search",
+        json!({"query":"missing_name", "budget_ms":120}),
+    );
+    client.call(2, "read", json!({"refs":["src/lib.rs:1-3"]}));
+    assert_eq!(client.payload(2)["ok"], true);
+    let miss = client.payload(1);
+    assert_eq!(miss["error"]["code"], "BUSY", "{miss}");
+    client.close().unwrap();
 }
 
 #[test]

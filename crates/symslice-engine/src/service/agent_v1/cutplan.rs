@@ -157,6 +157,13 @@ fn freeze_envelope(value: &mut Value) {
 
 // ── search adapter ──────────────────────────────────────────────────────────
 
+fn markdown_scope(scope: Option<&str>) -> bool {
+    scope.is_some_and(|scope| {
+        let scope = scope.to_ascii_lowercase();
+        scope.ends_with(".md") || scope.ends_with(".markdown")
+    })
+}
+
 impl CodeService {
     pub(in crate::service) fn cutplan_search(&self, v: Value) -> anyhow::Result<Value> {
         let started = std::time::Instant::now();
@@ -182,11 +189,7 @@ impl CodeService {
 
         let mode = args.mode.as_deref().unwrap_or("keyword");
         // P2.5: nl mode defaults to code-only. Markdown only enters via scope.
-        let scope_is_markdown = args
-            .scope
-            .as_deref()
-            .map(|s| s.contains(".md") || s.starts_with("docs/"))
-            .unwrap_or(false);
+        let scope_is_markdown = markdown_scope(args.scope.as_deref());
         let (query_mode, domain, unit_kinds): (&str, &str, Option<Vec<&str>>) = match mode {
             "regex" => ("regex", "code", None),
             "nl" => (
@@ -237,7 +240,7 @@ impl CodeService {
         }
         let mut result = self.search_catalog(translated)?;
         if scope_is_markdown && result["error"]["code"] == "NOT_INDEXED" {
-            result = json!({"ok":true,"data":{"items":[]},"live":true});
+            result = json!({"ok":true,"data":{"items":[]},"live":true,"warnings":[]});
             live::extend_search(self, std::path::Path::new(&path), &args, &mut result)?;
         } else if query_mode == "keyword"
             && result["ok"] == true
