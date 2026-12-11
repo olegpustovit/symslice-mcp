@@ -945,6 +945,7 @@ impl CodeService {
 /// Parse a string ref into a content-ref object. Recognized forms:
 ///   "path:N-M"            → { kind: "file", path, start_line: N, end_line: M }
 ///   "path:N"              → { kind: "file", path, start_line: N, end_line: N }
+///   "path:Name"           → { kind: "symbol", path, symbol_name: Name }
 ///   "path::Name#kind"     → { kind: "symbol", path, stable_id: "path::Name#kind" }
 ///   "id:<stable_id>"      → { kind: "symbol", stable_id }
 ///   "section:path::head"  → { kind: "section", stable_id: "section:path::head" }
@@ -985,14 +986,14 @@ fn parse_ref_string(s: &str) -> Value {
     if let Some(rest) = trimmed.strip_prefix("section:") {
         return json!({ "kind": "section", "stable_id": rest });
     }
-    if let Some((path, name)) = trimmed.split_once("::")
+    if let Some((path, name)) = single_colon_symbol(trimmed).or_else(|| trimmed.split_once("::"))
         && !path.is_empty()
     {
         // Agents often omit `#kind`; resolve those by name within the file.
         if !name.contains('#') {
             return json!({ "kind": "symbol", "path": path, "symbol_name": name });
         }
-        return json!({ "kind": "symbol", "path": path, "stable_id": trimmed });
+        return json!({ "kind": "symbol", "path": path, "stable_id": format!("{path}::{name}") });
     }
     if let Some((path, range)) = trimmed.rsplit_once(':')
         && !path.is_empty()
@@ -1014,6 +1015,41 @@ fn parse_ref_string(s: &str) -> Value {
     }
     // Bare path — whole file read. The adapter will downgrade confidence.
     json!({ "kind": "file", "path": trimmed })
+}
+
+pub(in crate::service) fn single_colon_symbol(reference: &str) -> Option<(&str, &str)> {
+    let start = match reference.as_bytes() {
+        [letter, b':', b'/' | b'\\', ..] if letter.is_ascii_alphabetic() => 2,
+        _ => 0,
+    };
+    let delimiter = start + reference[start..].find(':')?;
+    let path = &reference[..delimiter];
+    let name = &reference[delimiter + 1..];
+    let identifier = |c: char| c.is_alphanumeric() || matches!(c, '_' | '$');
+    let qualified = if let Some((qualified, kind)) = name.split_once('#') {
+        if kind.is_empty() || !kind.chars().all(|c| identifier(c) || c == '-') {
+            return None;
+        }
+        qualified
+    } else {
+        name
+    };
+    let qualified = if let Some((base, suffix)) = qualified.rsplit_once('~') {
+        if suffix.is_empty() || !suffix.bytes().all(|c| c.is_ascii_digit()) {
+            return None;
+        }
+        base
+    } else {
+        qualified
+    };
+    let valid = qualified
+        .split("::")
+        .flat_map(|part| part.split('.'))
+        .all(|part| {
+            part.starts_with(|c: char| identifier(c) && !c.is_numeric())
+                && part.chars().all(identifier)
+        });
+    (!path.is_empty() && valid).then_some((path, name))
 }
 
 /// Pull the bare identifier (symbol name) out of a ref string for the

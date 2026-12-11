@@ -36,13 +36,13 @@ impl IngestDiagnostics {
     }
 
     pub fn record(self, phase: &str, path: Option<&str>, counts: PayloadCounts) {
-        if !self.0 {
+        if !self.0 || !tracing::enabled!(tracing::Level::DEBUG) {
             return;
         }
         let rss_bytes = std::fs::read_to_string("/proc/self/status")
             .ok()
             .and_then(|status| rss_bytes(&status));
-        tracing::info!(
+        tracing::debug!(
             phase,
             path,
             candidate_files = counts.candidate_files,

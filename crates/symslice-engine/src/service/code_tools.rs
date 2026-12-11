@@ -392,7 +392,8 @@ impl CodeService {
     ) -> Result<IndexStore, ToolError> {
         match self.open_repo_store(repo) {
             Ok(store) => {
-                if let Ok(root) = store.root_path()
+                if self.watch_workspace
+                    && let Ok(root) = store.root_path()
                     && root.is_dir()
                 {
                     let repo_id = normalize_repo_id(&root);
@@ -425,11 +426,11 @@ impl CodeService {
                         message: e.to_string(),
                         detail: json!({ "path": path_str }),
                     })?;
-                    info!(
-                        repo = %repo,
-                        root = %root.display(),
-                        "auto-indexing code repo from path"
-                    );
+                    if self.watch_workspace {
+                        info!(repo = %repo, root = %root.display(), "auto-indexing code repo from path");
+                    } else {
+                        info!(target: "symslice_cli", "Building index for {}", root.display());
+                    }
                     code_index::build_if_missing(
                         &self.config,
                         &root,

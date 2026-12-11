@@ -2,10 +2,10 @@
 # Install an explicitly versioned native release. No Rust toolchain required.
 set -eu
 
-version=${1:-v0.3.0}
+version=${1:-v0.3.1}
 case "$version" in
   v[0-9]*.[0-9]*.[0-9]*) ;;
-  *) echo 'Usage: sh install.sh [vVERSION] (for example v0.3.0)' >&2; exit 1 ;;
+  *) echo 'Usage: sh install.sh [vVERSION] (for example v0.3.1)' >&2; exit 1 ;;
 esac
 case "$version" in *[!a-zA-Z0-9.-]*) echo 'Invalid version' >&2; exit 1 ;; esac
 case "$(uname -s)/$(uname -m)" in
@@ -40,6 +40,14 @@ chmod 755 "$work_dir/symslice-mcp"
 # Validate platform compatibility before replacing an existing installation.
 actual=$("$work_dir/symslice-mcp" --version)
 [ "$actual" = "symslice-mcp ${version#v}" ] || { echo "Unexpected binary version: $actual" >&2; exit 1; }
+ln -s symslice-mcp "$work_dir/symslice"
+cli=$("$work_dir/symslice" --version)
+alias_path="$install_dir/symslice"
+if [ "$cli" = "symslice ${version#v}" ] && { [ -e "$alias_path" ] || [ -L "$alias_path" ]; }; then
+  [ -L "$alias_path" ] && [ "$(readlink "$alias_path")" = symslice-mcp ] || {
+    echo "Cannot install symslice: $alias_path already exists" >&2; exit 1;
+  }
+fi
 mkdir -p "$install_dir"
 staged=$(mktemp "$install_dir/.symslice-mcp.XXXXXX")
 cp "$work_dir/symslice-mcp" "$staged"
@@ -48,6 +56,9 @@ mv -f "$staged" "$install_dir/symslice-mcp"
 staged=
 bin="$install_dir/symslice-mcp"
 printf 'Installed %s at %s\n' "$version" "$bin"
+if [ "$cli" = "symslice ${version#v}" ] && [ ! -L "$alias_path" ]; then
+  ln -s symslice-mcp "$alias_path"
+fi
 # Register with the agents found on PATH (user scope). The server picks the
 # workspace from the client's roots or the git root it starts in.
 [ "${SYMSLICE_NO_REGISTER:-}" = 1 ] && exit 0

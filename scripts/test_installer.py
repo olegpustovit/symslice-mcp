@@ -12,14 +12,16 @@ import shutil
 import subprocess
 import tarfile
 import tempfile
+import tomllib
 
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('--binary', type=Path)
 args = parser.parse_args()
 installer = Path(__file__).resolve().parents[1] / 'install.sh'
+version = tomllib.loads((installer.parent / 'Cargo.toml').read_text())['package']['version']
 system = {'Linux': 'unknown-linux-gnu', 'Darwin': 'apple-darwin'}[platform.system()]
 machine = {'x86_64': 'x86_64', 'aarch64': 'aarch64', 'arm64': 'aarch64'}[platform.machine()]
-archive_name = f'symslice-mcp-v0.3.0-{machine}-{system}.tar.gz'
+archive_name = f'symslice-mcp-v{version}-{machine}-{system}.tar.gz'
 with tempfile.TemporaryDirectory(prefix='symslice-installer-') as tmp:
     root = Path(tmp)
     downloads = root / 'downloads'
@@ -28,7 +30,7 @@ with tempfile.TemporaryDirectory(prefix='symslice-installer-') as tmp:
     if args.binary:
         shutil.copyfile(args.binary.resolve(), payload)
     else:
-        payload.write_text('#!/bin/sh\nprintf "symslice-mcp 0.3.0\\n"\n')
+        payload.write_text('#!/bin/sh\nprintf "%s %s\\n" "${0##*/}" "' + version + '"\n')
     payload.chmod(0o755)
     archive = downloads / archive_name
     with tarfile.open(archive, 'w:gz') as bundle:
@@ -44,7 +46,7 @@ with tempfile.TemporaryDirectory(prefix='symslice-installer-') as tmp:
 set -eu
 for arg do
   case "$arg" in
-    https://github.com/olegpustovit/symslice-mcp/releases/download/v0.3.0/*) url=$arg ;;
+    https://github.com/olegpustovit/symslice-mcp/releases/download/"$TEST_TAG"/*) url=$arg ;;
   esac
   if [ "${previous:-}" = -o ]; then destination=$arg; fi
   previous=$arg
@@ -60,7 +62,7 @@ cp "$TEST_DOWNLOADS/${url##*/}" "$destination"
     destination = root / 'install path with spaces'
     env = {**os.environ, 'PATH': f'{mock_bin}{os.pathsep}{os.environ["PATH"]}',
            'TEST_DOWNLOADS': str(downloads), 'SYMSLICE_INSTALL_DIR': str(destination),
-           'AGENT_CALLS': str(calls)}
+           'AGENT_CALLS': str(calls), 'TEST_TAG': f'v{version}'}
     def install(*version):
         return subprocess.run(['sh', str(installer), *version], env=env, text=True, capture_output=True, timeout=20)
 
@@ -68,7 +70,11 @@ cp "$TEST_DOWNLOADS/${url##*/}" "$destination"
     assert result.returncode == 0, result.stderr
     installed = destination / 'symslice-mcp'
     assert installed.read_bytes() == payload.read_bytes()
-    assert subprocess.check_output([str(installed), '--version'], text=True).strip() == 'symslice-mcp 0.3.0'
+    alias = destination / 'symslice'
+    assert alias.is_symlink() and alias.resolve() == installed
+    assert subprocess.check_output([str(installed), '--version'], text=True).strip() == f'symslice-mcp {version}'
+    assert subprocess.check_output([str(alias), '--version'], text=True).strip() == f'symslice {version}'
+    assert install().returncode == 0
     # An update corrupted in transit must fail without removing the working binary.
     registered = calls.read_text().splitlines()
     assert f'claude mcp add --transport stdio --scope user symslice -- {installed}' in registered, registered
@@ -81,6 +87,7 @@ cp "$TEST_DOWNLOADS/${url##*/}" "$destination"
     result = install('../untrusted')
     assert result.returncode != 0, 'invalid version accepted'
     assert installed.read_bytes() == before
+    assert alias.resolve() == installed
     env['SYMSLICE_INSTALL_DIR'] = 'relative/path'
     assert install().returncode != 0, 'relative installation path accepted'
     print('PASS: native install, path with spaces, checksum tampering, failed-update preservation, invalid inputs, agent registration')

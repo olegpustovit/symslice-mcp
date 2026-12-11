@@ -6,6 +6,8 @@ use symslice_engine::{config::AppConfig, service::CodeService};
 use symslice_mcp::cli::{check, hooks, init};
 use tracing_subscriber::{EnvFilter, fmt, prelude::*};
 
+#[path = "cli/query.rs"]
+mod query;
 mod stdio_io;
 
 #[derive(Clone, Copy)]
@@ -192,6 +194,14 @@ fn arg_string(arg: OsString) -> anyhow::Result<String> {
 }
 
 fn main() {
+    if std::env::args_os()
+        .next()
+        .as_deref()
+        .and_then(|arg| Path::new(arg).file_stem())
+        == Some(std::ffi::OsStr::new("symslice"))
+    {
+        std::process::exit(query::run());
+    }
     let args = match parse_args() {
         Ok(Some(args)) => args,
         Ok(None) => return,
@@ -282,9 +292,8 @@ fn main() {
 }
 
 fn init_tracing(log_format: LogFormat) {
-    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| {
-        EnvFilter::new("warn,symslice_mcp=info,symslice_storage=info,symslice_extractors=info")
-    });
+    let filter = EnvFilter::try_from_default_env()
+        .unwrap_or_else(|_| EnvFilter::new("warn,symslice_cli=info"));
     let timings = if std::env::var_os("SYMSLICE_TIMINGS").is_some() {
         fmt::format::FmtSpan::CLOSE
     } else {

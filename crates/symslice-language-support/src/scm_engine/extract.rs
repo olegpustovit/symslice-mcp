@@ -29,7 +29,8 @@ pub(super) fn extract_symbols(
     file_path: &str,
     source: &str,
 ) -> Result<Vec<StoredSymbol>> {
-    let diagnostics = std::env::var("SYMSLICE_INGEST_DIAGNOSTICS").as_deref() == Ok("1");
+    let diagnostics = tracing::enabled!(tracing::Level::DEBUG)
+        && std::env::var("SYMSLICE_INGEST_DIAGNOSTICS").as_deref() == Ok("1");
     let diagnostic = |phase: &str, count: usize| {
         if !diagnostics {
             return;
@@ -47,7 +48,7 @@ pub(super) fn extract_symbols(
                     .checked_mul(1024)
             });
         let grammar = &ext.compiled().grammar;
-        tracing::info!(
+        tracing::debug!(
             phase,
             path = file_path,
             language = ext.language_name(),

@@ -6,6 +6,11 @@
 
 - Start the MCP server with `serve --code` to batch code graph queries in one bounded JavaScript
   script. Use `describe` for a function index or declarations for specific functions.
+- The installer adds the `symslice` shell command for search, outline, read, references, impact and health.
+  It uses the same workspace index and supports plain text or the MCP envelope with `--json`.
+- The CLI and MCP read tool accept `path:Name` alongside `path::Name` and line ranges.
+- Per-file ingest diagnostics use debug logging.
+- Shell queries check workspace changes before answering and flag an index refresh that could not finish.
 
 ## v0.3.0
 

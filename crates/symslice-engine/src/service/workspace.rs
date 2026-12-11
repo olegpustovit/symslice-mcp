@@ -8,6 +8,8 @@ use serde_json::{Value, json};
 use super::CodeService;
 use super::agent_v1;
 use super::helpers::{ToolError, ToolErrorCategory};
+use crate::indexing::code_index;
+use crate::repo_id::normalize_repo_id;
 use crate::security::{TrustCheckResult, check_trust};
 
 #[derive(Clone)]
@@ -24,6 +26,73 @@ pub(super) struct Workspace {
 }
 
 impl CodeService {
+    /// Prepare a one-shot tool call with the same root and index as stdio.
+    pub fn new_for_cli(config: crate::config::AppConfig, start: &Path) -> anyhow::Result<Self> {
+        let service = Self::from_config(config, false)?;
+        service.set_workspace(crate::rpc::project_workspace(start));
+        service.warm_selected_workspace();
+        Ok(service)
+    }
+
+    /// Refresh the published generation before a shell query, or identify stale results.
+    pub fn dispatch_cli(&self, tool: &str, args: Value) -> anyhow::Result<Value> {
+        let mut paths = Vec::new();
+        let refresh = self.refresh_cli_index(&mut paths);
+        let mut answer = self.dispatch(tool, args)?;
+        if let Err(error) = refresh {
+            tracing::debug!(%error, "CLI index freshness check did not finish");
+            paths.sort_unstable();
+            answer["stale"] = json!(true);
+            answer["stale_files"] = json!(paths);
+        }
+        Ok(answer)
+    }
+
+    fn refresh_cli_index(&self, stale_files: &mut Vec<String>) -> anyhow::Result<()> {
+        let Some(workspace) = self
+            .workspace
+            .get()
+            .filter(|w| matches!(*w.index.lock(), Index::Ready))
+        else {
+            return Ok(());
+        };
+        let root = workspace.root.as_ref().map_err(Clone::clone)?;
+        let deadline = Instant::now() + Duration::from_millis(250);
+        let checkpoint = || {
+            anyhow::ensure!(Instant::now() < deadline, "CLI index refresh timed out");
+            Ok(())
+        };
+        let store = self.open_repo_store(&normalize_repo_id(root))?;
+        code_index::changed_workspace_paths(
+            self.config(),
+            root,
+            self.indexer(),
+            &store,
+            stale_files,
+            &checkpoint,
+        )?;
+        if stale_files.is_empty() {
+            return Ok(());
+        }
+        let paths: Vec<_> = stale_files.iter().map(|path| root.join(path)).collect();
+        let outcome = code_index::reconcile_watched(
+            self.config(),
+            root,
+            self.indexer(),
+            &self.embedder,
+            Some(&paths),
+            &checkpoint,
+        )?;
+        if let Some(warning) = outcome
+            .warnings
+            .iter()
+            .find(|w| w.code == "INDEX_FILES_FAILED")
+        {
+            anyhow::bail!("{}", warning.message);
+        }
+        Ok(())
+    }
+
     pub(crate) fn set_workspace(&self, root: Option<PathBuf>) {
         let _ = self.workspace.set(Workspace {
             root: root.ok_or_else(|| ToolError::new(
@@ -258,6 +327,13 @@ pub(super) fn normalize_ref(
         .into_iter()
         .find_map(|prefix| reference.strip_prefix(prefix).map(|rest| (prefix, rest)))
         .unwrap_or(("", reference));
+    if prefix.is_empty()
+        && let Some((path, name)) = agent_v1::cutplan::single_colon_symbol(rest)
+    {
+        let path = normalize_path(root, path)?;
+        *value = json!(format!("{path}::{name}"));
+        return Ok(());
+    }
     let Some(end) = rest.find("::").or_else(|| {
         (file_ref && prefix.is_empty()).then(|| {
             rest.rsplit_once(':')

@@ -216,3 +216,56 @@ fn code_declarations_are_progressive_and_match_the_golden() {
     assert_eq!(client.payload(3)["text"], include_str!("symslice.d.ts"));
     client.close().unwrap();
 }
+
+#[test]
+fn scripts_and_direct_read_see_edits_with_single_colon_refs() {
+    let mut direct = start(None, "a");
+    let mut code = start_with_profile(None, "a", ToolProfile::Code);
+    for client in [&mut direct, &mut code] {
+        client.init(json!({}));
+    }
+    direct.call(2, "health", json!({"analysis":"hotspots"}));
+    code.call(
+        2,
+        "code.run",
+        json!({"code":"return symslice.health({analysis:'hotspots'});"}),
+    );
+    assert_eq!(direct.payload(2)["ok"], true);
+    assert_eq!(code.payload(2)["result"]["ok"], true);
+    for (id, body) in [(3, "7"), (4, "8192")] {
+        if id == 4 {
+            for client in [&direct, &code] {
+                let file = client.root().join("a/src/lib.rs");
+                std::fs::write(
+                    file,
+                    "pub fn needle_alpha() -> u32 {
+    8192
+}
+",
+                )
+                .unwrap();
+            }
+        }
+        direct.call(
+            id,
+            "read",
+            json!({"refs":["src/lib.rs:needle_alpha"],"fresh":true}),
+        );
+        code.call(
+            id,
+            "code.run",
+            json!({"code":"return symslice.read({refs:['src/lib.rs:needle_alpha']});"}),
+        );
+        let direct_answer = direct.payload(id);
+        let script_answer = code.payload(id);
+        let want = &direct_answer["data"]["items"][0]["text"];
+        let got = &script_answer["result"]["data"]["items"][0]["text"];
+        assert!(
+            want.as_str().is_some_and(|text| text.contains(body)),
+            "{direct_answer}"
+        );
+        assert_eq!(got, want, "{script_answer}");
+    }
+    direct.close().unwrap();
+    code.close().unwrap();
+}

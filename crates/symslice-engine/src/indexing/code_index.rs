@@ -235,6 +235,56 @@ pub(crate) fn reconcile_watched(
     )
 }
 
+/// Compare the published source inventory with live paths before a one-shot query.
+pub(crate) fn changed_workspace_paths(
+    config: &AppConfig,
+    root: &Path,
+    indexer: &Indexer,
+    store: &IndexStore,
+    paths: &mut Vec<String>,
+    checkpoint: &dyn Fn() -> anyhow::Result<()>,
+) -> anyhow::Result<()> {
+    let indexed_at = symslice_core::timestamp::parse_rfc3339(&store.indexed_at()?)
+        .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+        .map_or(0, |time| time.as_nanos() as u64);
+    let mut existing = store.file_fingerprints()?;
+    let rejected: BTreeSet<String> = store
+        .get_meta("unsupported_encoding")?
+        .map(|json| serde_json::from_str(&json))
+        .transpose()?
+        .unwrap_or_default();
+    let registry = indexer.registry_for(root);
+    visit_candidates(
+        root,
+        config,
+        &registry,
+        checkpoint,
+        &mut BTreeSet::new(),
+        &mut |file| {
+            let changed = match existing.remove(&file.relative) {
+                Some(old) if file.size == old.size_bytes && file.modified_ns == old.modified_ns => {
+                    // Hash when an edit may have preserved mtime and size.
+                    (file.modified_ns.is_multiple_of(1_000_000_000) || file.changed_ns > indexed_at)
+                        && !read_source(root, &file.relative).is_ok_and(|(source, _)| {
+                            blake3::hash(source.as_bytes()).to_hex().as_str() == old.content_hash
+                        })
+                }
+                Some(_) => true,
+                None => {
+                    !rejected.contains(&file.relative)
+                        || !read_source(root, &file.relative)
+                            .is_err_and(|error| error.kind() == ErrorKind::InvalidData)
+                }
+            };
+            if changed {
+                paths.push(file.relative);
+            }
+        },
+    )?;
+    paths.extend(existing.into_keys());
+    Ok(())
+}
+
 #[tracing::instrument(level = "debug", name = "index_reconcile", skip_all)]
 fn reconcile_with(
     config: &AppConfig,
@@ -689,6 +739,29 @@ fn reconcile_with(
 struct Candidate {
     relative: String,
     size: u64,
+    modified_ns: u64,
+    changed_ns: u64,
+}
+
+fn modified_ns(metadata: &std::fs::Metadata) -> u64 {
+    metadata
+        .modified()
+        .ok()
+        .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+        .map_or(0, |duration| duration.as_nanos() as u64)
+}
+
+#[cfg(unix)]
+fn changed_ns(metadata: &std::fs::Metadata) -> u64 {
+    use std::os::unix::fs::MetadataExt;
+    (metadata.ctime().max(0) as u64)
+        .saturating_mul(1_000_000_000)
+        .saturating_add(metadata.ctime_nsec().max(0) as u64)
+}
+
+#[cfg(not(unix))]
+fn changed_ns(metadata: &std::fs::Metadata) -> u64 {
+    modified_ns(metadata)
 }
 
 struct Inventory {
@@ -741,31 +814,83 @@ fn indexed_edits(root: &Path, paths: &[PathBuf], store: &IndexStore) -> Option<V
             let metadata = path.symlink_metadata().ok()?;
             let size = metadata.len();
             let name = path.file_name()?.to_str()?;
-            (metadata.is_file() && !skip_source(root, &relative, path, name, size))
-                .then_some(Candidate { relative, size })
+            (metadata.is_file() && !skip_source(root, &relative, path, name, size)).then(|| {
+                Candidate {
+                    relative,
+                    size,
+                    modified_ns: modified_ns(&metadata),
+                    changed_ns: changed_ns(&metadata),
+                }
+            })
         })
         .collect()
 }
 
-#[tracing::instrument(level = "debug", name = "index_walk", skip_all)]
 fn walk_candidates(
     root: &Path,
     config: &AppConfig,
     registry: &LanguageRegistry,
     checkpoint: &dyn Fn() -> anyhow::Result<()>,
 ) -> anyhow::Result<Inventory> {
+    let mut files = Vec::new();
+    let mut skipped = BTreeSet::new();
+    visit_candidates(
+        root,
+        config,
+        registry,
+        checkpoint,
+        &mut skipped,
+        &mut |file| files.push(file),
+    )?;
+    let warnings = (!skipped.is_empty())
+        .then(|| IndexWarning {
+            code: "INDEX_FILES_SKIPPED",
+            message: format!(
+                "Skipped {} generated, oversized or unrepresentable source files. {}",
+                skipped.len(),
+                skipped
+                    .iter()
+                    .take(5)
+                    .cloned()
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+        })
+        .into_iter()
+        .collect();
+    Ok(Inventory {
+        files,
+        warnings,
+        skipped,
+    })
+}
+
+#[tracing::instrument(level = "debug", name = "index_walk", skip_all)]
+fn visit_candidates(
+    root: &Path,
+    config: &AppConfig,
+    registry: &LanguageRegistry,
+    checkpoint: &dyn Fn() -> anyhow::Result<()>,
+    skipped: &mut BTreeSet<String>,
+    visit: &mut dyn FnMut(Candidate),
+) -> anyhow::Result<()> {
     let storage = config
         .index_root()
         .canonicalize()
         .unwrap_or_else(|_| config.index_root().to_owned());
-    let workspace = root.to_owned();
+    let nested_storage = storage.starts_with(root);
     let walker = WalkBuilder::new(root)
         .hidden(false)
         .follow_links(false)
-        .filter_entry(move |entry| is_workspace_path(&workspace, entry.path(), &storage))
+        // A rejected directory prunes its descendants, so check only the current name.
+        .filter_entry(move |entry| {
+            entry.depth() == 0
+                || !(nested_storage && entry.path().starts_with(&storage)
+                    || symslice_storage::db::SKIP_DIRS
+                        .iter()
+                        .any(|name| entry.file_name() == *name))
+        })
         .build();
-    let mut files = Vec::new();
-    let mut skipped = BTreeSet::new();
     for result in walker {
         checkpoint()?;
         let entry = result.context("incomplete code index walk")?;
@@ -789,7 +914,8 @@ fn walk_candidates(
             }
         };
         // If stat fails, keep the candidate so a read failure retains its old row.
-        let size = entry.metadata().map_or(0, |metadata| metadata.len());
+        let metadata = entry.metadata().ok();
+        let size = metadata.as_ref().map_or(0, std::fs::Metadata::len);
         let name = path
             .file_name()
             .and_then(|name| name.to_str())
@@ -797,30 +923,15 @@ fn walk_candidates(
         if skip_source(root, &relative, path, name, size) {
             skipped.insert(relative);
         } else {
-            files.push(Candidate { relative, size });
+            visit(Candidate {
+                relative,
+                size,
+                modified_ns: metadata.as_ref().map_or(0, modified_ns),
+                changed_ns: metadata.as_ref().map_or(0, changed_ns),
+            });
         }
     }
-    let warnings = (!skipped.is_empty())
-        .then(|| IndexWarning {
-            code: "INDEX_FILES_SKIPPED",
-            message: format!(
-                "Skipped {} generated, oversized or unrepresentable source files. {}",
-                skipped.len(),
-                skipped
-                    .iter()
-                    .take(5)
-                    .cloned()
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            ),
-        })
-        .into_iter()
-        .collect();
-    Ok(Inventory {
-        files,
-        warnings,
-        skipped,
-    })
+    Ok(())
 }
 
 fn skip_source(root: &Path, relative: &str, path: &Path, name: &str, size: u64) -> bool {
@@ -920,11 +1031,7 @@ fn process_file(
         file_path: path.clone(),
         language: language.id(),
         size_bytes: source.len() as u64,
-        modified_ns: metadata
-            .modified()
-            .ok()
-            .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
-            .map_or(0, |duration| duration.as_nanos() as u64),
+        modified_ns: modified_ns(&metadata),
         content_hash: blake3::hash(source.as_bytes()).to_hex().to_string(),
     };
     let changed = previous.is_none_or(|old| {
