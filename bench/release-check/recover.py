@@ -46,7 +46,7 @@ def sample(binary, repo, env):
 def interrupt(binary, repo, env, log):
     with log.open("wb") as writer, log.open("r", errors="replace") as reader:
         process = subprocess.Popen([binary, "--log-format", "json", "ingest", repo, "--domains", "code"], stdout=subprocess.DEVNULL,
-            stderr=writer, env={**env, "SYMSLICE_INGEST_DIAGNOSTICS": "1", "RUST_LOG": "info"})
+            stderr=writer, env={**env, "SYMSLICE_INGEST_DIAGNOSTICS": "1", "RUST_LOG": "warn,symslice_engine::indexing::ingest_diagnostics=debug,symslice_language_support::scm_engine::extract=debug"})
         start = monotonic()
         pending = ""
         try:

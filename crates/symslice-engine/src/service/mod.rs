@@ -110,6 +110,7 @@ pub struct CodeService {
     ledger_guard: Mutex<()>,
     reindex_states: Arc<ReindexStateManager>,
     watchers: file_watcher::WatcherManager,
+    watch_workspace: bool,
     embedder: symslice_retrieval::embedder::EmbedderSlot,
     /// Process-wide per-source snapshot cache used by cross-source paths
     /// (cross-repo `inspect_graph`, `catalog_sources`). Each loop body that
@@ -146,17 +147,17 @@ impl CodeService {
         config
             .ensure_layout()
             .with_context(|| format!("index directory {}", config.index_root().display()))?;
-        Self::from_config(config)
+        Self::from_config(config, true)
     }
 
     pub fn new_for_stdio(config: AppConfig) -> anyhow::Result<Self> {
         if let Err(error) = config.ensure_layout() {
             tracing::warn!(path = %config.index_root().display(), %error, "index directory unavailable; serving live files");
         }
-        Self::from_config(config)
+        Self::from_config(config, true)
     }
 
-    fn from_config(config: AppConfig) -> anyhow::Result<Self> {
+    fn from_config(config: AppConfig, watch_workspace: bool) -> anyhow::Result<Self> {
         agent_v1::validate::init_schemas()
             .map_err(|e| anyhow::anyhow!("tools.json schema init failed: {e}"))?;
         let ledger = SavingsLedger::new(config.savings_file());
@@ -171,6 +172,7 @@ impl CodeService {
             ledger_guard: Mutex::new(()),
             reindex_states,
             watchers: file_watcher::WatcherManager::new(),
+            watch_workspace,
             embedder: symslice_retrieval::embedder::EmbedderSlot::new(),
             source_registry: Arc::new(crate::server_support::source_registry::SourceRegistry::new()),
             self_weak: OnceLock::new(),

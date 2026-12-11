@@ -1,0 +1,277 @@
+use std::fmt::Write;
+
+use serde_json::Value;
+
+pub(super) fn render(tool: &str, args: &Value, answer: &Value) -> String {
+    let mut out = String::new();
+    let data = &answer["data"];
+    if answer["ok"] != true {
+        let error = &answer["error"];
+        let _ = writeln!(out, "{} {}", text(&error["code"]), text(&error["message"]));
+    } else {
+        match tool {
+            "search" if data["files"].is_array() => search(&mut out, data),
+            "outline" if data["symbols"].is_array() => outline(&mut out, data),
+            "read" => read(&mut out, data, args),
+            _ => summary(&mut out, data, ""),
+        }
+        follow_up(&mut out, tool, args, answer);
+        if out.is_empty() {
+            out.push_str("No results.\n");
+        }
+    }
+    let mut warnings = Vec::new();
+    for (field, key) in [("index", "index"), ("_meta", "confidence")] {
+        let value = if field == key {
+            &answer[field]
+        } else {
+            &answer[field][key]
+        };
+        if let Some(value) = value.as_str() {
+            warnings.push(format!("{key}={value}"));
+        }
+    }
+    if let Some(notices) = answer["warnings"].as_array() {
+        warnings.extend(notices.iter().filter_map(|warning| {
+            warning
+                .as_str()
+                .or_else(|| warning["code"].as_str())
+                .map(str::to_owned)
+        }));
+    }
+    if !warnings.is_empty() {
+        let _ = writeln!(out, "Warning: {}", warnings.join(", "));
+    }
+    out
+}
+
+fn text(value: &Value) -> &str {
+    value.as_str().unwrap_or_default()
+}
+
+fn display(value: &Value) -> String {
+    match value {
+        Value::String(s) => s.trim().replace(['\n', '\r'], " "),
+        Value::Null => String::new(),
+        _ => value.to_string(),
+    }
+}
+
+fn search(out: &mut String, data: &Value) {
+    let Some(files) = data["files"].as_array() else {
+        return;
+    };
+    let mut groups = vec![Vec::new(); files.len()];
+    if let Some(rows) = data["rows"].as_array() {
+        for row in rows {
+            if let Some(group) = row[0].as_u64().and_then(|i| groups.get_mut(i as usize)) {
+                group.push(row);
+            }
+        }
+    }
+    for (path, rows) in files.iter().zip(groups) {
+        let _ = writeln!(out, "{}", display(path));
+        for row in rows {
+            let signature = display(&row[4]);
+            let signature = if signature.is_empty() {
+                display(&row[3])
+            } else {
+                signature
+            };
+            let _ = writeln!(
+                out,
+                "  {}",
+                declaration(&display(&row[1]), text(&row[2]), &signature)
+            );
+        }
+    }
+}
+
+fn outline(out: &mut String, data: &Value) {
+    let _ = writeln!(out, "{}", display(&data["path"]));
+    if let Some(rows) = data["symbols"].as_array() {
+        for row in rows {
+            let symbol = text(&row[2]);
+            let (name, kind) = symbol.rsplit_once('#').unwrap_or((symbol, ""));
+            let signature = display(&row[3]);
+            let signature = if signature.is_empty() {
+                name
+            } else {
+                &signature
+            };
+            let lines = format!("{}-{}", display(&row[0]), display(&row[1]));
+            let _ = writeln!(out, "  {}", declaration(&lines, kind, signature));
+        }
+    }
+}
+
+fn declaration(lines: &str, kind: &str, signature: &str) -> String {
+    let kind = if signature.starts_with(&format!("{kind} ")) {
+        ""
+    } else {
+        kind
+    };
+    [lines, kind, signature]
+        .into_iter()
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn read(out: &mut String, data: &Value, args: &Value) {
+    let mut groups: Vec<(&str, Vec<(&str, &Value)>)> = Vec::new();
+    if let Some(items) = data["items"].as_array() {
+        for item in items.iter().filter(|item| item["code"].is_null()) {
+            let id = text(&item["id"]).trim_start_matches("section:");
+            let (path, symbol) = id.split_once("::").unwrap_or((text(&item["path"]), ""));
+            if let Some((_, group)) = groups.iter_mut().find(|(key, _)| *key == path) {
+                group.push((symbol, item));
+            } else {
+                groups.push((path, vec![(symbol, item)]));
+            }
+        }
+    }
+    for (path, items) in groups {
+        let _ = writeln!(out, "{path}");
+        for (symbol, item) in items {
+            let (name, kind) = symbol.rsplit_once('#').unwrap_or((symbol, ""));
+            let lines = format!(
+                "{}-{}",
+                display(&item["lines"][0]),
+                display(&item["lines"][1])
+            );
+            let header = [lines.as_str(), kind, name].join(" ");
+            let _ = writeln!(
+                out,
+                "  {}
+{}",
+                header.trim_end(),
+                text(&item["text"])
+            );
+            if let Some(docstring) = item["docstring"].as_str() {
+                let _ = writeln!(out, "  Docstring: {}", docstring.trim().replace('\n', " "));
+            }
+            if let Some(reference) = item["follow_up"]["args"]["refs"][0].as_str() {
+                let _ = writeln!(out, "Next: symslice read --full -- {}", quote(reference));
+            }
+        }
+    }
+    if let Some(missing) = data["missing"].as_str() {
+        let _ = writeln!(out, "{missing}");
+    }
+    if let Some(refs) = args["refs"].as_array().filter(|refs| refs.len() > 64) {
+        let rest = refs[64..]
+            .iter()
+            .map(|reference| quote(text(reference)))
+            .collect::<Vec<_>>();
+        let full = if args["full"] == true { " --full" } else { "" };
+        let _ = writeln!(out, "Next: symslice read{full} -- {}", rest.join(" "));
+    }
+}
+
+fn follow_up(out: &mut String, tool: &str, args: &Value, answer: &Value) {
+    let data = &answer["data"];
+    let cursor = data["cursor"].as_str();
+    let truncated = data["truncated"] == true
+        || cursor.is_some()
+        || answer["warnings"]
+            .as_array()
+            .is_some_and(|warnings| warnings.iter().any(|w| w == "TRUNCATED"));
+    let (mut command, options, positional, default_limit, max_limit) = match tool {
+        "search" if truncated => (
+            "symslice search".to_owned(),
+            &["mode", "scope"][..],
+            "query",
+            25,
+            50,
+        ),
+        "references" if truncated => ("symslice refs".to_owned(), &["scope"][..], "ref", 50, 500),
+        "impact" if truncated => {
+            let _ = writeln!(
+                out,
+                "Inspect reference evidence: symslice refs --limit=500 -- {}",
+                quote(text(&args["ref"]))
+            );
+            return;
+        }
+        _ => return,
+    };
+    for key in options {
+        if let Some(value) = args[key].as_str() {
+            let _ = write!(command, " --{key}={}", quote(value));
+        }
+    }
+    if let Some(cursor) = cursor {
+        if let Some(limit) = args["limit"].as_u64() {
+            let _ = write!(command, " --limit={limit}");
+        }
+        let _ = write!(command, " --cursor={}", quote(cursor));
+    } else {
+        let limit = args["limit"].as_u64().unwrap_or(default_limit);
+        if limit >= max_limit {
+            out.push_str("Narrow --scope for more results.\n");
+            return;
+        }
+        let _ = write!(command, " --limit={}", (limit * 2).min(max_limit));
+    }
+    let _ = writeln!(out, "Next: {command} -- {}", quote(text(&args[positional])));
+}
+
+fn quote(value: &str) -> String {
+    format!("'{}'", value.replace('\'', "'\\''"))
+}
+
+fn summary(out: &mut String, value: &Value, indent: &str) {
+    match value {
+        Value::Object(object) => {
+            for (key, child) in object.iter().filter(|(_, child)| !child.is_null()) {
+                if child.is_object()
+                    || child.is_array()
+                        && child.as_array().is_some_and(|rows| {
+                            rows.iter().any(|row| row.is_array() || row.is_object())
+                        })
+                {
+                    let _ = writeln!(out, "{indent}{key}:");
+                    summary(out, child, &format!("{indent}  "));
+                } else {
+                    let _ = writeln!(out, "{indent}{key}: {}", cells(child));
+                }
+            }
+        }
+        Value::Array(rows) => {
+            for row in rows {
+                if row.is_object() {
+                    out.push_str(indent);
+                    for (key, value) in row
+                        .as_object()
+                        .into_iter()
+                        .flatten()
+                        .filter(|(_, v)| !v.is_null())
+                    {
+                        let _ = write!(out, "{key}={} ", cells(value));
+                    }
+                    out.push('\n');
+                } else {
+                    let _ = writeln!(out, "{indent}{}", cells(row));
+                }
+            }
+        }
+        _ => {
+            let _ = writeln!(out, "{indent}{}", display(value));
+        }
+    }
+}
+
+fn cells(value: &Value) -> String {
+    value.as_array().map_or_else(
+        || display(value),
+        |values| {
+            values
+                .iter()
+                .filter(|v| !v.is_null())
+                .map(display)
+                .collect::<Vec<_>>()
+                .join(" ")
+        },
+    )
+}

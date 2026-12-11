@@ -150,9 +150,24 @@ Ask your agent something like "Use symslice to outline `src/main.rs`, then read 
 
 Each answer carries a confidence label (`safe`, `partial`, `heuristic` or `unreliable`). Dependency lists come from names and imports, so treat a missing entry as unknown, not as proof that nothing depends on the symbol. See the [limitations](docs/reference.md#limitations).
 
+## Use Symslice from the shell
+
+The installer adds `symslice` alongside `symslice-mcp`. Run it from anywhere in a Git checkout and give paths relative to its root.
+
+```sh
+symslice search QuerySet --scope 'django/db/**' --limit 5
+symslice outline django/db/models/query.py
+symslice read django/db/models/query.py:QuerySet
+symslice refs django/db/models/query.py::QuerySet
+symslice impact django/db/models/query.py::QuerySet --rename ResultSet
+symslice health hotspots
+```
+
+Use `--json` for the MCP envelope. The first call builds the shared index. Subsequent calls reuse it, and any running MCP server watches the checkout for edits. To refresh the index after edits in a shell-only workspace, run `symslice-mcp ingest "$PWD" --domains code` from the repository root. See the [agent snippet](docs/agent-snippet.md) for `AGENTS.md` or `CLAUDE.md`.
+
 ## Update or uninstall
 
-Run the install command again to update to the latest release, then restart your agent. To install a specific version: `curl -fsSL https://github.com/olegpustovit/symslice-mcp/releases/latest/download/install.sh | sh -s -- v0.3.0`. To uninstall, delete `~/.local/bin/symslice-mcp` and the index folder (`~/.local/share/symslice-mcp` on Linux, `~/Library/Application Support/symslice-mcp` on macOS).
+Run the install command again to update to the latest release, then restart your agent. To install a specific version: `curl -fsSL https://github.com/olegpustovit/symslice-mcp/releases/latest/download/install.sh | sh -s -- v0.3.1`. To uninstall, delete `~/.local/bin/symslice`, `~/.local/bin/symslice-mcp` and the index folder (`~/.local/share/symslice-mcp` on Linux, `~/Library/Application Support/symslice-mcp` on macOS).
 
 ## More
 

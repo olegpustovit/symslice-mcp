@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.3.1
+
+- The installer adds the `symslice` shell command for search, outline, read, references, impact and health.
+  It uses the same workspace index and supports plain text or the MCP envelope with `--json`.
+- The CLI and MCP read tool accept `path:Name` alongside `path::Name` and line ranges.
+- Per-file ingest diagnostics use debug logging.
+
 ## v0.3.0
 
 ### Changed

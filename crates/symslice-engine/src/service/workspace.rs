@@ -24,6 +24,14 @@ pub(super) struct Workspace {
 }
 
 impl CodeService {
+    /// Prepare a one-shot tool call with the same root and index as stdio.
+    pub fn new_for_cli(config: crate::config::AppConfig, start: &Path) -> anyhow::Result<Self> {
+        let service = Self::from_config(config, false)?;
+        service.set_workspace(crate::rpc::project_workspace(start));
+        service.warm_selected_workspace();
+        Ok(service)
+    }
+
     pub(crate) fn set_workspace(&self, root: Option<PathBuf>) {
         let _ = self.workspace.set(Workspace {
             root: root.ok_or_else(|| ToolError::new(
@@ -247,6 +255,13 @@ fn normalize_ref(root: &Path, value: &mut Value, file_ref: bool) -> Result<(), T
         .into_iter()
         .find_map(|prefix| reference.strip_prefix(prefix).map(|rest| (prefix, rest)))
         .unwrap_or(("", reference));
+    if prefix.is_empty()
+        && let Some((path, name)) = agent_v1::cutplan::single_colon_symbol(rest)
+    {
+        let path = normalize_path(root, path)?;
+        *value = json!(format!("{path}::{name}"));
+        return Ok(());
+    }
     let Some(end) = rest.find("::").or_else(|| {
         (file_ref && prefix.is_empty()).then(|| {
             rest.rsplit_once(':')

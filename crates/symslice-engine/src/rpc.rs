@@ -909,7 +909,7 @@ fn tool_error(tool: &str, code: &str, message: String, mut detail: Value) -> Val
     json!({"ok":false,"error":{"category":if code == "HANDLER_PANIC" {"internal"} else {"transient"},"code":code,"message":message,"detail":detail}})
 }
 
-fn project_workspace(start: &Path) -> Option<PathBuf> {
+pub(crate) fn project_workspace(start: &Path) -> Option<PathBuf> {
     let root = nearest_workspace(start);
     if broad_root(&root) {
         return None;

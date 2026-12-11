@@ -76,6 +76,8 @@ mod parse_warnings;
 mod path_map;
 #[path = "quality_signal.rs"]
 mod quality_signal;
+#[cfg(unix)]
+mod query_cli;
 #[path = "query_pack_catalog.rs"]
 mod query_pack_catalog;
 #[path = "read_content_mitigation.rs"]

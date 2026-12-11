@@ -832,17 +832,19 @@ fn diagnostic_ingest_phase_logging_is_opt_in_and_omits_source_text() {
         "pub fn private_source_marker() -> i32 { 7 }\n",
     )
     .unwrap();
-    for enabled in [false, true] {
+    for (enabled, log_level) in [(false, "debug"), (true, "info"), (true, "debug")] {
         let output = std::process::Command::new(env!("CARGO_BIN_EXE_symslice-mcp"))
             .env(
                 "SYMSLICE_INDEX_DIR",
-                workspace.path().join(format!("index-{enabled}")),
+                workspace
+                    .path()
+                    .join(format!("index-{enabled}-{log_level}")),
             )
             .env(
                 "SYMSLICE_INGEST_DIAGNOSTICS",
                 if enabled { "1" } else { "0" },
             )
-            .env("RUST_LOG", "info")
+            .env("RUST_LOG", log_level)
             .args([
                 "--log-format",
                 "json",
@@ -868,10 +870,11 @@ fn diagnostic_ingest_phase_logging_is_opt_in_and_omits_source_text() {
                     || event["fields"]["message"] == "SCM ingest diagnostic"
             })
             .collect();
-        if !enabled {
+        if !enabled || log_level != "debug" {
             assert!(events.is_empty());
             continue;
         }
+        assert!(events.iter().all(|event| event["level"] == "DEBUG"));
         for phase in [
             "extraction",
             "dependency_graph",
