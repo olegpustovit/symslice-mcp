@@ -48,6 +48,49 @@ fn search(service: &CodeService, args: Value) -> Value {
 }
 
 #[test]
+fn round6_markdown_regex_discloses_skipped_files_on_hits_and_misses() {
+    let (tmp, service) = fixture();
+    let root = tmp.path().join("repo");
+    std::fs::write(root.join("guide.md"), "# Retry policy\n").unwrap();
+    std::fs::write(root.join("bad.md"), b"hidden marker \xff").unwrap();
+    for query in ["Retry\\s+policy", "hidden marker"] {
+        let response = search(
+            &service,
+            json!({"query":query,"scope":"**/*.md","mode":"regex"}),
+        );
+        assert_eq!(response["_meta"]["confidence"], "partial", "{response}");
+        assert!(
+            response["warnings"]
+                .to_string()
+                .contains("TEXT_FILES_SKIPPED"),
+            "{response}"
+        );
+    }
+}
+
+#[test]
+fn round6_single_literal_outweighs_fuzzy_names_but_keeps_declared_prefixes() {
+    let (tmp, service) = fixture();
+    let root = tmp.path().join("repo");
+    std::fs::write(
+        root.join("messages.txt"),
+        "panic: worker: packet rejected\ninvoke rust_work here\n",
+    )
+    .unwrap();
+    let literal = search(&service, json!({"query":"worker:", "limit":1}));
+    assert_eq!(
+        literal["data"]["files"],
+        json!(["messages.txt"]),
+        "{literal}"
+    );
+    let prefix = search(
+        &service,
+        json!({"query":"rust_work", "limit":1,"exact_names":false}),
+    );
+    assert_eq!(prefix["data"]["rows"][0][3], "rust_worker", "{prefix}");
+}
+
+#[test]
 fn round5_phrase_matches_precede_lexical_candidates() {
     let (tmp, service) = fixture();
     let root = tmp.path().join("repo");

@@ -26,7 +26,8 @@ use crate::service::{
 
 #[path = "rpc_pages.rs"]
 mod pages;
-use pages::ReplyPages;
+pub(crate) use pages::record_reply_source;
+use pages::{ReplyPages, ReplySource};
 
 const PROTOCOLS: &[&str] = &["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 const ROOTS_ID: &str = "symslice-roots";
@@ -91,6 +92,18 @@ fn request_stopped() -> bool {
     CURRENT.with(|slot| slot.borrow().as_ref().is_some_and(|flag| flag.stopped()))
 }
 
+/// Leave time for an incomplete search result to be formatted and delivered.
+pub(crate) fn scan_deadline_near() -> bool {
+    CURRENT.with(|slot| {
+        slot.borrow()
+            .as_ref()
+            .and_then(|flag| flag.deadline)
+            .is_some_and(|deadline| {
+                deadline.saturating_duration_since(Instant::now()) <= Duration::from_millis(150)
+            })
+    })
+}
+
 #[derive(Debug, thiserror::Error)]
 #[error("request needs a heavy worker")]
 pub(crate) struct NeedsHeavyWorker;
@@ -129,6 +142,7 @@ struct Active {
     cancel: Arc<Cancellation>,
     answered: bool,
     cheap: bool,
+    keyword: bool,
 }
 
 impl Active {
@@ -136,6 +150,17 @@ impl Active {
         if !self.answered && self.cancel.deadline.is_some_and(|d| d <= now) {
             self.cancel.stop();
             self.answered = true;
+            if self.keyword && !self.cheap {
+                return Some(tool_result(
+                    &self.id,
+                    &json!({
+                        "ok": true,
+                        "data": {"status":"incomplete", "truncated":true},
+                        "_meta": {"confidence":"partial"},
+                        "warnings": [crate::service::helpers::scan_budget_warning()],
+                    }),
+                ));
+            }
             if !self.cheap && !self.cancel.started.load(Ordering::Acquire) {
                 return Some(tool_result(
                     &self.id,
@@ -181,6 +206,7 @@ enum Output {
         tool: String,
         remember_fresh: Option<bool>,
         payload: Value,
+        sources: Vec<ReplySource>,
     },
     Continuation {
         id: Value,
@@ -202,6 +228,7 @@ pub fn serve(
     let (output_tx, output_rx) = mpsc::channel::<Output>();
     let (jobs_tx, jobs_rx) = mpsc::sync_channel::<Job>(MAX_CALLS);
     let (cheap_tx, cheap_rx) = mpsc::sync_channel::<Job>(MAX_CALLS);
+    let (keyword_tx, keyword_rx) = mpsc::sync_channel::<Job>(MAX_CALLS);
     let input_tx = events_tx.clone();
     let reader = thread::spawn(move || {
         let mut line = Vec::new();
@@ -254,6 +281,7 @@ pub fn serve(
                     tool,
                     remember_fresh,
                     mut payload,
+                    sources,
                 } => {
                     pending =
                         remember_fresh.and_then(|fresh| memory.prepare(&tool, fresh, &mut payload));
@@ -264,7 +292,7 @@ pub fn serve(
                             // Session memory may only remember complete items delivered to the client.
                             pending = None;
                             let first = (payload["ok"] == true)
-                                .then(|| pages.start(&id, tool, payload))
+                                .then(|| pages.start(&id, tool, payload, sources))
                                 .flatten();
                             encode_reply(first.map_or(value, |page| tool_result(&id, &page)))
                         }
@@ -288,9 +316,12 @@ pub fn serve(
         Ok(())
     });
     let mut workers = Vec::new();
+    let keyword_workers =
+        thread::available_parallelism().map_or(2, |cores| cores.get().clamp(2, 4));
     for (cheap, count, jobs) in [
         (false, 2, jobs_rx),
         (true, DISPATCH_CONCURRENCY - 2, cheap_rx),
+        (false, keyword_workers, keyword_rx),
     ] {
         let jobs = Arc::new(Mutex::new(jobs));
         for _ in 0..count {
@@ -324,6 +355,7 @@ pub fn serve(
         output: output_tx,
         jobs: jobs_tx,
         cheap_jobs: cheap_tx,
+        keyword_jobs: keyword_tx,
         explicit_root,
         start,
         active: HashMap::new(),
@@ -368,6 +400,7 @@ struct Session<'a> {
     output: mpsc::Sender<Output>,
     jobs: mpsc::SyncSender<Job>,
     cheap_jobs: mpsc::SyncSender<Job>,
+    keyword_jobs: mpsc::SyncSender<Job>,
     explicit_root: Option<PathBuf>,
     start: PathBuf,
     active: HashMap<String, Active>,
@@ -422,7 +455,8 @@ impl Session<'_> {
                     if let Some(call) = self.active.get_mut(&key).filter(|call| !call.answered) {
                         call.cheap = false;
                         call.cancel.started.store(false, Ordering::Release);
-                        if let Err(mpsc::TrySendError::Full(job)) = self.jobs.try_send(job) {
+                        if let Err(mpsc::TrySendError::Full(job)) = self.keyword_jobs.try_send(job)
+                        {
                             self.active.remove(&key);
                             self.send(tool_result(
                                 &job.id,
@@ -446,11 +480,12 @@ impl Session<'_> {
                             self.send(reply);
                         } else if let Some(response) = response {
                             let output = match response {
-                                JobReply::Tool(payload) => Output::Tool {
+                                JobReply::Tool(payload, sources) => Output::Tool {
                                     id,
                                     tool: call.tool,
                                     remember_fresh: call.remember_fresh,
                                     payload,
+                                    sources,
                                 },
                                 JobReply::Rpc(reply) => Output::Wire(reply),
                                 JobReply::NeedsHeavy => unreachable!(),
@@ -581,14 +616,10 @@ impl Session<'_> {
             svc.warm_selected_workspace();
         });
         self.warm = Some((cancel, job));
-        for job in self.waiting.drain(..) {
+        for job in std::mem::take(&mut self.waiting) {
             // active bounds the sum of waiting, queued and running jobs.
-            let _ = if cheap_call(&job.tool, &job.args) {
-                &self.cheap_jobs
-            } else {
-                &self.jobs
-            }
-            .try_send(job);
+            let cheap = cheap_call(&job.tool, &job.args);
+            self.enqueue(job, cheap);
         }
     }
 
@@ -652,6 +683,7 @@ impl Session<'_> {
                 cancel: cancel.clone(),
                 answered: false,
                 cheap,
+                keyword: keyword_search(tool, &args),
             },
         );
         let job = Job {
@@ -666,8 +698,19 @@ impl Session<'_> {
             if self.warm.is_none() {
                 self.select_root(None);
             }
-            let _ = if cheap { &self.cheap_jobs } else { &self.jobs }.try_send(job);
+            self.enqueue(job, cheap);
         }
+    }
+
+    fn enqueue(&self, job: Job, cheap: bool) {
+        let queue = if cheap {
+            &self.cheap_jobs
+        } else if keyword_search(&job.tool, &job.args) {
+            &self.keyword_jobs
+        } else {
+            &self.jobs
+        };
+        let _ = queue.try_send(job);
     }
 
     fn send(&self, value: Value) {
@@ -677,8 +720,12 @@ impl Session<'_> {
 
 enum JobReply {
     NeedsHeavy,
-    Tool(Value),
+    Tool(Value, Vec<ReplySource>),
     Rpc(Value),
+}
+
+fn keyword_search(tool: &str, args: &Value) -> bool {
+    tool == "search" && (args["mode"].is_null() || args["mode"] == "keyword")
 }
 
 fn cheap_call(tool: &str, args: &Value) -> bool {
@@ -736,14 +783,16 @@ fn run_job(service: &CodeService, job: &Job) -> Option<JobReply> {
         return None;
     }
     job.cancel.started.store(true, Ordering::Release);
+    pages::capture_sources(matches!(job.tool.as_str(), "read" | "outline"));
     let outcome = catch_unwind(AssertUnwindSafe(|| {
         dispatch(service, &job.tool, job.args.clone())
     }));
+    let sources = pages::take_sources();
     if job.cancel.stopped() {
         return None;
     }
     Some(match outcome {
-        Ok(Ok(payload)) => JobReply::Tool(payload),
+        Ok(Ok(payload)) => JobReply::Tool(payload, sources),
         Ok(Err(err)) if err.is::<NeedsHeavyWorker>() => JobReply::NeedsHeavy,
         Ok(Err(err)) => JobReply::Rpc(rpc_error(
             &job.id,
@@ -752,12 +801,15 @@ fn run_job(service: &CodeService, job: &Job) -> Option<JobReply> {
         )),
         Err(_) => {
             tracing::error!(tool = %job.tool, "dispatch worker panicked");
-            JobReply::Tool(tool_error(
-                &job.tool,
-                "HANDLER_PANIC",
-                "dispatch worker panicked".into(),
-                json!({}),
-            ))
+            JobReply::Tool(
+                tool_error(
+                    &job.tool,
+                    "HANDLER_PANIC",
+                    "dispatch worker panicked".into(),
+                    json!({}),
+                ),
+                Vec::new(),
+            )
         }
     })
 }

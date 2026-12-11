@@ -144,7 +144,9 @@ impl CodeService {
         let root = store.root_path()?;
         let (source, _) = symslice_storage::source_file::read_source(&root, path)
             .map_err(|error| crate::service::code_tools::source_read_error(path, error))?;
-        if blake3::hash(source.as_bytes()).to_hex().as_str() == expected_hash {
+        let hash = blake3::hash(source.as_bytes());
+        crate::rpc::record_reply_source(&root, path, source.as_bytes(), Some(hash));
+        if hash.to_hex().as_str() == expected_hash {
             return Ok(indexed);
         }
         let registry = self.indexer().registry_for(&root);

@@ -1,6 +1,8 @@
 //! Session-scoped continuation of public tool replies that exceed the wire cap.
 
+use std::cell::RefCell;
 use std::collections::VecDeque;
+use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 
@@ -21,10 +23,64 @@ struct Snapshot {
     tool: String,
     pages: Vec<Value>,
     complete: bool,
+    sources: Vec<ReplySource>,
+}
+
+#[derive(PartialEq, Eq)]
+pub(super) struct ReplySource {
+    root: PathBuf,
+    path: String,
+    hash: blake3::Hash,
+}
+
+thread_local! {
+    static SOURCE_HASHES: RefCell<Option<Vec<ReplySource>>> = const { RefCell::new(None) };
+}
+
+pub(super) fn capture_sources(enabled: bool) {
+    SOURCE_HASHES.with(|slot| *slot.borrow_mut() = enabled.then(Vec::new));
+}
+
+pub(super) fn take_sources() -> Vec<ReplySource> {
+    SOURCE_HASHES.with(|slot| slot.borrow_mut().take().unwrap_or_default())
+}
+
+/// Capture the original bytes' fingerprint while constructing a file-backed reply.
+pub(crate) fn record_reply_source(
+    root: &Path,
+    path: &str,
+    bytes: &[u8],
+    hash: Option<blake3::Hash>,
+) {
+    SOURCE_HASHES.with(|slot| {
+        if let Some(sources) = slot.borrow_mut().as_mut() {
+            let source = ReplySource {
+                root: root.to_path_buf(),
+                path: path.into(),
+                hash: hash.unwrap_or_else(|| blake3::hash(bytes)),
+            };
+            if !sources.contains(&source) {
+                sources.push(source);
+            }
+        }
+    });
+}
+
+impl ReplySource {
+    fn is_current(&self) -> bool {
+        symslice_storage::source_file::read_source(&self.root, &self.path)
+            .is_ok_and(|(source, _)| blake3::hash(source.as_bytes()) == self.hash)
+    }
 }
 
 impl ReplyPages {
-    pub(super) fn start(&mut self, id: &Value, tool: String, mut payload: Value) -> Option<Value> {
+    pub(super) fn start(
+        &mut self,
+        id: &Value,
+        tool: String,
+        mut payload: Value,
+        sources: Vec<ReplySource>,
+    ) -> Option<Value> {
         let data = payload.as_object_mut()?.remove("data")?;
         let envelope = payload;
         let envelope = if envelope.to_string().len() <= 4_096 {
@@ -43,6 +99,7 @@ impl ReplyPages {
             tool,
             pages,
             complete,
+            sources,
         };
         let first = snapshot.page(0)?;
         if self.snapshots.len() == MAX_SNAPSHOTS {
@@ -57,17 +114,25 @@ impl ReplyPages {
             let (id, offset) = cursor.split_once('.')?;
             let id: u64 = id.parse().ok()?;
             let offset = offset.parse::<usize>().ok().filter(|offset| *offset > 0)?;
+            if format!("{id}.{offset}") != cursor {
+                return None;
+            }
             let snapshot = self
                 .snapshots
                 .iter()
                 .find(|row| row.id == id && row.tool == tool)?;
+            if offset >= snapshot.pages.len()
+                || !snapshot.sources.iter().all(ReplySource::is_current)
+            {
+                return None;
+            }
             snapshot.page(offset)
         });
         page.unwrap_or_else(|| {
             tool_error(
                 tool,
                 "STALE_REPLY_CURSOR",
-                "Reply page is unavailable. Repeat the original call or narrow its scope.".into(),
+                "Reply page is unavailable or its source changed. Repeat the original call.".into(),
                 json!({}),
             )
         })

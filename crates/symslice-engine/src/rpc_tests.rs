@@ -135,6 +135,37 @@ fn round4_goal_is_honored_or_disclosed_on_large_previews() {
 }
 
 #[test]
+fn round6_cursors_reject_changed_source_and_noncanonical_positions() {
+    let mut client = start(None, "a");
+    let path = client.root().join("a/example.txt");
+    std::fs::write(&path, "\"".repeat(35_000)).unwrap();
+    client.init(json!({}));
+    client.call(1, "read", json!({"refs":["example.txt:1"],"full":true}));
+    let first = client.payload(1);
+    let next = first["data"]["follow_up"]["args"].clone();
+    let cursor = next["reply_cursor"].as_str().unwrap();
+    client.call(2, "read", next.clone());
+    assert_eq!(client.payload(2)["ok"], true);
+
+    std::fs::write(&path, "\\".repeat(35_000)).unwrap();
+    client.call(3, "read", next.clone());
+    let stale = client.payload(3);
+    assert_eq!(stale["error"]["code"], "STALE_REPLY_CURSOR");
+    assert!(!stale["data"]["items"].is_array());
+
+    std::fs::write(&path, "\"".repeat(35_000)).unwrap();
+    let (snapshot, position) = cursor.split_once('.').unwrap();
+    for (id, position) in [(4, format!("0{position}")), (5, format!("+{position}"))] {
+        client.call(
+            id,
+            "read",
+            json!({"reply_cursor":format!("{snapshot}.{position}")}),
+        );
+        assert_eq!(client.payload(id)["error"]["code"], "STALE_REPLY_CURSOR");
+    }
+}
+
+#[test]
 fn round5_wire_cap_pages_an_oversized_full_read() {
     let mut client = start(None, "a");
     std::fs::write(client.root().join("a/example.txt"), "\"".repeat(35_000)).unwrap();
@@ -1017,21 +1048,26 @@ fn stdio_resolves_python_method_of_aliased_import() {
 }
 
 #[test]
-fn round5_literal_misses_wait_for_a_heavy_worker() {
+fn round6_keyword_burst_answers_while_analysis_is_queued() {
     let mut client = start(None, "a");
     client.init(json!({}));
     for id in 10..14 {
-        client.call(id, "test_block", json!({"ms":500}));
+        client.call(id, "test_block", json!({"ms":900}));
     }
-    client.call(
-        1,
-        "search",
-        json!({"query":"missing_name", "budget_ms":120}),
-    );
-    client.call(2, "read", json!({"refs":["src/lib.rs:1-3"]}));
-    assert_eq!(client.payload(2)["ok"], true);
-    let miss = client.payload(1);
-    assert_eq!(miss["error"]["code"], "BUSY", "{miss}");
+    for id in 1..=8 {
+        let query = if id % 2 == 0 {
+            format!("missing_name_{id}")
+        } else {
+            format!("missing phrase {id}")
+        };
+        client.call(id, "search", json!({"query":query,"budget_ms":400}));
+    }
+    client.call(9, "read", json!({"refs":["src/lib.rs:1-3"]}));
+    assert_eq!(client.payload(9)["ok"], true);
+    for id in 1..=8 {
+        let answer = client.payload(id);
+        assert_eq!(answer["ok"], true, "{answer}");
+    }
     client.close().unwrap();
 }
 

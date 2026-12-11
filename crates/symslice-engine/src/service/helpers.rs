@@ -96,6 +96,14 @@ pub(super) fn skipped_warning() -> serde_json::Value {
     serde_json::json!({"code":"INDEX_FILES_SKIPPED", "message":"Some source files in this scope could not be indexed."})
 }
 
+pub(super) fn skipped_text_warning(files: usize) -> serde_json::Value {
+    serde_json::json!({"code":"TEXT_FILES_SKIPPED", "message":"Some paths could not be scanned as text.", "files":files})
+}
+
+pub(crate) fn scan_budget_warning() -> serde_json::Value {
+    serde_json::json!({"code":"LIVE_SCAN_TRUNCATED", "message":"Live scan reached its time budget. Narrow the scope or retry shortly."})
+}
+
 pub(super) fn unknown_scope_warning(scope: &str) -> serde_json::Value {
     serde_json::json!({"code":"SCOPE_NOT_INDEXED", "message":format!("Scope '{scope}' contains no indexed paths.")})
 }

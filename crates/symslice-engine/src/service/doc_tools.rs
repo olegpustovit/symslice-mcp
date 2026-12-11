@@ -113,7 +113,14 @@ impl CodeService {
         let (source, _) =
             symslice_storage::source_file::read_source(&record.root_path, &record.file_path)
                 .map_err(|error| super::code_tools::source_read_error(&record.file_path, error))?;
-        let drift = blake3::hash(source.as_bytes()).to_hex().as_str() != record.file_hash;
+        let hash = blake3::hash(source.as_bytes());
+        crate::rpc::record_reply_source(
+            &record.root_path,
+            &record.file_path,
+            source.as_bytes(),
+            Some(hash),
+        );
+        let drift = hash.to_hex().as_str() != record.file_hash;
         let raw_span_matches = source
             .get(record.start_byte..record.end_byte)
             .is_some_and(|body| {

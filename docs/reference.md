@@ -207,7 +207,7 @@ when the prefix contains no readable id. The 64 KiB stdio reply limit includes
 JSON escaping and framing. An oversized result returns its first page, a
 `LIMIT_CAPPED` warning, and a `data.follow_up` call when more pages are
 available. Send its `args` to the indicated tool in the same MCP session.
-A cursor can expire after subsequent large replies or a server restart.
+A cursor can expire after a source edit, subsequent large replies, or a server restart. If a file changed, retry the original call.
 
 Keyword search checks exact declarations first, including `Type::method` and `Type.method`. A unique declaration includes its body when it fits. When there is no exact declaration, keyword search also scans current files for the literal text. `TEXT_MATCHES` identifies this fallback. A scan that could not finish reports partial coverage. Markdown scopes can scan live text without a separate documentation index. Use `fuzzy=true` for approximate names. Natural-language search ranks code candidates and promotes indexed locations named in a stack trace.
 

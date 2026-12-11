@@ -421,6 +421,7 @@ impl CodeService {
         items: &mut Vec<Value>,
         fuzzy_items: &mut Vec<Value>,
         counts: &mut SearchCounts,
+        warnings: &mut Vec<Value>,
         bounded: bool,
     ) -> Result<CodeSideStats, ToolError> {
         let ctx_lines = args.context_lines.unwrap_or(0).min(50);
@@ -450,6 +451,17 @@ impl CodeService {
             more_file_hits = result.more_file_hits;
             regex_bytes_scanned = result.bytes_scanned;
             regex_files_scanned = result.files_scanned;
+            if qmode == "regex"
+                && super::cutplan::markdown_scope(scope.map(String::as_str))
+                && result.unread_files > 0
+            {
+                warnings.push(crate::service::helpers::skipped_text_warning(
+                    result.unread_files,
+                ));
+            }
+            if result.budget_exhausted {
+                warnings.push(crate::service::helpers::scan_budget_warning());
+            }
             items.extend(result.items);
         }
         let mut name_only_applied = false;
@@ -772,6 +784,7 @@ impl CodeService {
             &mut items,
             &mut fuzzy_items,
             &mut counts,
+            &mut warnings,
             bounded,
         ) {
             Ok(s) => s,
@@ -956,7 +969,17 @@ impl CodeService {
         //   *relative* signals only.
         let confidence = match plan.query_mode_effective.as_str() {
             "natural_language" => Confidence::Partial,
-            _ if stats.fuzzy_applied || semantic_requested || scope_skipped || scope_unindexed => {
+            _ if stats.fuzzy_applied
+                || semantic_requested
+                || scope_skipped
+                || scope_unindexed
+                || warnings.iter().any(|w| {
+                    matches!(
+                        w["code"].as_str(),
+                        Some("TEXT_FILES_SKIPPED" | "LIVE_SCAN_TRUNCATED")
+                    )
+                }) =>
+            {
                 Confidence::Partial
             }
             _ => {
@@ -1068,6 +1091,7 @@ impl CodeService {
         items: &mut Vec<Value>,
         fuzzy_items: &mut Vec<Value>,
         counts: &mut SearchCounts,
+        warnings: &mut Vec<Value>,
         bounded: bool,
     ) -> Result<LexicalStats, ToolError> {
         let mut more_file_hits_exist = false;
@@ -1085,6 +1109,7 @@ impl CodeService {
                 items,
                 fuzzy_items,
                 counts,
+                warnings,
                 bounded,
             )?;
             more_file_hits_exist = stats.more_file_hits;

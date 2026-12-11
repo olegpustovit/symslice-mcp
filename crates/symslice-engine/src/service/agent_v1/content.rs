@@ -199,6 +199,7 @@ impl CodeService {
                 return Ok(err_item("READ_FAILED", &format!("read {path}: {e}")));
             }
         };
+        crate::rpc::record_reply_source(&root, path, source.as_bytes(), None);
         *raw_bytes += source.len() as u64;
         let (source, sections) = symslice_retrieval::sections::extract_section_view(path, source);
         let target = sections.into_iter().find(|s| {

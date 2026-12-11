@@ -149,6 +149,7 @@ impl CodeService {
         let raw_bytes = content.len() as u64;
         let timer = MetaBuilder::new(raw_bytes);
         let hash = blake3::hash(content.as_bytes());
+        crate::rpc::record_reply_source(&root, &file_path, content.as_bytes(), Some(hash));
         let drift = store
             .file_content_hash(&file_path)?
             .is_some_and(|indexed| hash.to_hex().as_str() != indexed);
@@ -291,6 +292,12 @@ impl CodeService {
         let (source, _) = read_source(&record.root_path, &record.file_path)
             .map_err(|error| source_read_error(&record.file_path, error))?;
         let file_hash = blake3::hash(source.as_bytes());
+        crate::rpc::record_reply_source(
+            &record.root_path,
+            &record.file_path,
+            source.as_bytes(),
+            Some(file_hash),
+        );
         let drift = file_hash.to_hex().as_str() != record.file_hash;
         drop(freshness);
         let stale_id = || {

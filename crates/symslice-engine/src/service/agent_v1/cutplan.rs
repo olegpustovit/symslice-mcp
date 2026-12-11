@@ -157,7 +157,7 @@ fn freeze_envelope(value: &mut Value) {
 
 // ── search adapter ──────────────────────────────────────────────────────────
 
-fn markdown_scope(scope: Option<&str>) -> bool {
+pub(super) fn markdown_scope(scope: Option<&str>) -> bool {
     scope.is_some_and(|scope| {
         let scope = scope.to_ascii_lowercase();
         scope.ends_with(".md") || scope.ends_with(".markdown")

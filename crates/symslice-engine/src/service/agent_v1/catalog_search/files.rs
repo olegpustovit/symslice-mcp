@@ -80,7 +80,7 @@ pub(in crate::service) struct FileTextSearchResult {
     pub files_scanned: usize,
     pub skipped_code: bool,
     pub budget_exhausted: bool,
-    pub files_total: usize,
+    pub files_total: Option<usize>,
     pub unread_files: usize,
 }
 
@@ -203,6 +203,10 @@ impl CodeService {
         let now = std::time::SystemTime::now();
         for entry in build_walker(root).flatten() {
             crate::rpc::check_cancelled()?;
+            if crate::rpc::scan_deadline_near() {
+                budget_exhausted = true;
+                break;
+            }
             if !entry.file_type().is_some_and(|ft| ft.is_file()) {
                 continue;
             }
@@ -234,7 +238,7 @@ impl CodeService {
             files.push((priority, rel));
         }
         files.sort_unstable();
-        let files_total = files.len();
+        let files_total = (!budget_exhausted).then_some(files.len());
 
         // A huge tree answers with what a soft budget found (marked truncated) instead of
         // running into the request deadline with nothing.
@@ -245,16 +249,15 @@ impl CodeService {
         let budget = TEXT_SCAN_BUDGET;
         for (_, rel) in files {
             crate::rpc::check_cancelled()?;
-            if started.elapsed() >= budget {
-                more_file_hits = true;
+            if started.elapsed() >= budget || crate::rpc::scan_deadline_near() {
                 budget_exhausted = true;
                 break;
             }
             let source = read_source_limited(root, &rel, MAX_TEXT_FILE_BYTES).ok();
-            unread_files += usize::from(source.is_none());
             let Some((content, _)) = source.filter(|(text, _)| {
                 !text.as_bytes()[..text.len().min(BINARY_SNIFF_BYTES)].contains(&0)
             }) else {
+                unread_files += 1;
                 skipped_code |= !symslice_language_support::is_non_code_reference_path(&rel)
                     && self
                         .indexer()
@@ -270,6 +273,10 @@ impl CodeService {
             for (idx, line) in lines.iter().enumerate() {
                 if idx % 256 == 0 {
                     crate::rpc::check_cancelled()?;
+                    if started.elapsed() >= budget || crate::rpc::scan_deadline_near() {
+                        budget_exhausted = true;
+                        break;
+                    }
                 }
                 let Some(found) = regex.find(line) else {
                     continue;
@@ -289,13 +296,16 @@ impl CodeService {
             if file_hits > 0 {
                 files_with_matches += 1;
             }
+            if budget_exhausted {
+                break;
+            }
         }
 
         Ok(FileTextSearchResult {
             items,
             total_matches,
             files_with_matches,
-            more_file_hits,
+            more_file_hits: more_file_hits || budget_exhausted,
             bytes_scanned,
             files_scanned,
             skipped_code,

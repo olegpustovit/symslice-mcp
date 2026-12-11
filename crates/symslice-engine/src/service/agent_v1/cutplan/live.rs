@@ -169,14 +169,20 @@ fn search(
     let mut warnings: Vec<_> = args
         .scope
         .as_deref()
-        .filter(|_| !found.budget_exhausted && found.files_total == 0)
+        .filter(|_| found.files_total == Some(0))
         .map(crate::service::helpers::unknown_scope_warning)
         .into_iter()
         .collect();
     if found.skipped_code {
         warnings.push(crate::service::helpers::skipped_warning());
-    } else if !enclosing_symbols && found.unread_files > 0 {
-        warnings.push(json!({"code":"TEXT_FILES_SKIPPED", "message":"Some paths could not be scanned as text.", "files":found.unread_files}));
+    }
+    if found.unread_files > 0
+        && (super::markdown_scope(args.scope.as_deref())
+            || !enclosing_symbols && !found.skipped_code)
+    {
+        warnings.push(crate::service::helpers::skipped_text_warning(
+            found.unread_files,
+        ));
     }
     let mut data = json!({"items": items, "total_matches": found.total_matches, "total_files_with_matches": found.files_with_matches});
     if found.more_file_hits {
@@ -185,7 +191,7 @@ fn search(
     if found.budget_exhausted {
         data["scan"] =
             json!({"files_scanned":found.files_scanned, "files_total":found.files_total});
-        warnings.push(json!({"code":"LIVE_SCAN_TRUNCATED", "message":"Live scan reached its time budget. Narrow the scope or retry after indexing."}));
+        warnings.push(crate::service::helpers::scan_budget_warning());
     }
     Ok((data, warnings))
 }
@@ -203,12 +209,14 @@ pub(super) fn extend_search(
         .map(std::mem::take)
         .unwrap_or_default();
     let found = !hits.is_empty();
+    let mut empty = true;
     if let Some(items) = response["data"]["items"].as_array_mut() {
-        if args.query.split_whitespace().nth(1).is_some() {
-            items.splice(..0, hits);
-        } else {
+        if has_declared_prefix(items, args.query.trim()) {
             items.extend(hits);
+        } else {
+            items.splice(..0, hits);
         }
+        empty = items.is_empty();
     }
     let scanned_scope = !notices
         .iter()
@@ -236,6 +244,15 @@ pub(super) fn extend_search(
             response,
             json!({"code":"TEXT_MATCHES", "message":"Fallback matches are literal lines from current files."}),
         );
+    } else if empty
+        && scanned_scope
+        && !response["warnings"].as_array().is_some_and(|warnings| {
+            warnings
+                .iter()
+                .any(|w| w["code"] == "NO_MATCH" || w == "NO_MATCH")
+        })
+    {
+        push(response, json!({"code":"NO_MATCH"}));
     }
     for key in ["scan", "truncated"] {
         if let Some(value) = text.get(key) {
@@ -243,6 +260,29 @@ pub(super) fn extend_search(
         }
     }
     Ok(())
+}
+
+fn has_declared_prefix(items: &[Value], query: &str) -> bool {
+    if query.split_whitespace().nth(1).is_some() {
+        return false;
+    }
+    let mut folded = None;
+    items.iter().any(|hit| {
+        let Some(name) = hit.pointer("/ref/title").and_then(Value::as_str) else {
+            return false;
+        };
+        if query.is_ascii() && name.is_ascii() {
+            return name
+                .get(..query.len())
+                .is_some_and(|prefix| prefix.eq_ignore_ascii_case(query));
+        }
+        folded
+            .get_or_insert_with(|| {
+                regex::Regex::new(&format!(r"(?i:\A{})", regex::escape(query))).ok()
+            })
+            .as_ref()
+            .is_some_and(|pattern| pattern.is_match(name))
+    })
 }
 
 /// Whole-word mentions of a ref's name in current files, each with its enclosing symbol:
@@ -391,7 +431,10 @@ fn current_source(root: &Path, rel: &str) -> Result<String, ToolError> {
         ));
     }
     symslice_storage::source_file::read_source(root, rel)
-        .map(|(source, _)| source)
+        .map(|(source, _)| {
+            crate::rpc::record_reply_source(root, rel, source.as_bytes(), None);
+            source
+        })
         .map_err(|error| crate::service::code_tools::source_read_error(rel, error))
 }
 
