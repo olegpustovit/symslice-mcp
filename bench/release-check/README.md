@@ -33,6 +33,12 @@ The [release ladder](../results/1ff2fdc734f11b7a5606453981ebd0cd3bce9d02.json) u
 
 A [control rerun](ladder-control.json) used the byte-identical baseline binary and the same ladder configuration. Its Kubernetes cold ingest took 166.59 s, so the historical 86.64 s result did not reproduce. The candidate still exceeded the control on Kubernetes edit visibility (0.194 → 0.264 s) and exact-search median (0.51 → 0.65 ms). The historical gate remains open. See [comparison.json](comparison.json) for every threshold miss against each baseline.
 
+### Final release candidate A/B
+
+The release builds of `0e470e3` and `6a44d01` ran on Django and ripgrep with three paired trials per repository, alternating which build ran first. No metric was more than 10% slower in all three pairs.
+
+The ladder's median-based gate flagged sub-millisecond p95s for Django health, impact, reads and references, and for ripgrep impact and reads. It also flagged Django edit visibility (51 → 61 ms), ripgrep natural-language search p95 (9 → 13 ms), and ripgrep cold indexing (0.631 → 0.703 s).
+
 ## Reproduction
 
 Clone the public origins and check out the commits listed in `breadth.json` under `~/scratch/symslice-perf-repos`, or pass `--repos`. The ripgrep fixture also needs its `13.0.0` tag for the client check. The client script uses local sign-ins when available and copies only their credentials into temporary private folders for the run.

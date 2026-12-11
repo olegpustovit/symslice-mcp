@@ -4,19 +4,30 @@
 
 ### Changed
 
-- The MCP server is a small blocking stdio loop (rmcp, tokio, jsonschema and clap removed). It negotiates the
-  protocol version, sends short usage instructions, honours `notifications/cancelled`, and its per-tool deadlines
-  cover queue wait and run time and cancel the timed-out work.
-- No setup step: with no `--workspace`, the workspace is the client's MCP root, else the nearest git root above the
-  start folder; git worktrees get separate indexes. The index builds in the background at connect; until it is
-  ready, `search`, `outline view=file` and `read` answer from the current files and mark it with
-  `"index": "building"`, and `references`, `impact`, `health` and `outline view=repo` wait for it.
+- The MCP server uses blocking stdio (rmcp, tokio, jsonschema and clap removed), negotiates the protocol
+  version and sends short usage instructions. Heavy scans and analyses stop cooperatively on cancellation
+  or a deadline. Separate worker pools keep cheap calls responsive, and heavy calls that expire in the queue
+  return `BUSY` with a retry hint.
+- With no `--workspace`, the server takes the workspace from the client's MCP root or detects it from the
+  start folder. Git worktrees get separate indexes. The index builds in the background at connect. Search,
+  outlines, reads, references and impact can use current files while it builds. Live scans cut short by their
+  time budget report `LIVE_SCAN_TRUNCATED`, partial confidence and file counts.
 - `install.sh` registers the binary with Claude Code and Codex by absolute path (`SYMSLICE_NO_REGISTER=1` skips it).
 - Tool argument checks are hand-written against `tools.json`; legacy internal tools no longer expand shorthand
   ref strings into objects. All CLI subcommands and flags are kept.
 
-- Exact search uses indexed symbol names. Natural-language search uses bundled Potion code embeddings and can blend source-text matches for short questions.
+- Keyword search checks exact declarations first and falls back to literal text when there is no exact hit.
+  Name and literal matches use Unicode simple case folding. Natural-language search uses bundled Potion code
+  embeddings and can blend source-text matches for short questions.
+- Tool paths are normalized within the workspace. Scope globs are anchored at the workspace root, and scopes
+  that match no files return an explicit warning. Markdown scopes can search current files.
 - Tool replies group paths and use compact rows. Repeat reads and file outlines can point to an earlier reply on the same connection. Pass `fresh=true` for a complete reply or `diagnostics=true` for detailed metadata.
+- By default, reads over 6 KB return a truncated preview with available signatures and docstrings, an outline
+  and a follow-up call. Reads honor explicit `max_tokens`, and partial batches identify missing refs.
+- Large replies are paged under the stdio byte cap. `LIMIT_CAPPED` marks capped replies and argument limits.
+  Reply cursors check source content hashes and return `STALE_REPLY_CURSOR` after a source edit.
+- Health analyses run in the background with bounded memory. Concurrent work and result sizes are limited
+  to bound memory use during heavy requests.
 - Symbol references and impact use indexed syntax and import evidence. Ambiguous and lexical matches remain distinguishable from resolved references.
 - Initial builds stage their writes before publication. Watcher edits reconcile through the same writer, and processes sharing an index coordinate creation and updates.
 - The index schema changed. Symslice refreshes existing indexes from the workspace automatically.
@@ -26,10 +37,15 @@
 - Reads and outlines check indexed source against current files.
 - MCP only dispatches the six advertised tools and keeps the connection open after malformed UTF-8 input.
 - Cancelled or timed-out replies cannot seed unchanged-content stubs.
-- Invalid regex and read ranges return actionable errors. Search warns when files in its scope were skipped.
+- Invalid regex, scope globs and read ranges return actionable errors. Search, references and impact warn
+  when skipped files could affect the result. The watcher removes stale symbols when a tracked file becomes
+  invalid UTF-8.
 - Python member calls through import aliases preserve their original type and module. C declarations are excluded from uses.
-- Stdio rejects oversized request lines and briefly drains pending replies when stdin closes. Automatic workspace selection requires a project marker when the client supplies no root.
-- An unusable index directory is reported by path. Search, file outlines and reads can continue using live files.
+- Stdio rejects oversized request lines and briefly drains pending replies when stdin closes. Automatic workspace
+  selection rejects broad roots such as the home directory, including roots supplied by clients, and requires
+  a project marker for a non-Git start directory.
+- An unusable index directory is reported by path, and fallback answers are labeled as live. Index builds retry
+  with backoff after a disk-full failure so indexing can recover once space is available.
 
 ## v0.2.0 — 2026-10-23
 
