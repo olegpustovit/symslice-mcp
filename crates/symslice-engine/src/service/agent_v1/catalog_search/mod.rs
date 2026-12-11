@@ -668,11 +668,12 @@ impl CodeService {
             .search_generation
             .then(|| generation(code_store.as_ref(), doc_store.as_ref()))
             .flatten();
+        let use_exact_lane = args.exact_names == Some(true) && !args.fuzzy.unwrap_or(false);
+        let mut indexed_declaration = false;
         if let Some(store) = code_store.as_ref()
             && plan.query_mode_effective == "keyword"
             && plan.flags.want_symbol
-            && args.exact_names == Some(true)
-            && !args.fuzzy.unwrap_or(false)
+            && args.exact_names.is_some()
             && ranking::identifier(&args.query)
             && plan.output_mode == "items"
         {
@@ -694,11 +695,13 @@ impl CodeService {
                     Box::new(move |name| folded.is_match(name)),
                 )?;
             }
-            if !rows.is_empty()
-                || query.contains(['_', '.', ':'])
-                || query
-                    .chars()
-                    .any(|c| c.is_uppercase() || c.is_ascii_digit())
+            indexed_declaration = !rows.is_empty();
+            if use_exact_lane
+                && (indexed_declaration
+                    || query.contains(['_', '.', ':'])
+                    || query
+                        .chars()
+                        .any(|c| c.is_uppercase() || c.is_ascii_digit()))
             {
                 let mut hits: Vec<_> = rows
                     .iter()
@@ -1010,6 +1013,14 @@ impl CodeService {
             Vec::new()
         };
         let mut response = format_output(self, &fmt_ctx, items, &timer, warnings, extra)?;
+        if indexed_declaration
+            && response["data"]["items"]
+                .as_array()
+                .is_some_and(|hits| !hits.is_empty())
+        {
+            // FTS can rank an existing exact declaration outside its result set.
+            response["_indexed_declaration"] = json!(true);
+        }
         if !neighbors.is_empty() {
             response["data"]["neighbors"] = json!(neighbors);
         }

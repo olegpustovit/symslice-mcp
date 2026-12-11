@@ -85,6 +85,39 @@ fn round5_lexical_declarations_also_skip_the_literal_lane() {
 }
 
 #[test]
+fn round5_declaration_excluded_by_fts_ranking_still_skips_the_literal_lane() {
+    let (tmp, service) = fixture();
+    let root = tmp.path().join("repo");
+    let mut source = "class URLResolver: pass\n".to_owned();
+    for i in 0..100 {
+        source.push_str(&format!(
+            "\ndef url_resolver_{i}():\n    return 'url resolver url resolver'\n"
+        ));
+    }
+    std::fs::write(root.join("urls.py"), source).unwrap();
+    service
+        .dispatch(
+            "ingest_sources",
+            json!({"path": root,"domains":"code","incremental":true}),
+        )
+        .unwrap();
+    let budget = &crate::service::agent_v1::catalog_search::TEXT_SCAN_TEST_BUDGET;
+    let old = budget.replace(std::time::Duration::ZERO);
+    let response = search(
+        &service,
+        json!({"query":"URLResolver", "exact_names":false, "compact":false}),
+    );
+    budget.set(old);
+    assert!(
+        response["data"]["items"][0]["ref"]["title"]
+            .as_str()
+            .is_some_and(|name| name.starts_with("url_resolver_")),
+        "{response}"
+    );
+    assert!(!response["data"]["scan"].is_object(), "{response}");
+}
+
+#[test]
 fn round5_declarations_do_not_enter_the_literal_lane() {
     let (_tmp, service) = fixture();
     let budget = &crate::service::agent_v1::catalog_search::TEXT_SCAN_TEST_BUDGET;
