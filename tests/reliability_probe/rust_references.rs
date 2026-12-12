@@ -383,3 +383,40 @@ fn rust_integer_receivers_preserve_primitive_owner_identity() {
         "{response}"
     );
 }
+
+#[test]
+fn rust_follows_standard_arc_clone_and_typed_fields() {
+    let env = build_env_from(
+        false,
+        &[(
+            "src/lib.rs",
+            r#"use std::sync::Arc;
+struct Reader;
+impl Reader {
+    fn new() -> Self { Self }
+    fn wait(&self) {}
+}
+struct Wrapper { inner: Arc<Reader> }
+impl Wrapper { fn poll(&self) { self.inner.wait(); } }
+fn run() {
+    let shared = Arc::new(Reader::new());
+    let copy = shared.clone();
+    move || copy.wait();
+}
+mod custom {
+    struct Arc(super::Reader);
+    impl Arc { fn new(value: super::Reader) -> Self { Self(value) } fn wait(&self) {} }
+    fn run() { Arc::new(super::Reader::new()).wait(); }
+}
+"#,
+        )],
+    );
+    let refs = env
+        .call("references", json!({"ref":"src/lib.rs:5"}))
+        .unwrap();
+    assert_eq!(
+        reference_rows(&refs, "files"),
+        owned(&[("src/lib.rs", 8), ("src/lib.rs", 12)]),
+        "{refs}"
+    );
+}

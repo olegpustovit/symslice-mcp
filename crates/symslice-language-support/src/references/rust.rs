@@ -209,7 +209,11 @@ fn local_type(walk: &Walk<'_>, receiver: Node<'_>, up: &[Node<'_>]) -> Option<(S
     for (index, scope) in up.iter().copied().enumerate().rev() {
         let binding = match scope.kind() {
             "block" => {
-                let mut statement = child.prev_named_sibling();
+                let mut nested = child;
+                while nested.parent()? != scope {
+                    nested = nested.parent()?;
+                }
+                let mut statement = nested.prev_named_sibling();
                 let mut binding = None;
                 while let Some(previous) = statement {
                     if previous.kind() == "let_declaration" && binds(walk, previous, name) {
@@ -438,7 +442,12 @@ fn receiver_type(walk: &Walk<'_>, mut ty: Node<'_>, up: &[Node<'_>]) -> Option<S
             .map(|path| format!("@{path}"));
     }
     if ty.kind() == "generic_type" {
-        ty = ty.child_by_field_name("type")?;
+        let base = ty.child_by_field_name("type")?;
+        if std_arc(walk, base, up) {
+            let inner = ty.child_by_field_name("type_arguments")?.named_child(0)?;
+            return receiver_type(walk, inner, up).map(|path| format!("{path}|^arc"));
+        }
+        ty = base;
     }
     if matches!(ty.kind(), "type_identifier" | "identifier") {
         let name = walk.text(ty);
@@ -526,6 +535,15 @@ fn value_type(walk: &Walk<'_>, mut value: Node<'_>, up: &[Node<'_>]) -> Option<(
                 let name = walk.text(function.child_by_field_name("name")?);
                 let path = function.child_by_field_name("path")?;
                 if name == "new" {
+                    if std_arc(walk, path, up) {
+                        let args = value.child_by_field_name("arguments")?;
+                        let argument = args.named_child(0)?;
+                        if args.named_child_count() != 1 || argument.kind() == "identifier" {
+                            return None;
+                        }
+                        let (owner, constructor) = value_type(walk, argument, up)?;
+                        return Some((format!("{owner}|^arc"), constructor));
+                    }
                     return receiver_type(walk, path, up).map(|path| (path, true));
                 }
                 return scoped_owner(walk, path, up)
@@ -535,6 +553,12 @@ fn value_type(walk: &Walk<'_>, mut value: Node<'_>, up: &[Node<'_>]) -> Option<(
                 let name = walk.text(function.child_by_field_name("field")?);
                 let (owner, constructor) =
                     receiver_value(walk, function.child_by_field_name("value")?, up)?;
+                if name == "clone"
+                    && owner.ends_with("|^arc")
+                    && value.child_by_field_name("arguments")?.named_child_count() == 0
+                {
+                    return Some((owner, constructor));
+                }
                 return Some((format!("{owner}|!{name}"), constructor));
             }
             return None;
@@ -542,6 +566,21 @@ fn value_type(walk: &Walk<'_>, mut value: Node<'_>, up: &[Node<'_>]) -> Option<(
         _ => return None,
     };
     type_path(walk, path, up).map(|path| (path, constructor))
+}
+
+fn std_arc(walk: &Walk<'_>, path: Node<'_>, up: &[Node<'_>]) -> bool {
+    if type_path(walk, path, up).as_deref() != Some("self::std::sync::Arc") {
+        return false;
+    }
+    !up.iter().copied().any(|scope| {
+        matches!(scope.kind(), "source_file" | "declaration_list" | "block")
+            && (scoped_import(walk, scope, "std") != Some(None)
+                || scope.named_children(&mut scope.walk()).any(|child| {
+                    child
+                        .child_by_field_name("name")
+                        .is_some_and(|name| walk.text(name) == "std")
+                }))
+    })
 }
 
 fn type_path(walk: &Walk<'_>, mut node: Node<'_>, up: &[Node<'_>]) -> Option<String> {

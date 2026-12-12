@@ -180,8 +180,11 @@ impl Resolver<'_> {
             }
         }
         let mut explicit_trait = None;
+        let mut deref_arc = false;
         for part in parts {
-            if let Some(path) = part.strip_prefix('@') {
+            if part == "^arc" {
+                deref_arc = true;
+            } else if let Some(path) = part.strip_prefix('@') {
                 explicit_trait = self.rust_reexport_owner(file, path)?;
                 if explicit_trait.is_none() {
                     return Ok(None);
@@ -190,15 +193,45 @@ impl Resolver<'_> {
                 let Some(result) = self.rust_result_type(file, &owner, method)? else {
                     return Ok(None);
                 };
-                owner = result;
+                (owner, deref_arc) = split_arc(result);
             } else {
                 let Some(field_type) = self.rust_field_type(&owner, part)? else {
                     return Ok(None);
                 };
-                owner = field_type;
+                (owner, deref_arc) = split_arc(field_type);
             }
         }
         let implementations = self.rust_impls(&owner, self.name, explicit_trait.as_deref())?;
+        if deref_arc {
+            // Common wrapper trait methods can dispatch on Arc itself.
+            if matches!(
+                self.name,
+                "clone"
+                    | "clone_from"
+                    | "as_ref"
+                    | "borrow"
+                    | "deref"
+                    | "fmt"
+                    | "hash"
+                    | "eq"
+                    | "ne"
+                    | "cmp"
+                    | "partial_cmp"
+                    | "lt"
+                    | "le"
+                    | "gt"
+                    | "ge"
+                    | "into"
+                    | "into_future"
+                    | "drop"
+            ) {
+                return Ok(None);
+            }
+            return Ok(match implementations.as_slice() {
+                [only] if only.specifier.is_none() => only.enclosing.clone(),
+                _ => None,
+            });
+        }
         match implementations.as_slice() {
             [only] => return Ok(only.enclosing.clone()),
             [] if mode == ref_flags::RUST_SCOPED_CALL
@@ -271,7 +304,7 @@ impl Resolver<'_> {
                 .map(|ty| (file, ty))
         });
         match (types.next(), types.next()) {
-            (Some((file, ty)), None) => self.rust_reexport_owner(file, &ty),
+            (Some((file, ty)), None) => self.rust_reexport_type(file, ty),
             _ => Ok(None),
         }
     }
@@ -297,7 +330,17 @@ impl Resolver<'_> {
         else {
             return Ok(None);
         };
-        self.rust_reexport_owner(file, &path)
+        self.rust_reexport_type(file, path)
+    }
+
+    fn rust_reexport_type(&self, file: &str, ty: String) -> anyhow::Result<Option<String>> {
+        let (owner, arc) = split_arc(ty);
+        Ok(self.rust_reexport_owner(file, &owner)?.map(|mut owner| {
+            if arc {
+                owner.push_str("|^arc");
+            }
+            owner
+        }))
     }
 
     fn rust_reexport_owner(&self, caller: &str, initial: &str) -> anyhow::Result<Option<String>> {
@@ -493,6 +536,14 @@ impl Resolver<'_> {
         }
         Ok(matches)
     }
+}
+
+fn split_arc(mut owner: String) -> (String, bool) {
+    let arc = owner.ends_with("|^arc");
+    while owner.ends_with("|^arc") {
+        owner.truncate(owner.len() - 5);
+    }
+    (owner, arc)
 }
 
 fn member_key(owner: &str, member: &str) -> String {

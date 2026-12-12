@@ -428,7 +428,7 @@ fn refs_and_impact_print_bound_and_unbound_source_rows() {
     let output = fixture.run(&["refs", "a.py::helper"]);
     assert_eq!(output.status.code(), Some(0), "{output:?}");
     let rendered = String::from_utf8_lossy(&output.stdout);
-    let (bound, residual) = rendered.split_once("## unbound text mentions\n").unwrap();
+    let (bound, residual) = rendered.split_once("## likely calls (unbound)\n").unwrap();
     assert!(
         bound.starts_with("1 bound call sites in 1 files;"),
         "{bound}"
@@ -443,19 +443,25 @@ fn refs_and_impact_print_bound_and_unbound_source_rows() {
         "{bound}"
     );
     assert!(
-        residual.contains("c.py:5: return x.helper()\n"),
+        residual.contains(
+            "c.py
+  L5: return x.helper()\n"
+        ),
         "{residual}"
     );
     assert!(
-        residual.contains("pkg/orphan.py:2: helper()\n"),
+        residual.contains(
+            "pkg/orphan.py
+  L2: helper()\n"
+        ),
         "{residual}"
     );
     assert!(
-        residual.contains("pkg/orphan.py:3: # helper() [comment]\n"),
+        residual.contains("  L3: # helper() [comment]\n"),
         "{residual}"
     );
     assert!(
-        residual.contains("pkg/orphan.py:4: return 'helper' [string]\n"),
+        residual.contains("  L4: return 'helper' [string]\n"),
         "{residual}"
     );
     assert!(!rendered.contains("build/ignored.py"), "{rendered}");
@@ -468,15 +474,15 @@ fn refs_and_impact_print_bound_and_unbound_source_rows() {
     assert!(impact.ends_with(rendered.as_ref()), "{impact}");
 
     std::fs::write(fixture.workspace.join("extra.py"), "# helper\n".repeat(45)).unwrap();
-    let capped = fixture.stdout(&["refs", "a.py::helper"], 0);
-    assert!(
-        capped.contains("40 unbound text mentions listed"),
-        "{capped}"
-    );
-    assert!(capped.contains("more in "), "{capped}");
+    let collapsed = fixture.stdout(&["refs", "a.py::helper"], 0);
+    assert!(collapsed.contains("extra.py: 45 comment"), "{collapsed}");
     let all = fixture.stdout(&["refs", "--all", "a.py::helper"], 0);
-    assert!(all.contains("extra.py:45: # helper [comment]"), "{all}");
-    assert!(!all.contains("more in "), "{all}");
+    assert!(all.contains("  L45: # helper [comment]"), "{all}");
+    let many = format!("import a\n{}", "x.helper()\n".repeat(405));
+    std::fs::write(fixture.workspace.join("many.py"), many).unwrap();
+    let capped = fixture.stdout(&["refs", "a.py::helper"], 0);
+    assert!(capped.contains("  L200: x.helper()"), "{capped}");
+    assert!(capped.contains("(use symslice refs --all)"), "{capped}");
 }
 
 #[test]

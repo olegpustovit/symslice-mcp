@@ -1316,7 +1316,10 @@ fn references_resolve_homonyms_aliases_shadowing_and_same_file_callers() {
         residual["refs/text.py"][0],
         json!([1, "# helper() [comment]"])
     );
-    assert_eq!(residual["refs/beta.py"][0], json!([1, "def helper():"]));
+    assert_eq!(
+        residual["refs/beta.py"][0],
+        json!([1, "def helper(): [definition]"])
+    );
 }
 
 #[test]

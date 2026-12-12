@@ -107,9 +107,13 @@ fn no_result(tool: &str, args: &Value, answer: &Value) -> bool {
         }
         "references" if args["scope"].is_null() => {
             data["name_only_count"].is_null()
-                && data["text_matches"]["residual"]
-                    .as_object()
-                    .is_none_or(serde_json::Map::is_empty)
+                && ["residual", "likely_calls", "other_counts"]
+                    .iter()
+                    .all(|key| {
+                        data["text_matches"][key]
+                            .as_object()
+                            .is_none_or(serde_json::Map::is_empty)
+                    })
                 && ["files", "ambiguous", "weak"]
                     .iter()
                     .all(|key| data[key].as_object().is_none_or(serde_json::Map::is_empty))

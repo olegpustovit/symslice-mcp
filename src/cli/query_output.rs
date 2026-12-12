@@ -87,18 +87,42 @@ fn references(out: &mut String, data: &Value, root: Option<&Path>) {
         let _ = writeln!(out, "overrides:");
         reference_rows(out, &data["overrides"], root);
     }
-    if let Some(groups) = data["text_matches"]["residual"].as_object() {
-        if !groups.is_empty() {
-            let _ = writeln!(out, "## unbound text mentions");
-            for (file, rows) in groups {
-                for row in rows.as_array().into_iter().flatten() {
-                    let line = row[0].as_u64().unwrap_or_default();
-                    let _ = writeln!(out, "{file}:{line}: {}", text(&row[1]));
-                }
-            }
+    let matches = &data["text_matches"];
+    text_rows(out, "likely calls (unbound)", &matches["likely_calls"]);
+    text_rows(out, "other mentions", &matches["residual"]);
+    if let Some(counts) = matches["other_counts"]
+        .as_object()
+        .filter(|counts| !counts.is_empty())
+    {
+        let _ = writeln!(
+            out,
+            "## other mentions summarized by file (use symslice refs --all)"
+        );
+        for (file, tags) in counts {
+            let tags = tags
+                .as_object()
+                .into_iter()
+                .flatten()
+                .map(|(tag, count)| format!("{count} {tag}"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let _ = writeln!(out, "{file}: {tags}");
         }
-        if let Some(overflow) = data["text_matches"]["residual_overflow"].as_str() {
-            let _ = writeln!(out, "{overflow} (use symslice refs --all)");
+    }
+    if let Some(overflow) = matches["residual_overflow"].as_str() {
+        let _ = writeln!(out, "{overflow} (use symslice refs --all)");
+    }
+}
+
+fn text_rows(out: &mut String, title: &str, groups: &Value) {
+    let Some(groups) = groups.as_object().filter(|groups| !groups.is_empty()) else {
+        return;
+    };
+    let _ = writeln!(out, "## {title}");
+    for (file, rows) in groups {
+        let _ = writeln!(out, "{file}");
+        for row in rows.as_array().into_iter().flatten() {
+            let _ = writeln!(out, "  L{}: {}", row[0], text(&row[1]));
         }
     }
 }
