@@ -171,15 +171,12 @@ pub(crate) fn script_show(
     root: &Path,
     args: Value,
 ) -> anyhow::Result<Value> {
-    let target = &args["targets"];
-    let targets = match target.as_str() {
-        Some(_) => vec![target],
-        None => target
-            .as_array()
-            .ok_or_else(|| anyhow::anyhow!("show expects a target or target array"))?
-            .iter()
-            .collect(),
-    };
+    let keys = ["targets", "path", "paths"];
+    anyhow::ensure!(
+        keys.iter().any(|key| !args[key].is_null()),
+        "show expects a target or target array"
+    );
+    let targets = super::grep::code::operands(&args, &keys)?;
     let index = Spans::scoped(root);
     let engine = Engine {
         existing: Some(service),
@@ -190,10 +187,7 @@ pub(crate) fn script_show(
     let mut bytes = 0;
     for target in targets {
         anyhow::ensure!(!crate::rpc::request_stopped(), "Show cancelled");
-        let target = target
-            .as_str()
-            .ok_or_else(|| anyhow::anyhow!("show targets must be strings"))?;
-        let blocks = resolve(target, root, &index, &engine).map_err(anyhow::Error::msg)?;
+        let blocks = resolve(&target, root, &index, &engine).map_err(anyhow::Error::msg)?;
         for block in blocks {
             anyhow::ensure!(
                 super::within(root, &block.path),

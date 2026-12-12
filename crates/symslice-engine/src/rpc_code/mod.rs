@@ -68,6 +68,7 @@ pub(super) fn failed(code: &str, message: &str, fix: &str) -> Value {
 
 fn run(service: &CodeService, source: &str) -> Value {
     let mut calls = Vec::new();
+    let mut warnings = Vec::new();
     let mut partial = Vec::new();
     let mut partial_bytes = 0;
     let outcome = quickjs_sys::run(
@@ -77,7 +78,7 @@ fn run(service: &CodeService, source: &str) -> Value {
         request_stopped,
         &mut |name, args| {
             let began = Instant::now();
-            let result = host_call(service, name, args);
+            let result = host_call(service, name, args, &mut warnings);
             let tool = if known(name)
                 || matches!(name, "callees" | "callers" | "grep" | "show" | "files")
             {
@@ -127,8 +128,15 @@ fn run(service: &CodeService, source: &str) -> Value {
         }["error"]
             .take();
     }
+    if !warnings.is_empty() {
+        reply["warnings"] = json!(warnings);
+    }
     if reply.get("error").is_none() {
-        return json!({"result": reply["result"].take()});
+        reply
+            .as_object_mut()
+            .expect("reply object")
+            .retain(|key, _| key == "result" || key == "warnings");
+        return reply;
     }
     // Budget the whole payload and leave room for JSON-RPC's escaped text envelope.
     let budget = LIMITS.output - 1024;
@@ -166,24 +174,72 @@ fn known(name: &str) -> bool {
     tool_definitions().iter().any(|tool| tool["name"] == name)
 }
 
-fn host_call(service: &CodeService, name: &str, args: &str) -> Result<Value, Value> {
+fn filter_options(
+    name: &str,
+    options: &mut serde_json::Map<String, Value>,
+    warnings: &mut Vec<String>,
+) {
+    // The advertised schemas expose the common options only. Preserve the full helper API here.
+    let keys = match name {
+        "grep" => "pattern i w F glob type context max path paths dir cwd",
+        "files" => "glob path paths dir cwd",
+        "show" => "targets path paths",
+        "search" => {
+            "query mode scope limit max_tokens per_file_limit fuzzy exact_names identifier_matching nl_ranking literal_text trace_frames score_gap compact diagnostics with_neighbors include_body cursor"
+        }
+        "outline" => "view path paths max_tokens",
+        "read" => "refs context_lines max_tokens full with_neighbors goal fresh",
+        "references" | "callers" => "kind ref path limit scope include_weak",
+        "callees" => "ref",
+        "impact" => "analysis ref new_name include_weak limit scope max_tokens",
+        "health" => "analysis fresh scope top_n min_confidence include_tests max_tokens",
+        _ => return,
+    };
+    options.retain(|key, _| {
+        #[cfg(test)]
+        if matches!(key.as_str(), "test_block" | "tag" | "ms") && name == "search" {
+            return true;
+        }
+        if matches!(key.as_str(), "_meta_verbose" | "diagnostics" | "source_id")
+            || keys.split_ascii_whitespace().any(|known| known == key)
+        {
+            return true;
+        }
+        if warnings.len() < 8 {
+            let short: String = key.chars().take(40).collect();
+            let warning = format!("{name}: ignored option {short:?}; known: {keys}");
+            if !warnings.contains(&warning) {
+                warnings.push(warning);
+            }
+        }
+        false
+    });
+}
+
+fn host_call(
+    service: &CodeService,
+    name: &str,
+    args: &str,
+    warnings: &mut Vec<String>,
+) -> Result<Value, Value> {
     if !known(name) && !matches!(name, "callees" | "callers" | "grep" | "show" | "files") {
         return Err(
             json!({"code":"UNKNOWN_TOOL","message":"Unknown symslice function.","fix":"Call describe for the available functions."}),
         );
     }
-    let args: Value = serde_json::from_str(args).map_err(|error: serde_json::Error| {
+    let mut args: Value = serde_json::from_str(args).map_err(|error: serde_json::Error| {
         if error.to_string().starts_with("recursion limit exceeded") {
             json!({"code":"CODE_DEPTH","message":"Tool arguments are nested too deeply.","fix":"Pass a shallower argument object."})
         } else {
             json!({"code":"INVALID_ARGUMENT","message":"Tool arguments must be valid JSON.","fix":"Pass valid JSON strings and values."})
         }
     })?;
-    if !args.is_object() {
+    let Some(options) = args.as_object_mut() else {
         return Err(
             json!({"code":"INVALID_ARGUMENT","message":"Tool arguments must be an object.","fix":"Pass the function a single argument object."}),
         );
-    }
+    };
+    filter_options(name, options, warnings);
     if request_stopped() {
         return Err(
             json!({"code":"CANCELLED","message":"Request cancelled or expired.","fix":"Retry with a smaller script."}),

@@ -516,6 +516,57 @@ fn workspace_exploration_matches_shell_flags_and_show_targets() {
 }
 
 #[test]
+fn code_helpers_accept_path_operands_and_report_ignored_options() {
+    let mut client = start_with_profile(None, "a", ToolProfile::Code);
+    fixture(&client);
+    let root = client.root().join("a");
+    std::fs::write(root.join("file.py"), "def helper(): pass\n").unwrap();
+    client.init(json!({}));
+    client.call(
+        1,
+        "code.run",
+        json!({"code":r#"
+        const s = symslice;
+        const file = s.grep('helper', {path: 'file.py'});
+        const paths = s.grep('helper', {paths:['file.py','src/lib.rs'], typo:true});
+        const directory = s.grep('helper', {dir:'src'});
+        const files = s.files({cwd:'src', hiddenn:true});
+        const shown = s.show({path:'file.py:1-1', ignored:true});
+        const outline = s.outline('file.py', {singatures:true});
+        return {file, paths, directory, files, shown, outline};
+    "#}),
+    );
+    let reply = client.reply(json!(1));
+    let wire = &reply["result"];
+    assert_eq!(wire["isError"], false, "{reply}");
+    let result = &wire["structuredContent"]["result"];
+    assert_eq!(result["file"].as_array().unwrap().len(), 1, "{reply}");
+    assert_eq!(result["file"][0]["path"], "file.py");
+    assert_eq!(result["paths"].as_array().unwrap().len(), 3, "{reply}");
+    assert_eq!(result["directory"].as_array().unwrap().len(), 2, "{reply}");
+    assert_eq!(result["files"], json!(["src/dep.rs", "src/lib.rs"]));
+    assert_eq!(result["shown"][0]["path"], "file.py");
+    assert_eq!(result["outline"]["ok"], true);
+    let warnings = wire["structuredContent"]["warnings"].as_array().unwrap();
+    assert_eq!(warnings.len(), 4, "{reply}");
+    let text = wire["content"][1]["text"].as_str().unwrap();
+    for key in ["typo", "hiddenn", "ignored", "singatures"] {
+        assert!(
+            text.contains(&format!("ignored option {key:?}; known:")),
+            "{text}"
+        );
+    }
+    client.call(
+        2,
+        "code.run",
+        json!({"code":"return symslice.grep('helper', {path:'/etc/passwd'});"}),
+    );
+    let denied = client.payload(2);
+    assert_eq!(denied["error"]["code"], "TOOL_ERROR", "{denied}");
+    client.close().unwrap();
+}
+
+#[test]
 fn code_text_preserves_numbered_bodies_and_bare_show_keeps_distinct_blocks() {
     let mut client = start_with_profile(None, "a", ToolProfile::Code);
     fixture(&client);

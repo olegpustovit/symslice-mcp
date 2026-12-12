@@ -13,15 +13,15 @@ mod graph_tests;
 const EXPLORATION: &[(&str, &str)] = &[
     (
         "grep",
-        "function grep(pattern: string, opts?: {i?: boolean; w?: boolean; F?: boolean; glob?: string | string[]; type?: string | string[]; context?: number; max?: number}): {path: string; line: number; text: string; symbol: {name: string; kind: string; lines: [number, number]} | null; matched: boolean}[];",
+        "function grep(pattern: string, opts?: {i?: boolean; w?: boolean; F?: boolean; glob?: string | string[]; type?: string | string[]; context?: number; max?: number; path?: string | string[]; paths?: string | string[]; dir?: string | string[]; cwd?: string | string[]}): {path: string; line: number; text: string; symbol: {name: string; kind: string; lines: [number, number]} | null; matched: boolean}[];",
     ),
     (
         "show",
-        "function show(targets: string | string[]): {path: string; line: number; lines: [number, number]; body: string; header: string; more: string | null}[];",
+        "function show(targets: string | string[] | {targets?: string | string[]; path?: string | string[]; paths?: string | string[]}): {path: string; line: number; lines: [number, number]; body: string; header: string; more: string | null}[];",
     ),
     (
         "files",
-        "function files(glob?: string | string[]): string[];",
+        "function files(glob?: string | string[] | {glob?: string | string[]; path?: string | string[]; paths?: string | string[]; dir?: string | string[]; cwd?: string | string[]}): string[];",
     ),
 ];
 

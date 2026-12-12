@@ -349,7 +349,7 @@ pub fn serve(
                     pending =
                         remember_fresh.and_then(|fresh| memory.prepare(&tool, fresh, &mut payload));
                     let value = if tool == "code.run" && payload.get("error").is_none() {
-                        code_result(&id, &payload["result"])
+                        code_result(&id, &payload)
                     } else {
                         tool_result(&id, &payload)
                     };
@@ -1040,19 +1040,30 @@ fn tool_result(id: &Value, payload: &Value) -> Value {
     )
 }
 
-fn code_result(id: &Value, value: &Value) -> Value {
-    let text = match value {
+fn code_result(id: &Value, payload: &Value) -> Value {
+    let text = match &payload["result"] {
         Value::String(s) => s.clone(),
         Value::Array(values) if values.iter().all(Value::is_string) => values
             .iter()
             .filter_map(Value::as_str)
             .collect::<Vec<_>>()
             .join("\n"),
-        _ => value.to_string(),
+        value => value.to_string(),
     };
+    let mut content = vec![json!({"type":"text","text":text})];
+    let mut structured = json!({"result":payload["result"]});
+    if let Some(warnings) = payload["warnings"].as_array() {
+        let text = warnings
+            .iter()
+            .filter_map(Value::as_str)
+            .collect::<Vec<_>>()
+            .join("\n");
+        content.push(json!({"type":"text","text":text}));
+        structured["warnings"] = payload["warnings"].clone();
+    }
     result(
         id,
-        json!({"content":[{"type":"text","text":text}],"structuredContent":{"result":value},"isError":false}),
+        json!({"content":content,"structuredContent":structured,"isError":false}),
     )
 }
 

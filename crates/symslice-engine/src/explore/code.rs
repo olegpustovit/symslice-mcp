@@ -29,7 +29,6 @@ impl Patterns {
 }
 
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
 struct GrepArgs {
     pattern: String,
     #[serde(default)]
@@ -76,8 +75,34 @@ fn globs(globs: Option<Patterns>) -> Vec<(String, bool)> {
         .collect()
 }
 
-fn walk(root: &Path, opts: &Opts) -> anyhow::Result<ignore::Walk> {
-    Ok(walker(opts, &[root.to_string_lossy().into_owned()])?
+pub(in crate::explore) fn operands(args: &Value, keys: &[&str]) -> anyhow::Result<Vec<String>> {
+    let mut paths = Vec::new();
+    for key in keys {
+        if let Some(value) = args.get(key).filter(|value| !value.is_null()) {
+            let values: Patterns = serde_json::from_value(value.clone())
+                .map_err(|_| anyhow::anyhow!("{key} expects a string or an array of strings"))?;
+            paths.extend(values.into_vec());
+        }
+    }
+    Ok(paths)
+}
+
+fn walk(root: &Path, opts: &Opts, operands: Vec<String>) -> anyhow::Result<ignore::Walk> {
+    let mut roots = Vec::new();
+    for operand in operands {
+        let path: std::path::PathBuf = root.join(&operand).components().collect();
+        anyhow::ensure!(
+            super::super::within(root, &path),
+            "Invalid workspace path: {operand}"
+        );
+        roots.push(path.to_string_lossy().into_owned());
+    }
+    roots.sort();
+    roots.dedup();
+    if roots.is_empty() {
+        roots.push(root.to_string_lossy().into_owned());
+    }
+    Ok(walker(opts, &roots)?
         .sort_by_file_name(|a, b| a.cmp(b))
         .build())
 }
@@ -95,7 +120,8 @@ pub(crate) fn files(root: &Path, args: Value) -> anyhow::Result<Value> {
     };
     let mut paths = Vec::new();
     let mut bytes = 0;
-    for entry in walk(root, &opts)? {
+    let operands = operands(&args, &["path", "paths", "dir", "cwd"])?;
+    for entry in walk(root, &opts, operands)? {
         anyhow::ensure!(!request_stopped(), "File listing cancelled");
         let entry = entry?;
         if entry.file_type().is_some_and(|kind| kind.is_file()) {
@@ -116,6 +142,7 @@ pub(crate) fn files(root: &Path, args: Value) -> anyhow::Result<Value> {
 }
 
 pub(crate) fn grep(root: &Path, args: Value) -> anyhow::Result<Value> {
+    let operands = operands(&args, &["path", "paths", "dir", "cwd"])?;
     let args: GrepArgs = serde_json::from_value(args)?;
     anyhow::ensure!(args.context <= 1000, "context must be at most 1000 lines");
     if args.max == Some(0) {
@@ -127,7 +154,7 @@ pub(crate) fn grep(root: &Path, args: Value) -> anyhow::Result<Value> {
     let spans = Spans::scoped(root);
     let mut hits = Vec::new();
     let mut bytes = 0;
-    for entry in walk(root, &opts)? {
+    for entry in walk(root, &opts, operands)? {
         anyhow::ensure!(!request_stopped(), "Grep cancelled");
         let entry = entry?;
         if !entry.file_type().is_some_and(|kind| kind.is_file()) {

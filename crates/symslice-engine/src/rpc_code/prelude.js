@@ -69,8 +69,8 @@
   const api = {
     call,
     grep: (pattern, options) => invoke('grep', merge('grep', '(pattern, options?)', 'pattern', s => s, pattern, options)),
-    show: targets => invoke('show', {targets}),
-    files: glob => invoke('files', {glob}),
+    show: (targets, options) => invoke('show', isPlain(targets) ? targets : {...options, targets}),
+    files: (glob, options) => invoke('files', isPlain(glob) ? glob : {...options, glob}),
   };
   for (const name of names) {
     const normalize = toolArgs[name];
