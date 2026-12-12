@@ -310,6 +310,7 @@ fn start_with_profile(explicit: Option<PathBuf>, start_in: &str, profile: ToolPr
             explicit,
             start_dir,
             profile,
+            profile == ToolProfile::Both,
         )
     });
     let (tx, output) = mpsc::channel();
@@ -402,11 +403,15 @@ fn initialize_negotiates_version_and_lists_six_tools() {
     client.send(json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"1999-01-01"}}));
     assert_eq!(client.reply(json!(1))["error"]["code"], -32600);
     client.send(json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}));
-    let names: Vec<String> = client.reply(json!(2))["result"]["tools"]
+    let reply = client.reply(json!(2));
+    let names: Vec<String> = reply["result"]["tools"]
         .as_array()
         .unwrap()
         .iter()
-        .map(|t| t["name"].as_str().unwrap().to_owned())
+        .map(|t| {
+            assert!(t.get("outputSchema").is_none());
+            t["name"].as_str().unwrap().to_owned()
+        })
         .collect();
     assert_eq!(
         names,

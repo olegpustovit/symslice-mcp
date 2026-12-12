@@ -193,7 +193,7 @@ fn code_notification_stops_an_active_host_call() {
 
 #[test]
 fn code_admission_preserves_direct_tool_capacity() {
-    let mut client = start_with_profile(None, "a", ToolProfile::Code);
+    let mut client = start_with_profile(None, "a", ToolProfile::Both);
     client.init(json!({}));
     for (id, tag) in [(1, "admission-first"), (2, "admission-second")] {
         client.call(

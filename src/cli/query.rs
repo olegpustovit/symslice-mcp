@@ -65,7 +65,10 @@ fn run_query() -> anyhow::Result<bool> {
     }
     let command = arg_string(args.remove(0))?;
     let all = command == "refs" && take_flag(&mut args, "--all");
-    let (tool, arguments) = parse(&command, args)?;
+    let (tool, mut arguments) = parse(&command, args)?;
+    if tool == "references" && (!envelope || all) {
+        arguments["include_weak"] = json!(true);
+    }
     init_tracing(LogFormat::Pretty);
     let cwd = std::env::current_dir()?.canonicalize()?;
     let config = AppConfig::load();
@@ -81,7 +84,7 @@ fn run_query() -> anyhow::Result<bool> {
     }
     let (mut rendered, mut errors) = output::render(tool, &arguments, &answer, root.as_deref());
     if tool == "impact" && answer["ok"] == true {
-        let refs_args = json!({"ref": arguments["ref"]});
+        let refs_args = json!({"ref": arguments["ref"], "include_weak": true});
         // The impact call above already refreshed the index.
         let refs = service.dispatch("references", refs_args.clone())?;
         let (rows, _) = output::render("references", &refs_args, &refs, root.as_deref());

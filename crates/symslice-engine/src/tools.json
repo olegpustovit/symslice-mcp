@@ -2,7 +2,7 @@
   {
     "name": "search",
     "capabilities_version": "v3",
-    "description": "Rank declarations by name. include_body shows the first body. Regex scans file text.",
+    "description": "Rank declarations. include_body shows top code. Regex scans text.",
     "outputSchema": {"type":"object","required":["ok"],"properties":{"ok":{"type":"boolean"},"data":{"type":"object","properties":{"rows":{"type":"array"},"files":{"type":"array"},"items":{"type":"array"},"suggestions":{"type":"array"},"cursor":{"type":"string"}}}}},
     "inputSchema": {
       "type": "object",
@@ -23,7 +23,7 @@
   {
     "name": "outline",
     "capabilities_version": "v3",
-    "description": "List declarations and line spans in a file.",
+    "description": "List file declarations and lines.",
     "outputSchema": {"type":"object","required":["ok"],"properties":{"ok":{"type":"boolean"},"data":{"type":"object","properties":{"symbols":{"type":"array"},"files":{"type":"array"},"path":{"type":"string"}}}}},
     "inputSchema": {
       "type": "object",
@@ -39,7 +39,7 @@
   {
     "name": "read",
     "capabilities_version": "v3",
-    "description": "Read named bodies or path:N-M ranges in one batch.",
+    "description": "Batch symbol bodies or path:N-M ranges.",
     "outputSchema": {"type":"object","required":["ok"],"properties":{"ok":{"type":"boolean"},"data":{"type":"object","properties":{"items":{"type":"array"},"errors":{"type":"array"}}}}},
     "inputSchema": {
       "type": "object",
@@ -60,7 +60,7 @@
   {
     "name": "references",
     "capabilities_version": "v3",
-    "description": "Find bound uses with file, line and enclosing symbol.",
+    "description": "Find bound uses and their callers.",
     "outputSchema": {"type":"object","required":["ok"],"properties":{"ok":{"type":"boolean"},"data":{"type":"object","properties":{"files":{"type":"object"},"ambiguous_count":{"type":"integer"},"follow_up":{"type":"object"}}}}},
     "inputSchema": {
       "type": "object",

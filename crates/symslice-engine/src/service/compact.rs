@@ -294,7 +294,14 @@ pub(super) fn finish_read(svc: &super::CodeService, args: &Value, value: &mut Va
             if crate::rpc::check_cancelled().is_err() {
                 break;
             }
-            if wants_preview(args, item) {
+            if args["full"] != true
+                && args["max_tokens"].is_null()
+                && args["goal"].is_null()
+                && !wants_preview(args, item)
+                && preview_symbol(item)
+            {
+                previewed = true;
+            } else if wants_preview(args, item) {
                 previewed |= preview_read(svc, item);
             }
             if let Some(fields) = item.as_object_mut() {
@@ -322,6 +329,75 @@ pub(super) fn finish_read(svc: &super::CodeService, args: &Value, value: &mut Va
     {
         crate::service::agent_v1::warnings::push(value, json!({"code":"PARTIAL_BATCH"}));
     }
+}
+
+fn preview_symbol(item: &mut Value) -> bool {
+    let Some((path, kind)) = item["id"].as_str().and_then(|id| {
+        let (path, tail) = id.split_once("::")?;
+        Some((path, tail.rsplit_once('#')?.1))
+    }) else {
+        return false;
+    };
+    if !matches!(kind, "function" | "method") || path.starts_with("section:") {
+        return false;
+    }
+    let Some(start) = item["lines"][0].as_u64() else {
+        return false;
+    };
+    let text = item["text"].as_str().unwrap_or_default();
+    if text.len() <= 800 {
+        return false;
+    }
+    let lines: Vec<_> = text.lines().collect();
+    if lines.len() < 21 {
+        return false;
+    }
+    let head = if lines.len() >= 100 {
+        lines.len().div_ceil(2)
+    } else {
+        8
+    };
+    let tail = lines.len() - 5;
+    let mut omitted = Vec::new();
+    if let Some((first, quote)) = lines.iter().take(head).enumerate().find_map(|(i, line)| {
+        let line = line.trim_start();
+        ["\"\"\"", "'''"]
+            .into_iter()
+            .find(|quote| {
+                line.strip_prefix(quote)
+                    .is_some_and(|rest| !rest.contains(quote))
+            })
+            .map(|quote| (i, quote))
+    }) && first > 0
+        && let Some(last) = lines[first + 1..]
+            .iter()
+            .position(|line| line.trim_end().ends_with(quote))
+            .map(|i| first + 1 + i)
+        && last >= first + 3
+        && last < head
+    {
+        omitted.push((first, last + 1));
+    }
+    omitted.push((head, tail));
+    let mut body = Vec::new();
+    let mut refs = Vec::new();
+    let mut next = 0;
+    for (first, last) in omitted {
+        body.extend(lines[next..first].iter().map(|line| (*line).to_owned()));
+        let (start, end) = (start + first as u64, start + last as u64 - 1);
+        body.push(format!("… lines {start}-{end} omitted …"));
+        refs.push(format!("{path}:{start}-{end}"));
+        next = last;
+    }
+    body.extend(lines[next..].iter().map(|line| (*line).to_owned()));
+    let body = body.join("\n");
+    if body.len() + 150 >= text.len() {
+        return false;
+    }
+    item["text"] = json!(body);
+    item["truncated"] = json!(true);
+    item["follow_up"] = json!({"tool":"read","args":{"refs":refs,"full":true}});
+    true
 }
 
 fn preview_read(svc: &super::CodeService, item: &mut Value) -> bool {

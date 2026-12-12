@@ -9,6 +9,7 @@ pub(super) fn run(
     root: Option<PathBuf>,
     start: PathBuf,
     profile: rpc::ToolProfile,
+    output_schema: bool,
 ) -> anyhow::Result<()> {
     rpc::serve(
         service,
@@ -17,5 +18,6 @@ pub(super) fn run(
         root,
         start,
         profile,
+        output_schema,
     )
 }

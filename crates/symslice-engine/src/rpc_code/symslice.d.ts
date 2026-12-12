@@ -1,6 +1,6 @@
 declare namespace symslice {
   type ToolReply<T> = {ok: true; data?: T; status?: string; warnings?: string[]; _meta?: {confidence?: string}};
-  // Rank declarations by name. include_body shows the first body. Regex scans file text.
+  // Rank declarations. include_body shows top code. Regex scans text.
   interface searchArgs {
     include_body?: boolean;
     mode?: "keyword" | "regex" | "nl";
@@ -17,7 +17,7 @@ declare namespace symslice {
   }
   function search(query: string, options?: Omit<searchArgs, "query">): Array<{path: string; line: number; name: string; kind: string; signature: string; ref: string; body?: string}> & ToolReply<{files?: string[]; rows?: [file: number, line: number, kind: string, name: string, signature: string, id: string, body?: string][]; items?: unknown[]; cursor?: string; truncated?: boolean}>;
   function search(args: searchArgs): Array<{path: string; line: number; name: string; kind: string; signature: string; ref: string; body?: string}> & ToolReply<{files?: string[]; rows?: [file: number, line: number, kind: string, name: string, signature: string, id: string, body?: string][]; items?: unknown[]; cursor?: string; truncated?: boolean}>;
-  // List declarations and line spans in a file.
+  // List file declarations and lines.
   interface outlineArgs {
     path?: string;
     paths?: string[];
@@ -26,7 +26,7 @@ declare namespace symslice {
   }
   function outline(path?: string, options?: Omit<outlineArgs, "path">): ToolReply<{path?: string; symbols?: [start: number, end: number, name: string, signature: string][]; files?: unknown[]}>;
   function outline(args?: outlineArgs): ToolReply<{path?: string; symbols?: [start: number, end: number, name: string, signature: string][]; files?: unknown[]}>;
-  // Read named bodies or path:N-M ranges in one batch.
+  // Batch symbol bodies or path:N-M ranges.
   interface readArgs {
     full?: boolean;
     goal?: string;
@@ -37,7 +37,7 @@ declare namespace symslice {
   }
   function read(ref: string | string[], options?: Omit<readArgs, "refs">): Array<{path?: string; line?: number; ref?: string; signature?: string; body?: string}> & ToolReply<{items?: {id?: string; path?: string; lines?: [number, number]; text?: string; signature?: string; truncated?: boolean}[]; errors?: {ref: string; code: string; message: string}[]}>;
   function read(args: readArgs): Array<{path?: string; line?: number; ref?: string; signature?: string; body?: string}> & ToolReply<{items?: {id?: string; path?: string; lines?: [number, number]; text?: string; signature?: string; truncated?: boolean}[]; errors?: {ref: string; code: string; message: string}[]}>;
-  // Find bound uses with file, line and enclosing symbol.
+  // Find bound uses and their callers.
   interface referencesArgs {
     kind?: string;
     path?: string;

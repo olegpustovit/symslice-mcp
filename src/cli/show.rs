@@ -262,7 +262,9 @@ fn in_file(
     let reference = format!("{rel}::{wanted}");
     let answer = engine
         .get()
-        .and_then(|service| service.dispatch_cli("read", json!({"refs": [reference]})))
+        .and_then(|service| {
+            service.dispatch_cli("read", json!({"refs": [reference], "full": true}))
+        })
         .map_err(|err| format!("{err:#}"))?;
     let items = engine_blocks(&answer, index.root());
     if !items.is_empty() {

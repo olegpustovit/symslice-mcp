@@ -25,6 +25,7 @@ enum Command {
     Serve {
         workspace: Option<PathBuf>,
         profile: ToolProfile,
+        output_schema: bool,
     },
     Check {
         workspace: Option<PathBuf>,
@@ -56,7 +57,7 @@ enum Command {
 }
 
 const HELP: &str = "Usage: symslice-mcp [--log-format pretty|json] [COMMAND]\n\
-  serve [--workspace PATH] [--profile tools|code|both]     Start the MCP server (default)\n\
+  serve [--workspace PATH] [--profile tools|code|both] [--output-schema]  Start the MCP server (default)\n\
   check [--workspace PATH] [--savings|--premium-gate]\n\
   self-check [--workspace PATH]\n\
   ingest PATH [--domains code|docs|auto] [--full]\n\
@@ -95,6 +96,7 @@ fn parse_args() -> anyhow::Result<Option<Args>> {
     };
     let command = match subcommand.to_str() {
         Some("serve") => Command::Serve {
+            output_schema: take_flag(&mut args, "--output-schema"),
             profile: {
                 let code = take_flag(&mut args, "--code");
                 let profile = take_option(&mut args, "--profile")?;
@@ -227,8 +229,13 @@ fn main() {
     let exit_code = match args.command.unwrap_or(Command::Serve {
         workspace: None,
         profile: ToolProfile::Direct,
+        output_schema: false,
     }) {
-        Command::Serve { workspace, profile } => match run(workspace.as_deref(), profile) {
+        Command::Serve {
+            workspace,
+            profile,
+            output_schema,
+        } => match run(workspace.as_deref(), profile, output_schema) {
             Ok(()) => 0,
             Err(error) => {
                 tracing::error!(error = %error, "symslice-mcp startup or runtime failed");
@@ -334,7 +341,7 @@ fn init_tracing(log_format: LogFormat) {
     }
 }
 
-fn run(workspace: Option<&Path>, profile: ToolProfile) -> anyhow::Result<()> {
+fn run(workspace: Option<&Path>, profile: ToolProfile, output_schema: bool) -> anyhow::Result<()> {
     let start = std::env::current_dir()?.canonicalize()?;
     let workspace = workspace
         .map(|dir| {
@@ -354,7 +361,7 @@ fn run(workspace: Option<&Path>, profile: ToolProfile) -> anyhow::Result<()> {
         "symslice-mcp starting"
     );
     let service = Arc::new(CodeService::new_for_stdio(AppConfig::load())?);
-    stdio_io::run(service, workspace, start, profile)
+    stdio_io::run(service, workspace, start, profile, output_schema)
 }
 
 fn build_service() -> anyhow::Result<CodeService> {

@@ -38,7 +38,7 @@ pub enum ToolProfile {
 }
 
 impl ToolProfile {
-    fn tools(self) -> Vec<Value> {
+    fn tools(self, output_schema: bool) -> Vec<Value> {
         let direct = if self == Self::Code {
             &[]
         } else {
@@ -49,7 +49,11 @@ impl ToolProfile {
             Self::Code => code::TOOLS.as_slice(),
             Self::Both => &code::TOOLS[..1],
         };
-        direct.iter().chain(script).map(describe_tool).collect()
+        direct
+            .iter()
+            .chain(script)
+            .map(|tool| describe_tool(tool, output_schema))
+            .collect()
     }
 
     fn instructions(self) -> &'static str {
@@ -76,7 +80,7 @@ const MAX_REPLY_BYTES: usize = 64 * 1024;
 const MAX_FRAME_BYTES: usize = 8 * 1024 * 1024;
 #[cfg(test)]
 const MAX_FRAME_BYTES: usize = 4096;
-const INSTRUCTIONS: &str = "Find declarations with search, read named bodies or line ranges, and check bound uses with references.";
+const INSTRUCTIONS: &str = "Search declarations, read bodies, and find bound uses.";
 
 pub(crate) struct Cancellation {
     stopped: AtomicBool,
@@ -279,6 +283,7 @@ pub fn serve(
     explicit_root: Option<PathBuf>,
     start: PathBuf,
     profile: ToolProfile,
+    output_schema: bool,
 ) -> anyhow::Result<()> {
     service.install_arc_handle();
     let (events_tx, events_rx) = mpsc::sync_channel(MAX_CALLS * 3);
@@ -428,6 +433,7 @@ pub fn serve(
     drop(events_tx);
     let mut session = Session {
         profile,
+        output_schema,
         service: &service,
         output: output_tx,
         jobs: jobs_tx,
@@ -475,6 +481,7 @@ pub fn serve(
 
 struct Session<'a> {
     profile: ToolProfile,
+    output_schema: bool,
     service: &'a Arc<CodeService>,
     output: mpsc::Sender<Output>,
     jobs: mpsc::SyncSender<Job>,
@@ -664,7 +671,9 @@ impl Session<'_> {
             }
             "initialize" => rpc_error(id, -32600, "Already initialized"),
             "ping" => result(id, json!({})),
-            "tools/list" if self.initialized => result(id, json!({"tools":self.profile.tools()})),
+            "tools/list" if self.initialized => {
+                result(id, json!({"tools":self.profile.tools(self.output_schema)}))
+            }
             "tools/call" if self.initialized => {
                 self.submit(at, id, params);
                 return;
@@ -984,9 +993,9 @@ fn prefix_id(bytes: &[u8]) -> Value {
     id
 }
 
-fn describe_tool(tool: &Value) -> Value {
+fn describe_tool(tool: &Value, output_schema: bool) -> Value {
     let mut definition = json!({"name":tool["name"],"description":tool["description"],"inputSchema":tool["inputSchema"]});
-    if let Some(schema) = tool.get("outputSchema") {
+    if output_schema && let Some(schema) = tool.get("outputSchema") {
         definition["outputSchema"] = schema.clone();
     }
     definition

@@ -175,3 +175,21 @@ fn diagnostics_keep_the_whole_envelope() {
     compact_envelope(&mut answer, true);
     assert_eq!(answer, original);
 }
+
+#[test]
+fn default_function_preview_pages_the_docstring_and_middle_by_exact_lines() {
+    let mut lines = vec!["def run():".to_owned(), "    '''Overview".to_owned()];
+    lines.extend((0..4).map(|_| "    Introductory words for the function.".to_owned()));
+    lines.push("    '''".to_owned());
+    lines.extend((0..25).map(|i| format!("    result_{i} = compute_some_value({i})")));
+    let mut item = json!({"id":"a.py::run#function", "lines":[11,42], "text":lines.join("\n")});
+    assert!(preview_symbol(&mut item));
+    assert_eq!(
+        item["follow_up"]["args"]["refs"],
+        json!(["a.py:12-17", "a.py:19-37"])
+    );
+    let body = item["text"].as_str().unwrap();
+    assert!(body.starts_with("def run():\n… lines 12-17 omitted …"));
+    assert!(body.contains("result_24"));
+    assert!(!body.contains("result_12"));
+}
