@@ -79,11 +79,10 @@ impl Fixture {
 #[test]
 fn grep_prints_rg_lines_under_enclosing_symbol_headers() {
     let fixture = Fixture::new();
-    let expected = "## code.py  class Foo > method bar (L2-3)\n\
+    let expected = "## code.py > Foo.bar L2-3\n\
                     code.py:3:        return needle()\n\
-                    ## code.py\n\
                     code.py:6:needle = 1\n\
-                    ## pkg/lib.rs  function Store.load (L4-7)\n\
+                    ## pkg/lib.rs > Store.load L4-7\n\
                     pkg/lib.rs:5:        let needle = 3;\n\
                     pkg/lib.rs:6:        needle\n";
     // Before any index exists the headers come from a fresh parse.
@@ -100,8 +99,11 @@ fn grep_prints_rg_lines_under_enclosing_symbol_headers() {
     let out = fixture.stdout(&["grep", "-n", "needle", "code.py"], 0);
     assert_eq!(
         out,
-        "## code.py  class Foo > method bar (L4-5)\n5:        return needle()\n"
+        "## code.py > Foo.bar L4-5\n5:        return needle()\n"
     );
+    // A match on the def line names the symbol itself, so no header precedes it.
+    let def = fixture.stdout(&["grep", "-n", "def bar", "code.py"], 0);
+    assert_eq!(def, "4:    def bar(self):\n");
     let plain = fixture.stdout(&["grep", "--no-symbols", "needle", "code.py"], 0);
     assert_eq!(plain, "5:        return needle()\n");
 }
@@ -226,7 +228,7 @@ fn grep_context_uses_rg_separators() {
     let out = fixture.stdout(&["grep", "-C1", "load", "pkg/lib.rs"], 0);
     assert_eq!(
         out,
-        "## pkg/lib.rs  function Store.load (L4-7)\n3-impl Store {\n4:    pub fn load(&self) -> u8 {\n5-        let needle = 3;\n"
+        "3-impl Store {\n4:    pub fn load(&self) -> u8 {\n5-        let needle = 3;\n"
     );
 }
 
@@ -418,6 +420,6 @@ fn commands_chain_in_one_shell_line() {
     assert!(output.status.success(), "{output:?}");
     assert_eq!(
         String::from_utf8_lossy(&output.stdout),
-        "## ./a.py  function helper (L1-2)\n./a.py:1:def helper():\n3\n## 1 more name-only match in 1 file\n"
+        "./a.py:1:def helper():\n./b.py:1:def helper():\n3\n## 1 more name-only match in 1 file\n"
     );
 }

@@ -34,6 +34,14 @@ impl Spans {
         }
     }
 
+    /// A handle with its own index connection, for one worker thread.
+    pub fn worker(&self) -> Self {
+        Self {
+            root: self.root.clone(),
+            store: self.store.as_ref().map(IndexStore::background_reader),
+        }
+    }
+
     pub fn root(&self) -> Option<&Path> {
         self.root.as_deref()
     }
@@ -52,41 +60,6 @@ impl Spans {
             .indexed_rows(path, &rel)
             .unwrap_or_else(|| parsed_rows(path, &rel, content));
         to_spans(rows)
-    }
-
-    /// Spans for many files: index lookups in order, then the parses spread over threads.
-    pub fn files(&self, paths: &[&Path]) -> Vec<Vec<Span>> {
-        let mut rows: Vec<Option<Vec<Value>>> = paths
-            .iter()
-            .map(|path| self.indexed_rows(path, &self.rel_or_given(path)))
-            .collect();
-        let missing: Vec<usize> = (0..paths.len()).filter(|&i| rows[i].is_none()).collect();
-        let threads = std::thread::available_parallelism().map_or(4, |n| n.get().min(8));
-        let chunk = missing.len().div_ceil(threads).max(1);
-        let parsed: Vec<(usize, Vec<Value>)> = std::thread::scope(|scope| {
-            let workers: Vec<_> = missing
-                .chunks(chunk)
-                .map(|part| {
-                    scope.spawn(move || {
-                        part.iter()
-                            .map(|&i| {
-                                (i, parsed_rows(paths[i], &self.rel_or_given(paths[i]), None))
-                            })
-                            .collect::<Vec<_>>()
-                    })
-                })
-                .collect();
-            workers
-                .into_iter()
-                .flat_map(|worker| worker.join().unwrap_or_default())
-                .collect()
-        });
-        for (i, found) in parsed {
-            rows[i] = Some(found);
-        }
-        rows.into_iter()
-            .map(|rows| to_spans(rows.unwrap_or_default()))
-            .collect()
     }
 
     fn rel_or_given(&self, path: &Path) -> String {
@@ -142,6 +115,11 @@ fn parsed_rows(path: &Path, rel: &str, content: Option<&[u8]>) -> Vec<Value> {
     let owned;
     let bytes = match content {
         Some(bytes) => bytes,
+        None if std::fs::metadata(path)
+            .is_ok_and(|m| m.len() > symslice_storage::source_file::MAX_SOURCE_BYTES) =>
+        {
+            return Vec::new();
+        }
         None => match std::fs::read(path) {
             Ok(bytes) => {
                 owned = bytes;
@@ -150,6 +128,10 @@ fn parsed_rows(path: &Path, rel: &str, content: Option<&[u8]>) -> Vec<Value> {
             Err(_) => return Vec::new(),
         },
     };
+    // Files the index skips for size get no symbols here either.
+    if bytes.len() as u64 > symslice_storage::source_file::MAX_SOURCE_BYTES {
+        return Vec::new();
+    }
     let source = String::from_utf8_lossy(bytes);
     language
         .extract_symbols(rel, &source)

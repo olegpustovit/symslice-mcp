@@ -5,7 +5,7 @@
 ### Added
 
 - `symslice grep` takes ripgrep's flags and prints rg's `path:line:text` lines and exit codes, with a
-  `## path  enclosing symbol (Lstart-end)` line before each group of matches.
+  `## path > Foo.bar Lstart-end` line when matches enter a symbol whose def line is not among them.
 - `symslice show` prints numbered lines for ranges, line numbers, `path:Name` and bare names, several per call.
 
 ### Changed

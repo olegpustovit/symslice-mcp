@@ -1,10 +1,11 @@
-//! `symslice grep`: ripgrep's flags and line format, plus a `## path  enclosing symbol` line
+//! `symslice grep`: ripgrep's flags and line format, plus a `## path > Foo.bar L120-180` line
 //! before each group of matches. Exit codes follow rg: 0 match, 1 none, 2 error.
 
 use std::ffi::OsString;
 use std::io::{self, IsTerminal, Read, Write};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use ignore::{WalkBuilder, WalkState, overrides::OverrideBuilder, types::TypesBuilder};
 use regex::bytes::{Regex, RegexBuilder};
@@ -12,8 +13,8 @@ use regex::bytes::{Regex, RegexBuilder};
 use super::spans::{self, Spans};
 
 const HELP: &str = "Usage: symslice grep [OPTIONS] PATTERN [PATH...]
-ripgrep-compatible search that prints path:line:text and a '## path  enclosing symbol' line
-before each group of matches. Respects .gitignore, .ignore and .rgignore like rg.
+ripgrep-compatible search that prints path:line:text and a '## path > Foo.bar L120-180' line
+when matches enter a symbol whose def line is not shown. Respects .gitignore, .ignore and .rgignore like rg.
   -e PATTERN (repeatable)  -F fixed strings  -i ignore case  -S smart case  -s case sensitive
   -w word  -x whole line  -v invert  -o only matching  -m N max matches per file
   -n line numbers (default)  -N no line numbers  -H / -I (--no-filename) file names
@@ -75,11 +76,10 @@ struct Hit {
     text: Vec<u8>,
 }
 
-struct FileHits {
-    path: PathBuf,
-    display: String,
-    hits: Vec<Hit>,
-    count: u64,
+/// One file's rendered output, printed in path order by the main thread.
+struct Block {
+    out: Vec<u8>,
+    matched: bool,
 }
 
 pub(super) fn run(args: Vec<OsString>) -> i32 {
@@ -389,129 +389,258 @@ fn search(opts: &Opts) -> anyhow::Result<(bool, bool)> {
     let line_regex = build_regex(opts, false)?;
     let prefilter = build_regex(opts, true)?;
     let stdin_input = opts.paths.is_empty() && stdin_is_readable() || opts.paths == ["-"];
-    let mut files = Vec::new();
-    let errors = Mutex::new(Vec::<String>::new());
     if stdin_input {
         let mut content = Vec::new();
         io::stdin().read_to_end(&mut content)?;
-        if let Some(found) = scan(opts, &line_regex, &content) {
-            files.push(FileHits {
-                path: PathBuf::new(),
-                display: "<stdin>".into(),
-                ..found
-            });
+        let with_filename = opts.with_filename.unwrap_or(false);
+        let block = render(opts, &line_regex, &content, "<stdin>", with_filename, None);
+        let matched = block.as_ref().is_some_and(|b| b.matched);
+        if let Some(block) = block {
+            write_out(&mut io::stdout().lock(), &block.out)?;
         }
+        return Ok((matched, false));
+    }
+    let errors = Mutex::new(Vec::<String>::new());
+    let roots = if opts.paths.is_empty() {
+        vec![".".to_owned()]
     } else {
-        let roots = if opts.paths.is_empty() {
-            vec![".".to_owned()]
-        } else {
-            opts.paths.clone()
-        };
-        for root in &roots {
-            if let Err(err) = std::fs::metadata(root) {
-                errors.lock().unwrap().push(format!("{root}: {err}"));
-            }
-        }
-        let roots: Vec<String> = roots
-            .into_iter()
-            .filter(|r| Path::new(r).exists())
-            .collect();
-        if !roots.is_empty() {
-            let found = Mutex::new(Vec::new());
-            let strip_dot = opts.paths.is_empty();
-            walker(opts, &roots)?.build_parallel().run(|| {
-                let found = &found;
-                let errors = &errors;
-                let (line_regex, prefilter) = (&line_regex, &prefilter);
-                Box::new(move |entry| {
-                    let entry = match entry {
-                        Ok(entry) => entry,
-                        Err(err) => {
-                            errors.lock().unwrap().push(err.to_string());
-                            return WalkState::Continue;
-                        }
-                    };
-                    if !entry.file_type().is_some_and(|t| t.is_file()) {
-                        return WalkState::Continue;
-                    }
-                    let explicit = entry.depth() == 0;
-                    let content = match std::fs::read(entry.path()) {
-                        Ok(content) => content,
-                        Err(err) => {
-                            errors
-                                .lock()
-                                .unwrap()
-                                .push(format!("{}: {err}", entry.path().display()));
-                            return WalkState::Continue;
-                        }
-                    };
-                    let display = entry.path().to_string_lossy();
-                    let display = if strip_dot {
-                        display.strip_prefix("./").unwrap_or(&display).to_owned()
-                    } else {
-                        display.into_owned()
-                    };
-                    let binary = content.contains(&0);
-                    if binary && !explicit {
-                        return WalkState::Continue;
-                    }
-                    let prefiltered = !opts.invert && !prefilter.is_match(&content);
-                    let hits = if prefiltered {
-                        None
-                    } else {
-                        scan(opts, line_regex, &content)
-                    };
-                    let hits = match (hits, binary) {
-                        (Some(mut hits), true) => {
-                            hits.hits.clear();
-                            hits.hits.push(Hit {
-                                line: 0,
-                                matched: true,
-                                text: b"binary file matches".to_vec(),
-                            });
-                            Some(hits)
-                        }
-                        (hits, _) => hits,
-                    };
-                    let path = entry.into_path();
-                    let hits = hits.or_else(|| {
-                        (opts.output == Output::FilesWithout).then(|| FileHits {
-                            path: PathBuf::new(),
-                            display: String::new(),
-                            hits: Vec::new(),
-                            count: 0,
-                        })
-                    });
-                    if let Some(hits) = hits {
-                        found.lock().unwrap().push(FileHits {
-                            path,
-                            display,
-                            ..hits
-                        });
-                    }
-                    WalkState::Continue
-                })
-            });
-            files = found.into_inner().unwrap();
-            // Component order, as `rg --sort path` prints.
-            files.sort_unstable_by(|a, b| a.path.cmp(&b.path));
+        opts.paths.clone()
+    };
+    for root in &roots {
+        if let Err(err) = std::fs::metadata(root) {
+            errors.lock().unwrap().push(format!("{root}: {err}"));
         }
     }
+    let roots: Vec<String> = roots
+        .into_iter()
+        .filter(|r| Path::new(r).exists())
+        .collect();
+    let single_file = opts.paths.len() == 1 && Path::new(&opts.paths[0]).is_file();
+    let with_filename = opts.with_filename.unwrap_or(!single_file);
+    let headers = opts.symbols && !opts.only_matching && opts.output == Output::Lines;
+    let index = headers.then(|| Spans::open(&std::env::current_dir().unwrap_or_default()));
+    let strip_dot = opts.paths.is_empty();
+    let found = Mutex::new(Vec::<(Vec<u8>, Block)>::new());
+    let stop = AtomicBool::new(false);
+    if !roots.is_empty() {
+        walker(opts, &roots)?.build_parallel().run(|| {
+            let spans = index.as_ref().map(Spans::worker);
+            let (found, errors, stop) = (&found, &errors, &stop);
+            let (line_regex, prefilter) = (&line_regex, &prefilter);
+            Box::new(move |entry| {
+                if stop.load(Ordering::Relaxed) {
+                    return WalkState::Quit;
+                }
+                let entry = match entry {
+                    Ok(entry) if entry.file_type().is_some_and(|t| t.is_file()) => entry,
+                    Ok(_) => return WalkState::Continue,
+                    Err(err) => {
+                        errors.lock().unwrap().push(err.to_string());
+                        return WalkState::Continue;
+                    }
+                };
+                let path = entry.path();
+                let display = path.to_string_lossy();
+                let display = match display.strip_prefix("./") {
+                    Some(rest) if strip_dot => rest,
+                    _ => &display,
+                };
+                let regexes = (line_regex, prefilter);
+                let block = file_block(
+                    opts,
+                    path,
+                    entry.depth() == 0,
+                    display,
+                    with_filename,
+                    regexes,
+                    spans.as_ref(),
+                    errors,
+                );
+                if let Some(block) = block {
+                    if opts.output == Output::Quiet && block.matched {
+                        stop.store(true, Ordering::Relaxed);
+                    }
+                    // Byte order with the separator lowest equals rg's component order.
+                    let mut key = path.as_os_str().as_encoded_bytes().to_vec();
+                    key.iter_mut().filter(|b| **b == b'/').for_each(|b| *b = 0);
+                    found.lock().unwrap().push((key, block));
+                }
+                WalkState::Continue
+            })
+        });
+    }
+    let mut blocks = found.into_inner().unwrap();
+    blocks.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+    let matched = blocks.iter().any(|(_, b)| b.matched);
+    let context = (opts.before > 0 || opts.after > 0) && opts.output == Output::Lines;
+    let mut bytes = Vec::new();
+    if opts.output != Output::Quiet {
+        for (_, block) in blocks.iter().filter(|(_, b)| !b.out.is_empty()) {
+            if context && !bytes.is_empty() {
+                bytes.extend_from_slice(b"--\n");
+            }
+            bytes.extend_from_slice(&block.out);
+        }
+    }
+    write_out(&mut io::stdout().lock(), &bytes)?;
     let errors = errors.into_inner().unwrap();
     for err in &errors {
         eprintln!("symslice grep: {err}");
     }
-    let single_file = opts.paths.len() == 1 && Path::new(&opts.paths[0]).is_file();
-    let with_filename = opts.with_filename.unwrap_or(!(stdin_input || single_file));
-    let matched = print(opts, &files, with_filename, stdin_input)?;
     Ok((matched, !errors.is_empty()))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn file_block(
+    opts: &Opts,
+    path: &Path,
+    explicit: bool,
+    display: &str,
+    with_filename: bool,
+    (line_regex, prefilter): (&Regex, &Regex),
+    spans: Option<&Spans>,
+    errors: &Mutex<Vec<String>>,
+) -> Option<Block> {
+    let content = match std::fs::read(path) {
+        Ok(content) => content,
+        Err(err) => {
+            errors
+                .lock()
+                .unwrap()
+                .push(format!("{}: {err}", path.display()));
+            return None;
+        }
+    };
+    let binary = content.contains(&0);
+    if binary && !explicit {
+        return None;
+    }
+    if !opts.invert && !prefilter.is_match(&content) {
+        return (opts.output == Output::FilesWithout).then(|| Block {
+            out: format!("{display}\n").into_bytes(),
+            matched: true,
+        });
+    }
+    if binary {
+        let found = scan(opts, line_regex, &content).is_some();
+        return found.then(|| Block {
+            out: format!("{display}: binary file matches\n").into_bytes(),
+            matched: true,
+        });
+    }
+    let spans = spans.map(|index| index.file(path, Some(&content)));
+    render(
+        opts,
+        line_regex,
+        &content,
+        display,
+        with_filename,
+        spans.as_deref(),
+    )
+}
+
+/// The output for one input, or `None` when it prints nothing and selected nothing.
+fn render(
+    opts: &Opts,
+    regex: &Regex,
+    content: &[u8],
+    display: &str,
+    with_filename: bool,
+    spans: Option<&[spans::Span]>,
+) -> Option<Block> {
+    let Some((hits, count)) = scan(opts, regex, content) else {
+        return (opts.output == Output::FilesWithout).then(|| Block {
+            out: format!("{display}\n").into_bytes(),
+            matched: true,
+        });
+    };
+    let out = match opts.output {
+        Output::Quiet | Output::FilesWithout => Vec::new(),
+        Output::Files => format!("{display}\n").into_bytes(),
+        Output::Count if with_filename => format!("{display}:{count}\n").into_bytes(),
+        Output::Count => format!("{count}\n").into_bytes(),
+        Output::Lines => lines(
+            opts,
+            &hits,
+            display,
+            with_filename,
+            spans.unwrap_or_default(),
+        ),
+    };
+    Some(Block {
+        out,
+        matched: opts.output != Output::FilesWithout,
+    })
+}
+
+/// rg lines plus `## path > Foo.bar L120-180` when matches enter a symbol whose def line is not shown.
+fn lines(
+    opts: &Opts,
+    hits: &[Hit],
+    display: &str,
+    with_filename: bool,
+    spans: &[spans::Span],
+) -> Vec<u8> {
+    let context = opts.before > 0 || opts.after > 0;
+    let mut out = Vec::new();
+    // None until the first header decision; Some(None) means top level.
+    let mut current: Option<Option<(u32, u32)>> = None;
+    let mut last_line: Option<u32> = None;
+    for (i, hit) in hits.iter().enumerate() {
+        let block_start = last_line.is_none_or(|l| hit.line > l + 1);
+        if context && block_start && last_line.is_some() {
+            out.extend_from_slice(b"--\n");
+        }
+        last_line = Some(hit.line);
+        // Context lines before a match take the header of the match they lead to.
+        let anchor = if hit.matched {
+            Some(hit)
+        } else if block_start {
+            hits[i..].iter().find(|h| h.matched)
+        } else {
+            None
+        };
+        if let Some(anchor) = anchor.filter(|_| !spans.is_empty()) {
+            let chain = spans::enclosing(spans, anchor.line);
+            let inner = chain.last();
+            let key = inner.map(|s| (s.start, s.end));
+            if current != Some(key) {
+                if let Some(inner) = inner
+                    && anchor.line != inner.start
+                {
+                    let _ = writeln!(
+                        out,
+                        "## {display} > {} L{}-{}",
+                        inner.qualified, inner.start, inner.end
+                    );
+                }
+                current = Some(key);
+            }
+        }
+        let sep = if hit.matched { ':' } else { '-' };
+        if with_filename {
+            let _ = write!(out, "{display}{sep}");
+        }
+        if opts.line_numbers {
+            let _ = write!(out, "{}{sep}", hit.line);
+        }
+        out.extend_from_slice(&hit.text);
+        out.push(b'\n');
+    }
+    out
+}
+
+fn write_out(out: &mut dyn Write, bytes: &[u8]) -> io::Result<()> {
+    match out.write_all(bytes).and_then(|()| out.flush()) {
+        Err(err) if err.kind() == io::ErrorKind::BrokenPipe => Ok(()),
+        result => result,
+    }
 }
 
 /// rg searches stdin when no path is given and stdin is a pipe or file, never a terminal or /dev/null.
 fn stdin_is_readable() -> bool {
     use std::os::unix::fs::FileTypeExt;
-    let stdin = io::stdin();
-    if stdin.is_terminal() {
+    if io::stdin().is_terminal() {
         return false;
     }
     std::fs::metadata("/dev/stdin")
@@ -519,8 +648,8 @@ fn stdin_is_readable() -> bool {
         .unwrap_or(false)
 }
 
-/// Selected lines with context. `None` when nothing matched.
-fn scan(opts: &Opts, regex: &Regex, data: &[u8]) -> Option<FileHits> {
+/// Selected lines with context and the match count. `None` when nothing matched.
+fn scan(opts: &Opts, regex: &Regex, data: &[u8]) -> Option<(Vec<Hit>, u64)> {
     let mut lines: Vec<&[u8]> = data.split(|b| *b == b'\n').collect();
     if data.ends_with(b"\n") {
         lines.pop();
@@ -571,12 +700,7 @@ fn scan(opts: &Opts, regex: &Regex, data: &[u8]) -> Option<FileHits> {
             next_free = stop.max(index + 1);
         }
     }
-    Some(FileHits {
-        path: PathBuf::new(),
-        display: String::new(),
-        hits,
-        count,
-    })
+    Some((hits, count))
 }
 
 fn context_hits(lines: &[&[u8]], from: usize, to: usize) -> Vec<Hit> {
@@ -588,113 +712,4 @@ fn context_hits(lines: &[&[u8]], from: usize, to: usize) -> Vec<Hit> {
             text: text.to_vec(),
         })
         .collect()
-}
-
-fn print(
-    opts: &Opts,
-    files: &[FileHits],
-    with_filename: bool,
-    stdin_input: bool,
-) -> anyhow::Result<bool> {
-    let matched = files.iter().any(|f| f.count > 0)
-        || opts.output == Output::FilesWithout && !files.is_empty();
-    let stdout = io::stdout();
-    let mut out = io::BufWriter::new(stdout.lock());
-    let result =
-        write_all(opts, files, with_filename, stdin_input, &mut out).and_then(|()| out.flush());
-    match result {
-        Err(err) if err.kind() == io::ErrorKind::BrokenPipe => Ok(matched),
-        Err(err) => Err(err.into()),
-        Ok(()) => Ok(matched),
-    }
-}
-
-fn write_all(
-    opts: &Opts,
-    files: &[FileHits],
-    with_filename: bool,
-    stdin_input: bool,
-    out: &mut dyn Write,
-) -> io::Result<()> {
-    let context = opts.before > 0 || opts.after > 0;
-    let headers =
-        opts.symbols && !stdin_input && !opts.only_matching && opts.output == Output::Lines;
-    let all_spans = if headers {
-        let index = Spans::open(&std::env::current_dir().unwrap_or_default());
-        let paths: Vec<&Path> = files.iter().map(|f| f.path.as_path()).collect();
-        index.files(&paths)
-    } else {
-        Vec::new()
-    };
-    let mut first_file = true;
-    for (n, file) in files.iter().enumerate() {
-        match opts.output {
-            Output::Quiet => return Ok(()),
-            Output::Files | Output::FilesWithout => {
-                if (file.count > 0) == (opts.output == Output::Files) {
-                    writeln!(out, "{}", file.display)?;
-                }
-                continue;
-            }
-            Output::Count => {
-                if with_filename {
-                    write!(out, "{}:", file.display)?;
-                }
-                writeln!(out, "{}", file.count)?;
-                continue;
-            }
-            Output::Lines => {}
-        }
-        let spans = all_spans.get(n).map_or(&[][..], Vec::as_slice);
-        // None until the first header decision; Some(None) means top level.
-        let mut current: Option<Option<(u32, u32)>> = None;
-        let mut last_line: Option<u32> = None;
-        for (i, hit) in file.hits.iter().enumerate() {
-            let block_start = last_line.is_none_or(|l| hit.line > l + 1);
-            if context && block_start && (last_line.is_some() || !first_file) {
-                writeln!(out, "--")?;
-            }
-            first_file = false;
-            last_line = Some(hit.line);
-            if hit.line == 0 {
-                writeln!(
-                    out,
-                    "{}: {}",
-                    file.display,
-                    String::from_utf8_lossy(&hit.text)
-                )?;
-                continue;
-            }
-            // Context lines before a match take the header of the match they lead to.
-            let anchor = if hit.matched {
-                Some(hit.line)
-            } else if block_start {
-                file.hits[i..].iter().find(|h| h.matched).map(|h| h.line)
-            } else {
-                None
-            };
-            if let Some(line) = anchor.filter(|_| !spans.is_empty()) {
-                let chain = spans::enclosing(spans, line);
-                let key = chain.last().map(|s| (s.start, s.end));
-                if current != Some(key) {
-                    match spans::describe(&chain) {
-                        Some(described) => writeln!(out, "## {}  {described}", file.display)?,
-                        None if current.is_some() => writeln!(out, "## {}", file.display)?,
-                        None => {}
-                    }
-                    current = Some(key);
-                }
-            }
-            let sep = if hit.matched { ':' } else { '-' };
-            if with_filename {
-                write!(out, "{}{sep}", file.display)?;
-            }
-            if opts.line_numbers {
-                write!(out, "{}{sep}", hit.line)?;
-            }
-            out.write_all(&hit.text)?;
-            out.write_all(b"\n")?;
-        }
-    }
-    Ok(())
 }

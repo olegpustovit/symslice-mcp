@@ -18,7 +18,7 @@ mod show;
 mod spans;
 
 const HELP: &str = "Usage: symslice [--json] COMMAND
-  grep [RG OPTIONS] PATTERN [PATH...]   rg with a '## path  enclosing symbol' line per match group
+  grep [RG OPTIONS] PATTERN [PATH...]   rg plus '## path > Foo.bar L120-180' symbol lines
   show TARGET...           numbered lines: path:120-180, path:120, path:Name, Name or path
   search QUERY [--mode keyword|nl|regex] [--scope GLOB] [--limit N] [--cursor CURSOR]
   outline PATH | --repo
