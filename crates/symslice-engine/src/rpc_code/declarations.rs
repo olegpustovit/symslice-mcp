@@ -29,7 +29,7 @@ const GRAPH: &[(&str, &str, &str, &str)] = &[
     (
         "callers",
         "ref",
-        "{file: string; line: number; column: number | null; ref: string; ambiguous: boolean}",
+        "{file: string; line: number; column: number | null; ref: string; ambiguous: boolean; evidence?: string}",
         "Call sites with enclosing refs and ambiguity.",
     ),
     (
@@ -133,6 +133,11 @@ fn index() -> String {
     }
     for (name, arg, _, description) in GRAPH {
         let (options, extra) = graph_details(name);
+        let extra = if *name == "callers" {
+            " & {overrides: object}"
+        } else {
+            extra
+        };
         let _ = writeln!(
             text,
             "  function {name}({arg}: string{options}): GraphResult{extra}; // {description}"
@@ -160,7 +165,7 @@ fn declarations(names: &[&str]) -> String {
         if names.contains(&name) || (refs && name == "references") {
             tool_declaration(&mut text, name, tool);
             if refs && name == "references" {
-                text.push_str("  function refs(ref: string | referencesArgs, options?: Omit<referencesArgs, \"ref\">): {path: string; line: number; column: number | null; kind: string; name?: string; ambiguous: boolean}[];\n");
+                text.push_str("  function refs(ref: string | referencesArgs, options?: Omit<referencesArgs, \"ref\">): {path: string; line: number; column: number | null; kind: string; name?: string; ambiguous: boolean; evidence?: string}[];\n");
             }
         }
     }
@@ -198,7 +203,10 @@ fn declarations(names: &[&str]) -> String {
 
 fn graph_details(name: &str) -> (&'static str, &'static str) {
     match name {
-        "callers" => (", options?: {limit?: number; scope?: string}", ""),
+        "callers" => (
+            ", options?: {limit?: number; scope?: string}",
+            " & {overrides: Record<string, [line: number, column: number | null, kind: string, enclosing: string | null, evidence: string][]>}",
+        ),
         "callees" => ("", " & {unresolved: number}"),
         _ => ("", ""),
     }
@@ -294,11 +302,11 @@ fn tool_details(name: &str) -> (&'static [&'static str], &'static str) {
         ),
         "references" => (
             &["limit?: number", "scope?: string", "include_weak?: boolean"],
-            "{identifier?: string; files?: Record<string, [line: number, column: number | null, kind: string, enclosing?: string][]>; ambiguous?: Record<string, [line: number, column: number | null, kind: string, enclosing?: string][]>; name_only_count?: number; imports?: Record<string, string[]>; importers?: Record<string, string[]>; truncated?: boolean}",
+            "{identifier?: string; files?: Record<string, [line: number, column: number | null, kind: string, enclosing?: string | null, evidence?: string][]>; ambiguous?: Record<string, [line: number, column: number | null, kind: string, enclosing?: string | null, evidence?: string][]>; overrides?: Record<string, [number, number | null, string, string | null, string][]>; name_only_count?: number; imports?: Record<string, string[]>; importers?: Record<string, string[]>; truncated?: boolean}",
         ),
         "impact" => (
             &["limit?: number", "scope?: string", "max_tokens?: number"],
-            "{status?: string; safe?: boolean; files?: Record<string, string[]>}",
+            "{status?: string; safe?: boolean; files?: Record<string, string[]>; sites?: Record<string, [number, number | null, string, (string | null)?, string?][]>; overrides?: Record<string, [number, number | null, string, string | null, string][]>}",
         ),
         "health" => (
             &[

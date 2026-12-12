@@ -46,9 +46,9 @@ declare namespace symslice {
     scope?: string;
     include_weak?: boolean;
   }
-  function references(ref: string, options?: Omit<referencesArgs, "ref">): ToolReply<{identifier?: string; files?: Record<string, [line: number, column: number | null, kind: string, enclosing?: string][]>; ambiguous?: Record<string, [line: number, column: number | null, kind: string, enclosing?: string][]>; name_only_count?: number; imports?: Record<string, string[]>; importers?: Record<string, string[]>; truncated?: boolean}>;
-  function references(args?: referencesArgs): ToolReply<{identifier?: string; files?: Record<string, [line: number, column: number | null, kind: string, enclosing?: string][]>; ambiguous?: Record<string, [line: number, column: number | null, kind: string, enclosing?: string][]>; name_only_count?: number; imports?: Record<string, string[]>; importers?: Record<string, string[]>; truncated?: boolean}>;
-  function refs(ref: string | referencesArgs, options?: Omit<referencesArgs, "ref">): {path: string; line: number; column: number | null; kind: string; name?: string; ambiguous: boolean}[];
+  function references(ref: string, options?: Omit<referencesArgs, "ref">): ToolReply<{identifier?: string; files?: Record<string, [line: number, column: number | null, kind: string, enclosing?: string | null, evidence?: string][]>; ambiguous?: Record<string, [line: number, column: number | null, kind: string, enclosing?: string | null, evidence?: string][]>; overrides?: Record<string, [number, number | null, string, string | null, string][]>; name_only_count?: number; imports?: Record<string, string[]>; importers?: Record<string, string[]>; truncated?: boolean}>;
+  function references(args?: referencesArgs): ToolReply<{identifier?: string; files?: Record<string, [line: number, column: number | null, kind: string, enclosing?: string | null, evidence?: string][]>; ambiguous?: Record<string, [line: number, column: number | null, kind: string, enclosing?: string | null, evidence?: string][]>; overrides?: Record<string, [number, number | null, string, string | null, string][]>; name_only_count?: number; imports?: Record<string, string[]>; importers?: Record<string, string[]>; truncated?: boolean}>;
+  function refs(ref: string | referencesArgs, options?: Omit<referencesArgs, "ref">): {path: string; line: number; column: number | null; kind: string; name?: string; ambiguous: boolean; evidence?: string}[];
   // Check affected files or rename collisions.
   interface impactArgs {
     analysis?: "blast_radius" | "rename_safety";
@@ -58,8 +58,8 @@ declare namespace symslice {
     scope?: string;
     max_tokens?: number;
   }
-  function impact(ref: string, options?: Omit<impactArgs, "ref">): ToolReply<{status?: string; safe?: boolean; files?: Record<string, string[]>}>;
-  function impact(args: impactArgs): ToolReply<{status?: string; safe?: boolean; files?: Record<string, string[]>}>;
+  function impact(ref: string, options?: Omit<impactArgs, "ref">): ToolReply<{status?: string; safe?: boolean; files?: Record<string, string[]>; sites?: Record<string, [number, number | null, string, (string | null)?, string?][]>; overrides?: Record<string, [number, number | null, string, string | null, string][]>}>;
+  function impact(args: impactArgs): ToolReply<{status?: string; safe?: boolean; files?: Record<string, string[]>; sites?: Record<string, [number, number | null, string, (string | null)?, string?][]>; overrides?: Record<string, [number, number | null, string, string | null, string][]>}>;
   // Find hotspots, dead code and test gaps.
   interface healthArgs {
     analysis: string;
@@ -74,7 +74,7 @@ declare namespace symslice {
   function health(args: healthArgs): ToolReply<Record<string, unknown>>;
   type GraphResult<T> = {items: T[]; truncated: boolean; warnings: string[]; confidence?: string};
   // Call sites with enclosing refs and ambiguity.
-  function callers(ref: string, options?: {limit?: number; scope?: string}): GraphResult<{file: string; line: number; column: number | null; ref: string; ambiguous: boolean}>;
+  function callers(ref: string, options?: {limit?: number; scope?: string}): GraphResult<{file: string; line: number; column: number | null; ref: string; ambiguous: boolean; evidence?: string}> & {overrides: Record<string, [line: number, column: number | null, kind: string, enclosing: string | null, evidence: string][]>};
   // Resolved outgoing calls.
   function callees(ref: string): GraphResult<{line: number; column: number; ref: string; signature: string}> & {unresolved: number};
   // Files importing this file.

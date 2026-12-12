@@ -67,6 +67,7 @@ fn hit_json(resolution: &Resolution, hit: &Hit) -> Value {
     m.insert("name".into(), json!(row.name));
     m.insert("kind".into(), json!(kind));
     m.insert("quality".into(), json!(hit.quality.as_str()));
+    m.insert("evidence".into(), json!(hit.evidence(resolution)));
     if let Some(id) = &row.enclosing {
         // The caller's qualified path; compaction appends `#kind`.
         let symbol = symslice_core::SymbolIdRef::new(id);
@@ -100,6 +101,34 @@ fn definition_json(resolution: &Resolution, index: usize) -> Value {
     })
 }
 
+fn overrides(resolution: &Resolution, filter: &RefFilter<'_>) -> Vec<Value> {
+    let mut rows: Vec<_> = resolution
+        .overrides
+        .iter()
+        .copied()
+        .filter(|&index| filter.admits(&resolution.definitions[index].file_path))
+        .map(|index| {
+            let mut row = definition_json(resolution, index);
+            row["evidence"] = row["name"].clone();
+            row
+        })
+        .collect();
+    rows.extend(
+        resolution
+            .hits
+            .iter()
+            .filter(|hit| {
+                hit.row.flags & ref_flags::RUST_TRAIT_LINK != 0 && filter.admits(&hit.file)
+            })
+            .map(|hit| {
+                let mut row = hit_json(resolution, hit);
+                row["kind"] = json!("definition");
+                row
+            }),
+    );
+    rows
+}
+
 /// Rows split by evidence: resolved (definitions first), ambiguous, lexical.
 pub(crate) struct Grouped {
     pub resolved: Vec<Value>,
@@ -127,7 +156,7 @@ fn group(
     }
     for hit in &resolution.hits {
         crate::rpc::check_cancelled()?;
-        if !filter.admits(&hit.file) {
+        if !filter.admits(&hit.file) || hit.row.flags & ref_flags::RUST_TRAIT_LINK != 0 {
             continue;
         }
         let rows = match hit.quality {
@@ -240,6 +269,7 @@ pub(crate) struct ImpactSets {
     pub counts: (usize, usize, usize),
     pub resolved_sites: Vec<Value>,
     pub ambiguous_sites: Vec<Value>,
+    pub overrides: Vec<Value>,
 }
 
 pub(crate) fn impact_sets(
@@ -276,6 +306,9 @@ pub(crate) fn impact_sets(
         };
         counts[slot] += 1;
         files[slot].push(hit.file.clone());
+        if hit.row.flags & ref_flags::RUST_TRAIT_LINK != 0 {
+            continue;
+        }
         if slot == 0 && resolved_sites.len() < site_limit {
             resolved_sites.push(hit_json(&resolution, hit));
         } else if include_weak && slot == 1 && ambiguous_sites.len() < site_limit {
@@ -298,6 +331,7 @@ pub(crate) fn impact_sets(
         counts: (counts[0], counts[1], counts[2]),
         resolved_sites,
         ambiguous_sites,
+        overrides: overrides(&resolution, &filter),
     })
 }
 
@@ -360,6 +394,7 @@ impl CodeService {
                 "identifier_references": grouped.resolved,
                 "ambiguous_references": grouped.ambiguous,
                 "candidate_text_hits": grouped.lexical,
+                "overrides": overrides(&resolution, &filter),
             }));
         }
         self.success_response_with_warnings(
@@ -422,6 +457,10 @@ impl CodeService {
             "ambiguous_references": ambiguous,
             "candidate_text_hits": lexical,
         });
+        let overrides = overrides(&resolution, &filter);
+        if !overrides.is_empty() {
+            data["overrides"] = json!(overrides);
+        }
         if args.include_call_chain.unwrap_or(false) {
             data["call_chain"] = callers(&resolution, &filter)?;
         }

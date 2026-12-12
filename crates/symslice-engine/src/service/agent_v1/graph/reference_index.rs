@@ -37,12 +37,73 @@ pub(crate) struct Hit {
     pub target: Option<usize>,
 }
 
+impl Hit {
+    pub(crate) fn evidence(&self, resolution: &Resolution) -> String {
+        let Some(target) = self.target.map(|index| &resolution.definitions[index]) else {
+            return "name only".into();
+        };
+        let flags = self.row.flags;
+        let qualifier = self.row.qualifier.as_deref().unwrap_or_default();
+        let owner = container_last(target);
+        let caller = self.row.enclosing.as_deref().map_or("", enclosing_class);
+        if flags & ref_flags::PYTHON_SUPER != 0 {
+            return format!("via super() in {qualifier}({owner})");
+        }
+        if flags & ref_flags::SELF_RECEIVER != 0 && !caller.is_empty() {
+            return format!("self in {caller}");
+        }
+        if flags & ref_flags::GO_RECEIVER != 0 {
+            let source = if qualifier.split(';').any(|step| step.ends_with("()")) {
+                " (return)"
+            } else if qualifier.contains(';') && !qualifier.ends_with(";[]") {
+                " (field)"
+            } else if flags & ref_flags::GO_PARAM != 0 {
+                " (param)"
+            } else if flags & ref_flags::GO_LOCAL != 0 {
+                " (local)"
+            } else {
+                ""
+            };
+            return format!("receiver: {owner}{source}");
+        }
+        if flags & ref_flags::RUST_TRAIT_LINK != 0 {
+            return format!("implements {owner}");
+        }
+        if !owner.is_empty()
+            && flags
+                & (ref_flags::PYTHON_RECEIVER | ref_flags::IMPORTED_TYPE | ref_flags::RUST_CALL)
+                != 0
+        {
+            return format!("receiver: {owner}");
+        }
+        if let Some(specifier) = self.row.specifier.as_deref() {
+            return if qualifier.is_empty() {
+                format!("import {specifier}")
+            } else {
+                format!("import alias {qualifier}")
+            };
+        }
+        if flags & ref_flags::MEMBER != 0 {
+            return format!("qualified by {qualifier}");
+        }
+        if self.file == target.file_path {
+            "same file"
+        } else if flags & ref_flags::PACKAGE_CALL != 0 {
+            "same package"
+        } else {
+            "qualified path"
+        }
+        .into()
+    }
+}
+
 pub(crate) struct Resolution {
     /// Every indexed symbol with the name.
     pub definitions: Vec<NamedSymbol>,
     /// Indexes of the definitions the query is about.
     pub targets: Vec<usize>,
     pub hits: Vec<Hit>,
+    pub overrides: Vec<usize>,
 }
 
 /// Resolve every record named `name`. With `target_id`, only that
@@ -88,10 +149,12 @@ pub(crate) fn resolve(
             });
         }
     }
+    let overrides = resolver.python_overrides()?;
     Ok(Resolution {
         definitions,
         targets,
         hits,
+        overrides,
     })
 }
 

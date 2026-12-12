@@ -13,7 +13,7 @@ declare namespace symslice {
   function impact(ref: string, options?: object): ToolReply;
   function health(args: object): ToolReply; // Find hotspots, dead code and test gaps.
   function health(analysis: string, options?: object): ToolReply;
-  function callers(ref: string, options?: {limit?: number; scope?: string}): GraphResult; // Call sites with enclosing refs and ambiguity.
+  function callers(ref: string, options?: {limit?: number; scope?: string}): GraphResult & {overrides: object}; // Call sites with enclosing refs and ambiguity.
   function callees(ref: string): GraphResult & {unresolved: number}; // Resolved outgoing calls.
   function importers(path: string): GraphResult; // Files importing this file.
   function imports(path: string): GraphResult; // Files imported by this file.

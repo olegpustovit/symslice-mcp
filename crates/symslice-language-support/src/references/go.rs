@@ -29,12 +29,15 @@ impl Walk<'_> {
     }
 
     fn go_local(&self, node: Node<'_>, up: &[Node<'_>]) -> Option<&str> {
+        self.go_local_binding(node, up).map(|ty| ty.name.as_str())
+    }
+
+    fn go_local_binding(&self, node: Node<'_>, up: &[Node<'_>]) -> Option<&ReceiverType> {
         let name = self.text(node).to_owned();
         up.iter().rev().find_map(|ancestor| {
             self.types
                 .get(&(ancestor.id(), name.clone()))
                 .filter(|ty| ty.branch.is_none_or(|start| start <= node.start_byte()))
-                .map(|ty| ty.name.as_str())
         })
     }
 
@@ -153,7 +156,7 @@ impl Walk<'_> {
             key,
             ReceiverType {
                 name,
-                annotation: false,
+                annotation: parameter,
                 branch: Some(declaration.end_byte()),
             },
         );
@@ -203,6 +206,15 @@ impl Walk<'_> {
             return;
         }
         row.flags |= ref_flags::GO_RECEIVER;
+        if operand.kind() == "identifier"
+            && let Some(binding) = self.go_local_binding(operand, up)
+        {
+            row.flags |= if binding.annotation {
+                ref_flags::GO_PARAM
+            } else {
+                ref_flags::GO_LOCAL
+            };
+        }
         row.specifier = None;
         row.qualifier = self
             .go_expression(operand, up, 8)

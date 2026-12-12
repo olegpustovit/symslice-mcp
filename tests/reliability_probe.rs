@@ -1229,6 +1229,16 @@ fn references_follow_python_c3_and_stop_at_unknown_bases() {
         )
         .unwrap();
     assert!(reference_rows(&root, "files").is_empty(), "{root}");
+    assert_eq!(
+        root["data"]["overrides"]["pkg/models/branch.py"][0][4],
+        "Right.render"
+    );
+    let rows = right["data"]["files"]["pkg/client.py"].as_array().unwrap();
+    assert!(
+        rows.iter()
+            .any(|row| row[0] == 10 && row[4] == "via super() in Diamond(Right)"),
+        "{right}"
+    );
 }
 
 /// (file, line) of grouped reference rows, definitions excluded.

@@ -501,6 +501,9 @@ impl<'a> Walk<'a> {
             && !binding.original.is_empty()
         {
             specifier = Some(binding.specifier.clone());
+            if text != binding.original {
+                qualifier = Some(text.to_owned());
+            }
             name = binding.original.clone();
         }
         if self.has_errors && up.iter().any(|ancestor| ancestor.kind() == "ERROR") {

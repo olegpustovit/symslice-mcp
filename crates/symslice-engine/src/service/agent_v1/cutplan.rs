@@ -817,6 +817,9 @@ impl CodeService {
         if !sets.ambiguous_sites.is_empty() {
             body["ambiguous_sites"] = json!(sets.ambiguous_sites);
         }
+        if !sets.overrides.is_empty() {
+            body["overrides"] = json!(sets.overrides);
+        }
         if sets.counts.1 + sets.counts.2 > 0 {
             body["ambiguous_count"] = json!(sets.counts.1);
             body["weak_count"] = json!(sets.counts.2);

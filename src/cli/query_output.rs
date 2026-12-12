@@ -80,6 +80,10 @@ pub(super) fn render(
 /// `path:line: enclosing: text`, resolved rows first; name-only rows collapse into a count.
 fn references(out: &mut String, data: &Value, args: &Value, root: Option<&Path>) {
     reference_rows(out, &data["files"], root);
+    if data["overrides"].is_object() {
+        let _ = writeln!(out, "overrides:");
+        reference_rows(out, &data["overrides"], root);
+    }
     if data["ambiguous"]
         .as_object()
         .is_some_and(|rows| !rows.is_empty())
@@ -127,7 +131,11 @@ fn reference_rows(out: &mut String, group: &Value, root: Option<&Path>) {
                 .get((line as usize).wrapping_sub(1))
                 .map_or("", |l| l.trim());
             let code = &code[..code.floor_char_boundary(code.len().min(200))];
-            let _ = writeln!(out, "{path}:{line}: {label}: {code}");
+            let _ = write!(out, "{path}:{line}: {label}: {code}");
+            if let Some(evidence) = row[4].as_str() {
+                let _ = write!(out, " [{evidence}]");
+            }
+            out.push('\n');
         }
     }
 }

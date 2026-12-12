@@ -664,6 +664,9 @@ fn references(data: &mut Value, args: &Value) {
         out.insert("identifier".into(), id.clone());
     }
     out.insert("files".into(), group_rows(obj.get("items")));
+    if obj.contains_key("overrides") {
+        out.insert("overrides".into(), group_rows(obj.get("overrides")));
+    }
     if let Some(count) = obj
         .get("ambiguous_reference_count")
         .filter(|n| n.as_u64().unwrap_or(0) > 0)
@@ -727,6 +730,10 @@ fn group_rows(rows: Option<&Value>) -> Value {
             if !name.is_empty() {
                 cells.push(json!(format!("{name}#{kind_of}")));
             }
+        }
+        if let Some(evidence) = row.get("evidence") {
+            cells.resize(4, Value::Null);
+            cells.push(evidence.clone());
         }
         match groups.iter_mut().find(|(f, _)| *f == file) {
             Some((_, list)) => list.push(Value::Array(cells)),
@@ -811,6 +818,7 @@ fn impact(data: &mut Value) {
     for (field, output) in [
         ("resolved_sites", "sites"),
         ("ambiguous_sites", "ambiguous_sites"),
+        ("overrides", "overrides"),
     ] {
         if obj.contains_key(field) {
             out.insert(output.into(), group_rows(obj.get(field)));

@@ -401,8 +401,8 @@ fn refs_and_impact_print_path_line_enclosing_text_with_name_only_collapsed() {
     assert_eq!(output.status.code(), Some(0), "{output:?}");
     assert_eq!(
         String::from_utf8_lossy(&output.stdout),
-        "a.py:1: (definition): def helper():\nc.py:4: use: a.helper()\n\
-         ## possible references\nc.py:5: use: return x.helper()\n\
+        "a.py:1: (definition): def helper():\nc.py:4: use: a.helper() [import alias a]\n\
+         ## possible references\nc.py:5: use: return x.helper() [name only]\n\
          ## 1 name-only match: symslice refs --all -- 'a.py::helper'\n"
     );
     // Confidence notes go to stderr so pipes see only rows.
@@ -412,7 +412,7 @@ fn refs_and_impact_print_path_line_enclosing_text_with_name_only_collapsed() {
     );
     let all = fixture.stdout(&["refs", "--all", "a.py::helper"], 0);
     assert!(
-        all.ends_with("## name-only matches\npkg/orphan.py:2: orphan: helper()\n"),
+        all.ends_with("## name-only matches\npkg/orphan.py:2: orphan: helper() [name only]\n"),
         "{all}"
     );
     let impact = fixture.stdout(&["impact", "a.py::helper"], 0);
@@ -422,7 +422,10 @@ fn refs_and_impact_print_path_line_enclosing_text_with_name_only_collapsed() {
         "{impact}"
     );
     assert_eq!(lines.next(), Some("a.py:1: (definition): def helper():"));
-    assert_eq!(lines.next(), Some("c.py:4: use: a.helper()"));
+    assert_eq!(
+        lines.next(),
+        Some("c.py:4: use: a.helper() [import alias a]")
+    );
 }
 
 #[test]

@@ -36,6 +36,41 @@ struct MethodOrder {
 }
 
 impl Resolver<'_> {
+    pub(super) fn python_overrides(&mut self) -> anyhow::Result<Vec<usize>> {
+        let mut overrides = Vec::new();
+        if !self.targets.iter().any(|&i| {
+            self.definitions[i].kind == "method"
+                && symslice_language_support::language_id_for_path(&self.definitions[i].file_path)
+                    .as_str()
+                    == "python"
+        }) {
+            return Ok(overrides);
+        }
+        for (index, definition) in self.definitions.iter().enumerate() {
+            crate::rpc::check_cancelled()?;
+            if definition.kind != "method"
+                || symslice_language_support::language_id_for_path(&definition.file_path).as_str()
+                    != "python"
+            {
+                continue;
+            }
+            let owner = container(&definition.qualified_name);
+            let Some(class) = self.python_class(&definition.file_path, owner, None)? else {
+                continue;
+            };
+            let order = self.python_order(&class, &mut Vec::new())?;
+            if order.classes.iter().skip(1).any(|base| {
+                self.targets.iter().any(|&target| {
+                    let target = &self.definitions[target];
+                    target.file_path == base.file && container(&target.qualified_name) == base.name
+                })
+            }) {
+                overrides.push(index);
+            }
+        }
+        Ok(overrides)
+    }
+
     pub(super) fn classify_python(
         &mut self,
         file: &str,

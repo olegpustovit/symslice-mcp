@@ -56,6 +56,8 @@ fn callers_validates_refs_and_preserves_ambiguous_evidence() {
     );
     assert_eq!(result["calls"][0]["ambiguous"], false, "{reply}");
     assert_eq!(result["calls"][1]["ambiguous"], true, "{reply}");
+    assert_eq!(result["calls"][0]["evidence"], "same file", "{reply}");
+    assert_eq!(result["calls"][1]["evidence"], "name only", "{reply}");
     assert_eq!(result["calls"].as_array().unwrap().len(), 2, "{reply}");
     assert_eq!(result["refs"]["name_only_count"], 1, "{reply}");
     assert!(

@@ -104,6 +104,10 @@ pub mod ref_flags {
     pub const RUST_TRAIT_LINK: u32 = 16384;
     /// A Rust module alias visible in its defining module and descendants.
     pub const RUST_PRIVATE_ALIAS: u32 = 32768;
+    /// Go selector operand bound by a parameter declaration.
+    pub const GO_PARAM: u32 = 65536;
+    /// Go selector operand bound by a local declaration.
+    pub const GO_LOCAL: u32 = 131072;
     /// Internal evidence records identifying the owner of indexed impl functions.
     pub const RUST_IMPL_PREFIX: &str = "@rust-impl:";
     /// Internal evidence records for explicit Rust public use bindings.

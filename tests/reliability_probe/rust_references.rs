@@ -77,14 +77,13 @@ impl Probe for Item { fn check(&self) {} }
             json!({"kind":"symbol", "ref":"src/traits.rs::Probe.check#function"}),
         )
         .unwrap();
+    assert!(reference_rows(&response, "files").is_empty(), "{response}");
     assert_eq!(
-        reference_rows(&response, "files"),
-        owned(&[("src/implementation.rs", 3)]),
+        response["data"]["overrides"],
+        json!({
+            "src/implementation.rs": [[3, 26, "def", null, "implements Probe"]]
+        }),
         "{response}"
-    );
-    assert_eq!(
-        response["data"]["files"]["src/implementation.rs"][0][2],
-        "use"
     );
 }
 

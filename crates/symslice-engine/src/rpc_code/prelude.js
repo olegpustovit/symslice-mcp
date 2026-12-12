@@ -101,7 +101,7 @@
     })));
   };
   const refRows = (files, ambiguous) => Object.entries(files ?? {}).flatMap(([path, rows]) =>
-    rows.map(([line, column, kind, name]) => ({path, line, column, kind, name, ambiguous})));
+    rows.map(([line, column, kind, name, evidence]) => ({path, line, column, kind, name, ambiguous, evidence})));
   api.refs = (a, b) => {
     const reply = references(a, b);
     const data = reply.data;
@@ -127,13 +127,14 @@
     if (path && line != null) {
       const sep = row.matched === false ? '-' : ':';
       const loc = path + sep + line;
+      const evidence = row.evidence ? ' [' + row.evidence + ']' : '';
       if (typeof row.text === 'string') return loc + sep + row.text;
       if (!compact && (row.ref || row.kind)) {
         const name = (row.name ?? row.ref?.split('::')[1])?.split('#')[0];
         return loc + ': ' + (name ?? (row.kind === 'def' ? '(definition)' : '(top level)')) +
-          (row.signature ? ': ' + row.signature : '');
+          (row.signature ? ': ' + row.signature : '') + evidence;
       }
-      return [loc, row.signature ?? row.name ?? ''].join(' ').trimEnd();
+      return [loc, row.signature ?? row.name ?? ''].join(' ').trimEnd() + evidence;
     }
     return row.message ?? stringify(row);
   };
@@ -176,8 +177,8 @@
     confidence: reply._meta?.confidence,
   });
   const callSites = (files, ambiguous) => Object.entries(files ?? {}).flatMap(([file, rows]) =>
-      rows.filter(row => row[2] === 'call' && row[3]).map(([line, column, , enclosing]) =>
-        ({file, line, column, ref: file + '::' + enclosing, ambiguous})));
+      rows.filter(row => row[2] === 'call' && row[3]).map(([line, column, , enclosing, evidence]) =>
+        ({file, line, column, ref: file + '::' + enclosing, ambiguous, evidence})));
   api.callers = (ref, options = {}) => {
     const args = typeof ref === 'string'
       ? {...options, ref}
@@ -186,7 +187,7 @@
         : argError('callers', '(ref: string, options?) or {ref: string, ...}');
     const reply = invoke('callers', args);
     const rows = [...callSites(reply.data?.files, false), ...callSites(reply.data?.ambiguous, true)];
-    return list(reply, rows, graph(reply, rows));
+    return list(reply, rows, {...graph(reply, rows), overrides: reply.data?.overrides ?? {}});
   };
   for (const kind of ['imports', 'importers']) {
     api[kind] = (path, options) => {
