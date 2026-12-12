@@ -7,6 +7,8 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use symslice_core::{StoredReference, ref_flags};
 use symslice_storage::storage::{IndexStore, NamedSymbol};
 mod outgoing;
+mod python;
+mod rust;
 pub(crate) use outgoing::callees;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -65,6 +67,7 @@ pub(crate) fn resolve(
         definitions: &definitions,
         targets: &targets,
         cache: FxHashMap::default(),
+        python: python::PythonClasses::default(),
         reach: targets
             .iter()
             .map(|&t| std::iter::once(definitions[t].file_path.clone()).collect())
@@ -96,6 +99,7 @@ struct Resolver<'a> {
     definitions: &'a [NamedSymbol],
     targets: &'a [usize],
     cache: FxHashMap<(String, String), Option<String>>,
+    python: python::PythonClasses,
     /// Per target: files through which its name can be imported.
     reach: Vec<FxHashSet<String>>,
 }
@@ -236,6 +240,12 @@ impl Resolver<'_> {
     }
 
     fn classify_member(&mut self, file: &str, row: &StoredReference) -> anyhow::Result<Verdict> {
+        if row.flags & ref_flags::RUST_CALL != 0 {
+            return self.classify_rust_call(file, row);
+        }
+        if row.flags & ref_flags::PYTHON_RECEIVER != 0 {
+            return self.classify_python(file, row);
+        }
         let qualifier = row.qualifier.as_deref().unwrap_or("");
         if row.flags & ref_flags::IMPORTED_TYPE != 0 {
             return self.classify_imported_type(

@@ -84,8 +84,24 @@ pub mod ref_flags {
     pub const IMPORTED_TYPE: u32 = 64;
     /// An unqualified call in a language with directory-scoped packages.
     pub const PACKAGE_CALL: u32 = 128;
+    /// Member access on a Python receiver with class evidence.
+    pub const PYTHON_RECEIVER: u32 = 256;
+    /// Zero-argument super() in an indexed Python method.
+    pub const PYTHON_SUPER: u32 = 512;
+    /// Prefix of internal Python records holding a class's ordered bases.
+    pub const PYTHON_BASES: &str = "@python-bases:";
     /// Internal record for a Go file's package declaration.
     pub const GO_PACKAGE_RECORD: &str = "@go-package";
+    /// Rust member call requiring evidence of its receiver owner.
+    pub const RUST_CALL: u32 = 1024;
+    /// Rust path-qualified call, which can also name a module function.
+    pub const RUST_SCOPED_CALL: u32 = 2048;
+    /// A receiver constructed with `Type::new` or an impl record proving its return type.
+    pub const RUST_CONSTRUCTED: u32 = 4096;
+    /// Internal evidence records identifying the owner of indexed impl functions.
+    pub const RUST_IMPL_PREFIX: &str = "@rust-impl:";
+    /// Internal evidence records for explicit Rust public use bindings.
+    pub const RUST_REEXPORT_PREFIX: &str = "@rust-reexport:";
 }
 
 /// Give symbols that repeat an earlier symbol's id in the same file a `~n`

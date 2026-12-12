@@ -125,7 +125,7 @@ def run():
     );
     assert_eq!(
         named(&rust, "find")[0].qualifier.as_deref(),
-        Some("Matcher")
+        Some("self::Matcher")
     );
 }
 
@@ -210,6 +210,17 @@ fn python_parameters_keep_their_declared_receiver_types() {
     }
     assert_eq!(hits[2].qualifier.as_deref(), Some("unknown"));
     assert_eq!(hits[3].qualifier.as_deref(), Some("plain"));
+}
+
+#[test]
+fn python_private_constructor_qualifies_the_receiver() {
+    let found = rows(
+        "pkg/client.py",
+        "from .model import _Template\ndef run():\n    value = _Template()\n    value.render()\n",
+    );
+    let hit = named(&found, "render")[0];
+    assert_eq!(hit.qualifier.as_deref(), Some("_Template"));
+    assert_eq!(hit.specifier.as_deref(), Some(".model"));
 }
 
 #[test]

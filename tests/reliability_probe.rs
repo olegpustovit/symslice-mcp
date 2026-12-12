@@ -21,6 +21,8 @@ use serde_json::{Value, json};
 use symslice_engine::config::AppConfig;
 use symslice_engine::service::CodeService;
 use tempfile::tempdir;
+#[path = "reliability_probe/rust_references.rs"]
+mod rust_references;
 
 // ── Tier budgets (mirror AGENTS.md) ─────────────────────────────────────────
 
@@ -1167,6 +1169,64 @@ fn references_distinguish_annotated_methods_from_module_functions() {
         )
         .unwrap();
     assert!(reference_rows(&function, "files").is_empty(), "{function}");
+}
+
+#[test]
+fn references_follow_python_c3_and_stop_at_unknown_bases() {
+    let env = build_env_from(
+        false,
+        &[
+            ("pkg/__init__.py", ""),
+            (
+                "pkg/models/__init__.py",
+                "from .root import *\nfrom .branch import *\n",
+            ),
+            (
+                "pkg/models/root.py",
+                "class Root:\n    def render(self):\n        return 0\n",
+            ),
+            (
+                "pkg/models/branch.py",
+                "from .root import Root\nclass Left(Root):\n    pass\nclass Right(Root):\n    def render(self):\n        return 1\n",
+            ),
+            (
+                "pkg/client.py",
+                "from . import models\nfrom .models.branch import Right as R\nclass Diamond(models.Left, R):\n    @classmethod\n    def via_class(cls):\n        return cls.render()\n    def via_self(self):\n        return self.render()\n    def via_super(self):\n        return super().render()\n\ndef via_type(value: Diamond):\n    return value.render()\n\ndef via_constructor():\n    instance = Diamond()\n    return instance.render()\n",
+            ),
+            (
+                "pkg/unknown.py",
+                "from external import Unknown\nfrom .models.branch import Right\nclass Mixed(Unknown, Right):\n    def go(self):\n        return super().render()\n\ndef maybe_rebound(value, condition):\n    if condition:\n        value = Right()\n        return value.render()\n    return value.render()\n",
+            ),
+        ],
+    );
+    let right = env.call("references", json!({"kind":"symbol", "ref":"pkg/models/branch.py::Right.render#method", "include_weak":true})).unwrap();
+    assert_eq!(
+        reference_rows(&right, "files"),
+        owned(&[
+            ("pkg/client.py", 6),
+            ("pkg/client.py", 8),
+            ("pkg/client.py", 10),
+            ("pkg/client.py", 13),
+            ("pkg/client.py", 17),
+            ("pkg/unknown.py", 10)
+        ]),
+        "{right}"
+    );
+    assert!(
+        reference_rows(&right, "ambiguous").contains(&("pkg/unknown.py".to_owned(), 5)),
+        "{right}"
+    );
+    assert!(
+        reference_rows(&right, "ambiguous").contains(&("pkg/unknown.py".to_owned(), 11)),
+        "{right}"
+    );
+    let root = env
+        .call(
+            "references",
+            json!({"kind":"symbol", "ref":"pkg/models/root.py::Root.render#method"}),
+        )
+        .unwrap();
+    assert!(reference_rows(&root, "files").is_empty(), "{root}");
 }
 
 /// (file, line) of grouped reference rows, definitions excluded.

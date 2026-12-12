@@ -8,6 +8,8 @@ use tree_sitter::Node;
 
 use crate::ImportEdge;
 use crate::traits::Language;
+mod python;
+mod rust;
 
 /// Per-file record cap; a generated file beyond it keeps its first records.
 const MAX_REFERENCES: usize = 50_000;
@@ -95,8 +97,15 @@ struct Binding {
     original: String,
 }
 
+struct ReceiverType {
+    name: String,
+    annotation: bool,
+    branch: Option<usize>,
+}
+
 struct Walk<'a> {
     source: &'a str,
+    python: bool,
     rust: bool,
     go: bool,
     symbols: Vec<(usize, usize, &'a StoredSymbol)>,
@@ -106,7 +115,7 @@ struct Walk<'a> {
     bindings: FxHashMap<String, Binding>,
     locals: FxHashSet<(usize, String)>,
     /// Constructor type of a local (`t = Template(...)`), per scope.
-    types: FxHashMap<(usize, String), (String, bool)>,
+    types: FxHashMap<(usize, String), ReceiverType>,
     rows: Vec<(StoredReference, Option<usize>)>,
     /// Whether the tree has parse errors; most files have none.
     has_errors: bool,
@@ -184,6 +193,7 @@ fn records(
     ordered.sort_by_key(|(start, end, _)| (*start, std::cmp::Reverse(*end)));
     let mut walk = Walk {
         source,
+        python: language.id() == crate::PYTHON,
         symbols: ordered,
         next_symbol: 0,
         open: Vec::new(),
@@ -207,6 +217,14 @@ fn records(
         }
         walk.alias(node);
         walk.wildcard(node);
+        if walk.rust && node.kind() == "use_declaration" {
+            for row in rust::reexports(&walk, node, &up) {
+                walk.rows.push((row, None));
+            }
+        }
+        if walk.python && node.kind() == "class_definition" {
+            walk.python_bases(node);
+        }
         if node.kind() == "package_clause"
             && walk.go
             && let Some(package) = node.named_child(0)
@@ -337,6 +355,12 @@ impl<'a> Walk<'a> {
             return;
         }
         let (enclosing, scope) = self.enclosing(node.start_byte());
+        if self.rust
+            && let Some(row) = rust::implementation(self, node, up, enclosing)
+        {
+            self.rows.push((row, None));
+            return;
+        }
         // Single letters are recorded only when imported, but still carry
         // their constructed type (`t = Template(..)`).
         let short = text.len() < 2 && !self.bindings.contains_key(text);
@@ -345,14 +369,19 @@ impl<'a> Walk<'a> {
             // Before the definition check: Go parameters are declarations too.
             let key = (scope.unwrap_or(usize::MAX), text.to_owned());
             match self.assigned_type(node, up) {
-                Some(ty) => self.types.insert(
+                Some(name) => self.types.insert(
                     key,
-                    (
-                        ty,
-                        parent.is_some_and(|parent| {
+                    ReceiverType {
+                        name,
+                        annotation: parent.is_some_and(|parent| {
                             matches!(parent.kind(), "typed_parameter" | "typed_default_parameter")
                         }),
-                    ),
+                        branch: if self.python {
+                            python::assignment_branch(up)
+                        } else {
+                            None
+                        },
+                    },
                 ),
                 None => self.types.remove(&key),
             };
@@ -389,20 +418,38 @@ impl<'a> Walk<'a> {
         }) && let Some(receiver) = before_previous
         {
             flags |= ref_flags::MEMBER;
-            let receiver = self.text(receiver);
+            let receiver_node = receiver;
+            let receiver = self.text(receiver_node);
             if SELF_NAMES.contains(&receiver) {
                 flags |= ref_flags::SELF_RECEIVER;
             }
             let local_type = self
                 .types
-                .get(&(scope.unwrap_or(usize::MAX), receiver.to_owned()));
+                .get(&(scope.unwrap_or(usize::MAX), receiver.to_owned()))
+                .filter(|ty| {
+                    ty.branch
+                        .is_none_or(|branch| up.iter().any(|node| node.id() == branch))
+                });
             let inferred = local_type
-                .map(|(ty, _)| ty.as_str())
+                .map(|ty| ty.name.as_str())
                 .or_else(|| constructor_type(receiver));
-            if let Some((ty, true)) = local_type {
+            if self.python
+                && let Some((class, module, is_super)) = self.python_receiver(
+                    receiver_node,
+                    enclosing,
+                    local_type.map(|ty| ty.name.as_str()),
+                )
+            {
+                flags |= ref_flags::PYTHON_RECEIVER;
+                if is_super {
+                    flags |= ref_flags::PYTHON_SUPER;
+                }
+                qualifier = Some(class);
+                specifier = module;
+            } else if let Some(ty) = local_type.filter(|ty| ty.annotation) {
                 if let Some(binding) = self
                     .bindings
-                    .get(ty)
+                    .get(&ty.name)
                     .filter(|binding| !binding.original.is_empty())
                 {
                     flags |= ref_flags::IMPORTED_TYPE;
@@ -447,18 +494,19 @@ impl<'a> Walk<'a> {
             flags |= ref_flags::FIELD;
         }
         let point = node.start_position();
-        self.rows.push((
-            StoredReference {
-                name,
-                line: point.row as u32 + 1,
-                column: point.column as u32 + 1,
-                enclosing: enclosing.map(|symbol| symbol.id.clone()),
-                qualifier,
-                specifier,
-                flags,
-            },
-            scope,
-        ));
+        let mut row = StoredReference {
+            name,
+            line: point.row as u32 + 1,
+            column: point.column as u32 + 1,
+            enclosing: enclosing.map(|symbol| symbol.id.clone()),
+            qualifier,
+            specifier,
+            flags,
+        };
+        if self.rust {
+            rust::call(self, node, up, &mut row);
+        }
+        self.rows.push((row, scope));
     }
 
     /// The type a binding gets: `t = Template(...)`, `let t = Template::new(..)`,
@@ -472,7 +520,7 @@ impl<'a> Walk<'a> {
             "variable_declarator" => ("name", "value"),
             "typed_parameter" | "typed_default_parameter" => {
                 let ty = self.text(parent.child_by_field_name("type")?);
-                return type_name(ty).filter(|name| *name == ty).map(str::to_owned);
+                return python::plain_path(ty).then(|| ty.to_owned());
             }
             "parameter_declaration" | "var_spec" => {
                 if let Some(ty) = parent.child_by_field_name("type") {
@@ -492,7 +540,11 @@ impl<'a> Walk<'a> {
         if parent.child_by_field_name(target)?.id() != node.id() {
             return None;
         }
-        constructor_type(self.text(parent.child_by_field_name(value)?)).map(str::to_owned)
+        let value = parent.child_by_field_name(value)?;
+        if self.python {
+            return self.python_constructor(value).map(str::to_owned);
+        }
+        constructor_type(self.text(value)).map(str::to_owned)
     }
 
     /// Go `x, y := a, b` and `var x, y = a, b`: the type of the value at the
