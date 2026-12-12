@@ -6,6 +6,8 @@
 
 - `symslice grep` takes ripgrep's flags and prints rg's `path:line:text` lines and exit codes, with a
   `## path > Foo.bar Lstart-end` line when matches enter a symbol whose def line is not among them.
+- A transparent `rg`/`grep` shim: the binary invoked as `rg` or `grep` runs the real tool and adds symbol
+  header lines only to output read directly by the calling agent; everything else is the real tool unchanged.
 - `symslice show` prints numbered lines for ranges, line numbers, `path:Name` and bare names, several per call.
 
 ### Changed

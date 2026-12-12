@@ -19,7 +19,9 @@ use symslice_engine::explore::headers::{SymbolHeaders, workspace_root};
 /// Total time spent finding symbols before the rest of the output passes through bare.
 const HEADER_BUDGET: Duration = Duration::from_millis(300);
 
-const SHELLS: &[&str] = &["sh", "bash", "dash", "zsh", "ksh", "fish", "busybox", "mksh"];
+const SHELLS: &[&str] = &[
+    "sh", "bash", "dash", "zsh", "ksh", "fish", "busybox", "mksh",
+];
 
 struct Tool {
     /// Short flags that take a value.
@@ -35,20 +37,57 @@ const GREP: Tool = Tool {
     short_values: "efmABCdDX",
     short_plain: "lLcqoZzV",
     long_values: &[
-        "regexp", "file", "max-count", "after-context", "before-context", "context", "include",
-        "exclude", "exclude-from", "exclude-dir", "directories", "devices", "binary-files",
-        "label", "group-separator",
+        "regexp",
+        "file",
+        "max-count",
+        "after-context",
+        "before-context",
+        "context",
+        "include",
+        "exclude",
+        "exclude-from",
+        "exclude-dir",
+        "directories",
+        "devices",
+        "binary-files",
+        "label",
+        "group-separator",
     ],
     long_flags: &[
-        "line-number", "ignore-case", "no-ignore-case", "word-regexp", "line-regexp",
-        "fixed-strings", "extended-regexp", "basic-regexp", "perl-regexp", "invert-match",
-        "with-filename", "no-filename", "recursive", "dereference-recursive", "no-messages",
-        "text", "initial-tab", "byte-offset", "line-buffered", "no-group-separator", "color",
+        "line-number",
+        "ignore-case",
+        "no-ignore-case",
+        "word-regexp",
+        "line-regexp",
+        "fixed-strings",
+        "extended-regexp",
+        "basic-regexp",
+        "perl-regexp",
+        "invert-match",
+        "with-filename",
+        "no-filename",
+        "recursive",
+        "dereference-recursive",
+        "no-messages",
+        "text",
+        "initial-tab",
+        "byte-offset",
+        "line-buffered",
+        "no-group-separator",
+        "color",
         "colour",
     ],
     long_plain: &[
-        "null", "null-data", "files-with-matches", "files-without-match", "count", "quiet",
-        "silent", "only-matching", "help", "version",
+        "null",
+        "null-data",
+        "files-with-matches",
+        "files-without-match",
+        "count",
+        "quiet",
+        "silent",
+        "only-matching",
+        "help",
+        "version",
     ],
 };
 
@@ -56,28 +95,108 @@ const RG: Tool = Tool {
     short_values: "efgtTmABCjMdEr",
     short_plain: "lcqo0hVp",
     long_values: &[
-        "regexp", "file", "glob", "iglob", "type", "type-not", "type-add", "type-clear",
-        "max-count", "after-context", "before-context", "context", "threads", "max-columns",
-        "max-depth", "encoding", "replace", "max-filesize", "sort", "sortr", "colors",
-        "context-separator", "field-match-separator", "field-context-separator",
-        "path-separator", "pre", "pre-glob", "ignore-file", "engine", "dfa-size-limit",
+        "regexp",
+        "file",
+        "glob",
+        "iglob",
+        "type",
+        "type-not",
+        "type-add",
+        "type-clear",
+        "max-count",
+        "after-context",
+        "before-context",
+        "context",
+        "threads",
+        "max-columns",
+        "max-depth",
+        "encoding",
+        "replace",
+        "max-filesize",
+        "sort",
+        "sortr",
+        "colors",
+        "context-separator",
+        "field-match-separator",
+        "field-context-separator",
+        "path-separator",
+        "pre",
+        "pre-glob",
+        "ignore-file",
+        "engine",
+        "dfa-size-limit",
         "regex-size-limit",
     ],
     long_flags: &[
-        "line-number", "no-line-number", "ignore-case", "case-sensitive", "smart-case",
-        "word-regexp", "line-regexp", "fixed-strings", "invert-match", "with-filename",
-        "no-filename", "hidden", "no-hidden", "no-ignore", "no-ignore-vcs", "no-ignore-parent",
-        "no-ignore-dot", "no-ignore-global", "no-ignore-exclude", "no-ignore-files",
-        "no-ignore-messages", "follow", "no-follow", "search-zip", "text", "binary", "no-heading",
-        "trim", "no-messages", "multiline", "multiline-dotall", "pcre2", "no-pcre2",
-        "unrestricted", "crlf", "no-config", "sort-files", "column", "no-column", "vimgrep",
-        "line-buffered", "block-buffered", "byte-offset", "one-file-system", "mmap", "no-mmap",
-        "no-unicode", "max-columns-preview", "color", "colour", "stats",
+        "line-number",
+        "no-line-number",
+        "ignore-case",
+        "case-sensitive",
+        "smart-case",
+        "word-regexp",
+        "line-regexp",
+        "fixed-strings",
+        "invert-match",
+        "with-filename",
+        "no-filename",
+        "hidden",
+        "no-hidden",
+        "no-ignore",
+        "no-ignore-vcs",
+        "no-ignore-parent",
+        "no-ignore-dot",
+        "no-ignore-global",
+        "no-ignore-exclude",
+        "no-ignore-files",
+        "no-ignore-messages",
+        "follow",
+        "no-follow",
+        "search-zip",
+        "text",
+        "binary",
+        "no-heading",
+        "trim",
+        "no-messages",
+        "multiline",
+        "multiline-dotall",
+        "pcre2",
+        "no-pcre2",
+        "unrestricted",
+        "crlf",
+        "no-config",
+        "sort-files",
+        "column",
+        "no-column",
+        "vimgrep",
+        "line-buffered",
+        "block-buffered",
+        "byte-offset",
+        "one-file-system",
+        "mmap",
+        "no-mmap",
+        "no-unicode",
+        "max-columns-preview",
+        "color",
+        "colour",
+        "stats",
     ],
     long_plain: &[
-        "files-with-matches", "files-without-match", "count", "count-matches", "quiet",
-        "only-matching", "json", "files", "type-list", "null", "null-data", "heading", "pretty",
-        "help", "version", "passthru",
+        "files-with-matches",
+        "files-without-match",
+        "count",
+        "count-matches",
+        "quiet",
+        "only-matching",
+        "json",
+        "files",
+        "type-list",
+        "null",
+        "null-data",
+        "heading",
+        "pretty",
+        "help",
+        "version",
+        "passthru",
     ],
 };
 
@@ -87,7 +206,9 @@ pub(super) fn run(tool: &str) -> i32 {
         eprintln!("{tool}: the symslice shim found no other {tool} on PATH");
         return 127;
     };
-    let off = std::env::var_os("SYMSLICE_SHIM").is_some_and(|v| v == "off");
+    // An rg config file can add flags (--json, --count, ...) that this shim never sees.
+    let off = std::env::var_os("SYMSLICE_SHIM").is_some_and(|v| v == "off")
+        || (tool == "rg" && std::env::var_os("RIPGREP_CONFIG_PATH").is_some());
     match (!off).then(|| plan(tool, &args)).flatten() {
         Some(single_file) => annotate(&real, tool, &args, single_file),
         None => {
@@ -120,7 +241,11 @@ fn plan(tool: &str, args: &[OsString]) -> Option<Option<PathBuf>> {
     let cwd = std::env::current_dir().ok()?;
     let root = workspace_root(&cwd)?;
     if operands.is_empty() {
-        let stdin_input = if tool == "rg" { stdin_is_readable() } else { !recursive };
+        let stdin_input = if tool == "rg" {
+            stdin_is_readable()
+        } else {
+            !recursive
+        };
         if stdin_input {
             return None;
         }
@@ -159,7 +284,9 @@ fn operands(table: &Tool, args: &[OsString]) -> Option<(Vec<OsString>, bool)> {
             continue;
         }
         if let Some(long) = text.strip_prefix("--") {
-            let (name, inline) = long.split_once('=').map_or((long, None), |(n, v)| (n, Some(v)));
+            let (name, inline) = long
+                .split_once('=')
+                .map_or((long, None), |(n, v)| (n, Some(v)));
             if table.long_plain.contains(&name) {
                 return None;
             }
@@ -248,19 +375,31 @@ fn holds_read_end(pid: u32, pipe: &str) -> bool {
     };
     fds.flatten().any(|fd| {
         std::fs::read_link(fd.path()).is_ok_and(|t| t.as_os_str() == OsStr::new(pipe))
-            && std::fs::read_to_string(format!("/proc/{pid}/fdinfo/{}", fd.file_name().to_string_lossy()))
-                .ok()
-                .and_then(|info| {
-                    let flags = info.lines().find_map(|l| l.strip_prefix("flags:"))?.trim().to_owned();
-                    u32::from_str_radix(&flags, 8).ok()
-                })
-                .is_some_and(|flags| flags & 3 == 0)
+            && std::fs::read_to_string(format!(
+                "/proc/{pid}/fdinfo/{}",
+                fd.file_name().to_string_lossy()
+            ))
+            .ok()
+            .and_then(|info| {
+                let flags = info
+                    .lines()
+                    .find_map(|l| l.strip_prefix("flags:"))?
+                    .trim()
+                    .to_owned();
+                u32::from_str_radix(&flags, 8).ok()
+            })
+            .is_some_and(|flags| flags & 3 == 0)
     })
 }
 
 /// Runs the real tool and copies its output, inserting symbol lines before matches.
 fn annotate(real: &Path, tool: &str, args: &[OsString], single_file: Option<PathBuf>) -> i32 {
-    let mut child = match Command::new(real).arg0(tool).args(args).stdout(Stdio::piped()).spawn() {
+    let mut child = match Command::new(real)
+        .arg0(tool)
+        .args(args)
+        .stdout(Stdio::piped())
+        .spawn()
+    {
         Ok(child) => child,
         Err(err) => {
             eprintln!("{tool}: could not run {}: {err}", real.display());
@@ -284,7 +423,11 @@ fn annotate(real: &Path, tool: &str, args: &[OsString], single_file: Option<Path
     if let Err(err) = copied {
         let _ = child.kill();
         let _ = child.wait();
-        return if err.kind() == io::ErrorKind::BrokenPipe { 141 } else { 2 };
+        return if err.kind() == io::ErrorKind::BrokenPipe {
+            141
+        } else {
+            2
+        };
     }
     match child.wait() {
         Ok(status) => status
@@ -310,7 +453,11 @@ struct Annotator {
 }
 
 impl Annotator {
-    fn copy(&mut self, mut reader: BufReader<std::process::ChildStdout>, out: &mut dyn Write) -> io::Result<()> {
+    fn copy(
+        &mut self,
+        mut reader: BufReader<std::process::ChildStdout>,
+        out: &mut dyn Write,
+    ) -> io::Result<()> {
         let mut line = Vec::new();
         loop {
             line.clear();
@@ -356,7 +503,10 @@ impl Annotator {
     /// `path:line:` at the start of a match line, or `line:` when one file is searched.
     fn parse(&mut self, line: &[u8]) -> Option<(Vec<u8>, u32)> {
         for (i, _) in line.iter().enumerate().filter(|(_, b)| **b == b':') {
-            let digits = line[i + 1..].iter().take_while(|b| b.is_ascii_digit()).count();
+            let digits = line[i + 1..]
+                .iter()
+                .take_while(|b| b.is_ascii_digit())
+                .count();
             if i == 0 || digits == 0 || line.get(i + 1 + digits) != Some(&b':') {
                 continue;
             }
@@ -393,7 +543,12 @@ impl Annotator {
         }
         self.current = Some(key);
         let (name, start, end) = found?;
-        (number != start).then(|| format!("## {} > {name} L{start}-{end}\n", String::from_utf8_lossy(path)))
+        (number != start).then(|| {
+            format!(
+                "## {} > {name} L{start}-{end}\n",
+                String::from_utf8_lossy(path)
+            )
+        })
     }
 }
 

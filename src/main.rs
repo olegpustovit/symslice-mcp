@@ -212,7 +212,11 @@ fn arg_string(arg: OsString) -> anyhow::Result<String> {
 
 fn main() {
     let invoked = std::env::args_os().next();
-    match invoked.as_deref().and_then(|arg| Path::new(arg).file_stem()).and_then(|n| n.to_str()) {
+    match invoked
+        .as_deref()
+        .and_then(|arg| Path::new(arg).file_stem())
+        .and_then(|n| n.to_str())
+    {
         Some("symslice") => std::process::exit(query::run()),
         Some(tool @ ("rg" | "grep")) => std::process::exit(shim::run(tool)),
         _ => {}

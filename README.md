@@ -169,6 +169,8 @@ Use `--json` for the MCP envelope. The first call builds the shared index. Subse
 
 `symslice grep` takes ripgrep's flags (`-i -w -F -l -c -A/-B/-C -g -t -e`) and prints `path:line:text` like `rg -n --sort path`, with a `## path > Foo.bar L120-180` line when matches enter a symbol whose def line is not among them; `--no-symbols` drops those lines. It reads the index when a file's fingerprint matches and parses the file otherwise, so it never builds an index or waits for one. `symslice show` prints numbered lines (`cat -n` format) for ranges, a line's enclosing symbol, `path:Name` or a bare `Name`, several per call. Results go to stdout; errors, warnings and freshness notes go to stderr, so every command works in a pipe.
 
+To give agents these headers without changing how they search, link the binary as `rg` and `grep` in a directory ahead of the real tools on PATH (`ln -s "$(command -v symslice-mcp)" ~/.symslice/bin/rg`, same for `grep`). The shim runs the real tool and passes its output through byte for byte, adding header lines only when the output goes straight to the calling agent: never into a pipe, `$(...)`, a file or a terminal, never with `-l -c -q -o -Z --json` or an unknown flag, never for stdin input, paths outside the workspace or when `RIPGREP_CONFIG_PATH` is set. `SYMSLICE_SHIM=off` turns it off.
+
 The CLI exits `1` when a requested ref cannot be found and the query returns no result, and `symslice grep` exits `1` when no line matched. Invalid arguments, including an empty search query, exit `2`.
 
 ## Update or uninstall

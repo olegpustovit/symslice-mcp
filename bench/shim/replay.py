@@ -1,9 +1,17 @@
-"""Runs inside one SWE-bench container: each command with real tools, then with the shim on PATH."""
+"""Runs inside one SWE-bench container: each command with real tools, then with the shim on PATH.
+With SORTED_RG=1 the real rg is a wrapper adding --sort=path (both arms), so rg output order is deterministic."""
 import json, os, re, subprocess, sys, time
 
 HEADER = re.compile(rb"^## .+ > .+ L\d+-\d+$")
 base = os.environ["PATH"]
-paths = {"real": "/opt/rg:" + base, "shim": "/opt/ss/bin:/opt/rg:" + base}
+rgdir = "/opt/rg"
+if os.environ.get("SORTED_RG") == "1":
+    rgdir = "/tmp/rgsorted"
+    os.makedirs(rgdir, exist_ok=True)
+    with open(rgdir + "/rg", "w") as f:
+        f.write('#!/bin/sh\nexec /opt/rg/rg --sort=path "$@"\n')
+    os.chmod(rgdir + "/rg", 0o755)
+paths = {"real": rgdir + ":" + base, "shim": "/opt/ss/bin:" + rgdir + ":" + base}
 
 def run(command, which):
     env = dict(os.environ, PATH=paths[which], SYMSLICE_INDEX_DIR="/tmp/ssidx")
@@ -27,6 +35,7 @@ for command in json.load(open(sys.argv[1])):
         row["real_deterministic"] = again[0] == real[0]
         row["same_sorted"] = sorted(stripped.split(b"\n")) == sorted(real[0].split(b"\n"))
         row["diff_sample"] = [real[0][:300].decode("utf-8", "replace"), stripped[:300].decode("utf-8", "replace")]
+        row["full"] = [real[0][:20000].decode("utf-8", "replace"), shim[0][:20000].decode("utf-8", "replace")]
     if not row["same_stderr"]:
         row["stderr_sample"] = [real[1][:200].decode("utf-8", "replace"), shim[1][:200].decode("utf-8", "replace")]
     out.append(row)

@@ -58,6 +58,9 @@ mod fuzzy_two_lane;
 #[cfg(unix)]
 #[path = "grep_show_cli.rs"]
 mod grep_show_cli;
+#[cfg(target_os = "linux")]
+#[path = "shim_cli.rs"]
+mod shim_cli;
 #[path = "hooks_cli.rs"]
 mod hooks_cli;
 #[path = "hotspots.rs"]

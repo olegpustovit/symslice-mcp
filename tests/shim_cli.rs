@@ -1,0 +1,268 @@
+//! Transparent `grep`/`rg` shim: a symlink named `grep` ahead of the real tool on PATH prints the
+//! real output byte for byte, adding `## path > Symbol Lstart-end` lines only when the output goes
+//! straight to the calling process (here the test, standing in for the agent harness).
+
+use std::os::unix::fs::symlink;
+use std::path::PathBuf;
+use std::process::{Command, Output, Stdio};
+
+const BINARY: &str = env!("CARGO_BIN_EXE_symslice-mcp");
+
+struct Fixture {
+    root: tempfile::TempDir,
+    workspace: PathBuf,
+    path: std::ffi::OsString,
+}
+
+impl Fixture {
+    fn new() -> Self {
+        let root = tempfile::tempdir().unwrap();
+        let workspace = root.path().join("p");
+        std::fs::create_dir_all(workspace.join(".git")).unwrap();
+        std::fs::create_dir_all(workspace.join("pkg")).unwrap();
+        let files = [
+            (
+                "code.py",
+                "class Foo:\n    def bar(self):\n        return needle()\n\n\nneedle = 1\n",
+            ),
+            (
+                "pkg/lib.rs",
+                "pub struct Store;\n\nimpl Store {\n    pub fn load(&self) -> u8 {\n        let needle = 3;\n        needle\n    }\n}\n",
+            ),
+        ];
+        for (path, text) in files {
+            std::fs::write(workspace.join(path), text).unwrap();
+        }
+        std::fs::write(
+            root.path().join("outside.py"),
+            "def f():\n    return needle\n",
+        )
+        .unwrap();
+        let bin = root.path().join("bin");
+        std::fs::create_dir(&bin).unwrap();
+        symlink(BINARY, bin.join("grep")).unwrap();
+        let mut dirs = vec![bin];
+        dirs.extend(std::env::split_paths(&std::env::var_os("PATH").unwrap()));
+        let path = std::env::join_paths(dirs).unwrap();
+        Self {
+            root,
+            workspace,
+            path,
+        }
+    }
+
+    /// Runs `program args` in the workspace with the shim first on PATH.
+    fn run(&self, program: &str, args: &[&str], shim_off: bool) -> Output {
+        let mut command = Command::new(program);
+        command
+            .args(args)
+            .current_dir(&self.workspace)
+            .env("PATH", &self.path)
+            .env("SYMSLICE_INDEX_DIR", self.root.path().join("index"))
+            .env("LC_ALL", "C")
+            .env_remove("RUST_LOG")
+            .stdin(Stdio::null());
+        if shim_off {
+            command.env("SYMSLICE_SHIM", "off");
+        } else {
+            command.env_remove("SYMSLICE_SHIM");
+        }
+        command.output().unwrap()
+    }
+
+    /// Shim output and the real tool's output for the same command.
+    fn both(&self, program: &str, args: &[&str]) -> (Output, Output) {
+        (
+            self.run(program, args, false),
+            self.run(program, args, true),
+        )
+    }
+}
+
+fn header_lines(stdout: &[u8]) -> Vec<String> {
+    String::from_utf8_lossy(stdout)
+        .lines()
+        .filter(|l| l.starts_with("## "))
+        .map(str::to_owned)
+        .collect()
+}
+
+fn without_headers(stdout: &[u8]) -> String {
+    String::from_utf8_lossy(stdout)
+        .split_inclusive('\n')
+        .filter(|l| !l.starts_with("## "))
+        .collect()
+}
+
+fn assert_identical(shim: &Output, real: &Output) {
+    assert_eq!(
+        shim.status.code(),
+        real.status.code(),
+        "{shim:?} vs {real:?}"
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&shim.stdout),
+        String::from_utf8_lossy(&real.stdout)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&shim.stderr),
+        String::from_utf8_lossy(&real.stderr)
+    );
+}
+
+#[test]
+fn direct_output_gets_symbol_headers_and_is_otherwise_the_real_output() {
+    let fixture = Fixture::new();
+    for args in [
+        &["-rn", "needle", "."][..],
+        &["-n", "-C", "1", "needle", "code.py"][..],
+    ] {
+        let (shim, real) = fixture.both("grep", args);
+        assert_eq!(shim.status.code(), Some(0));
+        assert_eq!(real.status.code(), Some(0));
+        assert_eq!(
+            without_headers(&shim.stdout),
+            String::from_utf8_lossy(&real.stdout),
+            "{args:?}"
+        );
+        assert!(header_lines(&real.stdout).is_empty());
+        let headers = header_lines(&shim.stdout);
+        assert!(
+            headers.iter().any(|h| h.contains("Foo.bar L2-3")),
+            "{args:?}: {headers:?}"
+        );
+    }
+    let (shim, _) = fixture.both("grep", &["-rn", "needle", "pkg"]);
+    let headers = header_lines(&shim.stdout);
+    assert_eq!(
+        headers.len(),
+        1,
+        "one header for two matches in one symbol: {headers:?}"
+    );
+    assert!(
+        headers[0].starts_with("## pkg/lib.rs > ") && headers[0].ends_with("load L4-7"),
+        "{headers:?}"
+    );
+}
+
+#[test]
+fn no_header_when_the_match_is_the_def_line() {
+    let fixture = Fixture::new();
+    let (shim, real) = fixture.both("grep", &["-rn", "def bar", "."]);
+    assert_identical(&shim, &real);
+}
+
+#[test]
+fn pipelines_and_substitutions_get_the_real_output() {
+    let fixture = Fixture::new();
+    for script in [
+        "grep -rn needle . | head -2",
+        "grep -rn needle . | wc -l",
+        "grep -rn needle . | sort | uniq",
+        "echo \"$(grep -rn needle .)\"",
+    ] {
+        let (shim, real) = fixture.both("bash", &["-c", script]);
+        assert_identical(&shim, &real);
+        assert!(!shim.stdout.is_empty(), "{script}");
+    }
+    // A harness running `bash -c "grep ..."` reads grep's output itself: headers.
+    for script in [
+        "grep -rn needle .",
+        "cd pkg && grep -rn needle .",
+        "grep -rl needle . | xargs grep -n needle",
+    ] {
+        let (shim, real) = fixture.both("bash", &["-c", script]);
+        assert_eq!(
+            without_headers(&shim.stdout),
+            String::from_utf8_lossy(&real.stdout)
+        );
+        assert!(!header_lines(&shim.stdout).is_empty(), "{script}");
+    }
+}
+
+#[test]
+fn plain_output_flags_stdin_and_outside_paths_run_the_real_tool() {
+    let fixture = Fixture::new();
+    let outside = fixture.root.path().join("outside.py");
+    let outside = outside.to_str().unwrap();
+    for args in [
+        &["-rl", "needle", "."][..],
+        &["-rc", "needle", "."][..],
+        &["-rno", "needle", "."][..],
+        &["-rnq", "needle", "."][..],
+        &["-rnZ", "needle", "."][..],
+        &["-n", "needle", outside][..],
+        &["-n", "needle", "code.py", "missing.py"][..],
+        &["-rn", "absent_word", "."][..],
+        &["-rn", "--unknown-flag", "needle", "."][..],
+    ] {
+        let (shim, real) = fixture.both("grep", args);
+        assert_identical(&shim, &real);
+    }
+    let stdin = |shim_off: bool| {
+        let mut command = Command::new("grep");
+        command
+            .arg("needle")
+            .current_dir(&fixture.workspace)
+            .env("PATH", &fixture.path);
+        if shim_off {
+            command.env("SYMSLICE_SHIM", "off");
+        }
+        let mut child = command
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        use std::io::Write;
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(b"a needle\nnone\n")
+            .unwrap();
+        child.wait_with_output().unwrap()
+    };
+    let (shim, real) = (stdin(false), stdin(true));
+    assert_eq!(shim.stdout, b"a needle\n");
+    assert_identical(&shim, &real);
+}
+
+#[test]
+fn rg_config_file_runs_the_real_tool() {
+    use std::os::unix::fs::PermissionsExt;
+    let fixture = Fixture::new();
+    // A stand-in "real" rg after the shim on PATH, printing one match inside Foo.bar.
+    let real = fixture.root.path().join("real");
+    std::fs::create_dir(&real).unwrap();
+    std::fs::write(
+        real.join("rg"),
+        "#!/bin/sh\necho 'code.py:3:        return needle()'\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(real.join("rg"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    symlink(BINARY, fixture.root.path().join("bin/rg")).unwrap();
+    let mut dirs = vec![fixture.root.path().join("bin"), real];
+    dirs.extend(std::env::split_paths(&std::env::var_os("PATH").unwrap()));
+    let path = std::env::join_paths(dirs).unwrap();
+    let run = |config: bool| {
+        let mut command = Command::new("rg");
+        command
+            .args(["-n", "needle", "code.py"])
+            .current_dir(&fixture.workspace)
+            .env("PATH", &path)
+            .env("SYMSLICE_INDEX_DIR", fixture.root.path().join("index"))
+            .env_remove("SYMSLICE_SHIM")
+            .stdin(Stdio::null());
+        if config {
+            command.env("RIPGREP_CONFIG_PATH", fixture.root.path().join("rgrc"));
+        } else {
+            command.env_remove("RIPGREP_CONFIG_PATH");
+        }
+        String::from_utf8(command.output().unwrap().stdout).unwrap()
+    };
+    assert_eq!(
+        run(false),
+        "## code.py > Foo.bar L2-3\ncode.py:3:        return needle()\n"
+    );
+    assert_eq!(run(true), "code.py:3:        return needle()\n");
+}
