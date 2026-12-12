@@ -266,3 +266,70 @@ fn rg_config_file_runs_the_real_tool() {
     );
     assert_eq!(run(true), "code.py:3:        return needle()\n");
 }
+
+/// Runs `bash -c script` with stdout sent to `file`, the way Claude Code's Bash tool captures output.
+fn to_file(
+    fixture: &Fixture,
+    script: &str,
+    file: &std::path::Path,
+    env: &[(&str, &str)],
+) -> (String, Option<i32>) {
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    let mut command = Command::new("bash");
+    command
+        .args(["-c", script])
+        .current_dir(&fixture.workspace)
+        .env("PATH", &fixture.path)
+        .env("SYMSLICE_INDEX_DIR", fixture.root.path().join("index"))
+        .env("LC_ALL", "C")
+        .env_remove("SYMSLICE_SHIM")
+        .env_remove("SYMSLICE_SHIM_HEADERS")
+        .stdin(Stdio::null())
+        .stdout(std::fs::File::create(file).unwrap());
+    for (key, value) in env {
+        command.env(key, value);
+    }
+    let code = command.status().unwrap().code();
+    (std::fs::read_to_string(file).unwrap(), code)
+}
+
+#[test]
+fn capture_files_get_headers_and_other_files_need_the_setting() {
+    let fixture = Fixture::new();
+    let tmp = fixture.root.path();
+    let real =
+        String::from_utf8(fixture.run("grep", &["-rn", "needle", "."], true).stdout).unwrap();
+    let capture = tmp.join("claude-1000/-p/0b1c/tasks/b18saa4ur.output");
+    let plain = tmp.join("out.txt");
+    let on = [("SYMSLICE_SHIM_HEADERS", "1")];
+    for (file, env, headers) in [
+        (&capture, &[][..], true),
+        (&plain, &[][..], false),
+        (&plain, &on[..], true),
+    ] {
+        let (out, code) = to_file(&fixture, "grep -rn needle .", file, env);
+        assert_eq!(code, Some(0));
+        assert_eq!(without_headers(out.as_bytes()), real, "{file:?} {env:?}");
+        assert_eq!(
+            !header_lines(out.as_bytes()).is_empty(),
+            headers,
+            "{file:?} {env:?}: {out}"
+        );
+    }
+    // The setting never adds headers to output read by another program or to plain-output flags.
+    for script in [
+        "grep -rn needle . | head -3",
+        "echo \"$(grep -rn needle .)\"",
+        "grep -rln needle .",
+        "grep -rnc needle .",
+    ] {
+        let (with_capture, _) = to_file(&fixture, script, &capture, &on);
+        let (bare, _) = to_file(
+            &fixture,
+            &format!("SYMSLICE_SHIM=off; export SYMSLICE_SHIM; {script}"),
+            &plain,
+            &[],
+        );
+        assert_eq!(with_capture, bare, "{script}");
+    }
+}

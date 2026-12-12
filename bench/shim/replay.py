@@ -13,12 +13,22 @@ if os.environ.get("SORTED_RG") == "1":
     os.chmod(rgdir + "/rg", 0o755)
 paths = {"real": rgdir + ":" + base, "shim": "/opt/ss/bin:" + rgdir + ":" + base}
 
+# CAPTURE=1: stdout goes to a file like Claude Code's Bash tool, with SYMSLICE_SHIM_HEADERS=1 set.
+CAPTURE = os.environ.get("CAPTURE") == "1"
+capture = "/tmp/claude-0/-workspace-testbed/replay/tasks/b0replay.output"
+os.makedirs(os.path.dirname(capture), exist_ok=True)
+
 def run(command, which):
     env = dict(os.environ, PATH=paths[which], SYMSLICE_INDEX_DIR="/tmp/ssidx")
+    if CAPTURE:
+        env["SYMSLICE_SHIM_HEADERS"] = "1"
     started = time.time()
-    p = subprocess.run(["timeout", "60", "bash", "-c", command], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                       stdin=subprocess.DEVNULL, cwd="/workspace/testbed", env=env)
-    return p.stdout, p.stderr, p.returncode, time.time() - started
+    with open(capture, "wb") as sink:
+        p = subprocess.run(["timeout", "60", "bash", "-c", command], stdout=sink if CAPTURE else subprocess.PIPE,
+                           stderr=subprocess.PIPE, stdin=subprocess.DEVNULL, cwd="/workspace/testbed", env=env)
+    elapsed = time.time() - started
+    stdout = open(capture, "rb").read() if CAPTURE else p.stdout
+    return stdout, p.stderr, p.returncode, elapsed
 
 out = []
 for command in json.load(open(sys.argv[1])):

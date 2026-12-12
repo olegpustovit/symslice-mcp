@@ -8,6 +8,8 @@
   `## path > Foo.bar Lstart-end` line when matches enter a symbol whose def line is not among them.
 - A transparent `rg`/`grep` shim: the binary invoked as `rg` or `grep` runs the real tool and adds symbol
   header lines only to output read directly by the calling agent; everything else is the real tool unchanged.
+  It also annotates Claude Code's Bash capture files (`.../claude-*/.../tasks/*.output`), and any regular file
+  or terminal when `SYMSLICE_SHIM_HEADERS=1`, the setting for agent harnesses.
 - `symslice show` prints numbered lines for ranges, line numbers, `path:Name` and bare names, several per call.
 
 ### Changed

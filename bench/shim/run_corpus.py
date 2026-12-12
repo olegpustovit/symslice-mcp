@@ -28,7 +28,7 @@ def replay(item):
              "cd /testbed && (git -c safe.directory='*' rev-parse >/dev/null 2>&1 || git init -q) && "
              "PY=$(command -v python3 || echo /opt/miniconda3/bin/python) && exec $PY /opt/ss/replay.py /opt/ss/cmds.json")
     p = subprocess.run(["docker", "run", "--rm", "--network", "none", "--pull=never", "--entrypoint", "/bin/bash",
-                        "-e", f"SORTED_RG={os.environ.get('SORTED_RG', '')}",
+                        "-e", f"SORTED_RG={os.environ.get('SORTED_RG', '')}", "-e", f"CAPTURE={os.environ.get('CAPTURE', '')}",
                         "-v", f"{binary}:/opt/ss/symslice-mcp:ro", "-v", f"{rg}:/opt/rg/rg:ro",
                         "-v", f"{here}/replay.py:/opt/ss/replay.py:ro", "-v", f"{cmds}:/opt/ss/cmds.json:ro",
                         spec["image"], "-c", setup], capture_output=True, text=True, timeout=3600)

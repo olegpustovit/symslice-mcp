@@ -1,7 +1,8 @@
 //! Transparent `rg`/`grep` shim. Installed as a symlink named `rg` or `grep` ahead of the real
-//! tools on PATH, it runs the real tool. When the output goes straight to the calling agent (not into
-//! another program, a file, a terminal or a `$(...)`), it passes the tool's bytes through unchanged
-//! and adds `## path > Foo.bar L120-180` before matches inside a symbol whose def line is not shown.
+//! tools on PATH, it runs the real tool. When the output goes straight to the calling agent (a pipe
+//! the agent reads, a harness capture file, or with `SYMSLICE_SHIM_HEADERS=1` any file or terminal;
+//! never another program or a `$(...)`), it passes the tool's bytes through unchanged and adds
+//! `## path > Foo.bar L120-180` before matches inside a symbol whose def line is not shown.
 //! Any other case, `SYMSLICE_SHIM=off`, stdin input, a path outside the workspace or a flag it does
 //! not know replaces itself with the real tool.
 
@@ -235,7 +236,7 @@ fn find_real(tool: &str) -> Option<PathBuf> {
 
 /// `Some(single file operand)` when headers may be added; `None` to run the real tool as is.
 fn plan(tool: &str, args: &[OsString]) -> Option<Option<PathBuf>> {
-    let inode = stdout_pipe()?;
+    let pipe = stdout_for_headers()?;
     let table = if tool == "rg" { &RG } else { &GREP };
     let (operands, recursive) = operands(table, args)?;
     let cwd = std::env::current_dir().ok()?;
@@ -255,7 +256,9 @@ fn plan(tool: &str, args: &[OsString]) -> Option<Option<PathBuf>> {
             return None;
         }
     }
-    if !output_goes_to_agent(inode) {
+    if let Some(pipe) = pipe
+        && !output_goes_to_agent(pipe)
+    {
         return None;
     }
     let single = match operands.as_slice() {
@@ -335,10 +338,33 @@ fn stdin_is_readable() -> bool {
         .unwrap_or(false)
 }
 
-fn stdout_pipe() -> Option<String> {
+/// `Some(Some(pipe))` when stdout is a pipe whose reader still has to be checked, `Some(None)` when
+/// headers may go to stdout as is: a harness capture file such as Claude Code's
+/// `/tmp/claude-1000/<project>/<session>/tasks/<id>.output`, or, with `SYMSLICE_SHIM_HEADERS=1`,
+/// any regular file or terminal.
+fn stdout_for_headers() -> Option<Option<String>> {
+    use std::io::IsTerminal;
     let target = std::fs::read_link("/proc/self/fd/1").ok()?;
-    let target = target.to_str()?;
-    target.starts_with("pipe:[").then(|| target.to_owned())
+    if let Some(pipe) = target.to_str().filter(|t| t.starts_with("pipe:[")) {
+        return Some(Some(pipe.to_owned()));
+    }
+    let forced = std::env::var_os("SYMSLICE_SHIM_HEADERS").is_some_and(|v| v == "1");
+    let is_file = std::fs::metadata("/proc/self/fd/1").is_ok_and(|m| m.is_file());
+    let allowed = if is_file {
+        forced || is_capture_file(&target)
+    } else {
+        forced && io::stdout().is_terminal()
+    };
+    allowed.then_some(None)
+}
+
+/// Claude Code's Bash tool sends output to `.../claude-<uid>/.../tasks/<id>.output`.
+fn is_capture_file(path: &Path) -> bool {
+    path.extension() == Some(OsStr::new("output"))
+        && path.parent().and_then(Path::file_name) == Some(OsStr::new("tasks"))
+        && path
+            .components()
+            .any(|c| c.as_os_str().as_bytes().starts_with(b"claude-"))
 }
 
 /// True when the pipe's reader is the non-shell parent of the topmost process writing to it: the
