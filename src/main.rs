@@ -8,6 +8,8 @@ use tracing_subscriber::{EnvFilter, fmt, prelude::*};
 
 #[path = "cli/query.rs"]
 mod query;
+#[path = "cli/shim.rs"]
+mod shim;
 mod stdio_io;
 
 #[derive(Clone, Copy)]
@@ -209,13 +211,11 @@ fn arg_string(arg: OsString) -> anyhow::Result<String> {
 }
 
 fn main() {
-    if std::env::args_os()
-        .next()
-        .as_deref()
-        .and_then(|arg| Path::new(arg).file_stem())
-        == Some(std::ffi::OsStr::new("symslice"))
-    {
-        std::process::exit(query::run());
+    let invoked = std::env::args_os().next();
+    match invoked.as_deref().and_then(|arg| Path::new(arg).file_stem()).and_then(|n| n.to_str()) {
+        Some("symslice") => std::process::exit(query::run()),
+        Some(tool @ ("rg" | "grep")) => std::process::exit(shim::run(tool)),
+        _ => {}
     }
     let args = match parse_args() {
         Ok(Some(args)) => args,

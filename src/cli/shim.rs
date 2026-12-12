@@ -1,0 +1,402 @@
+//! Transparent `rg`/`grep` shim. Installed as a symlink named `rg` or `grep` ahead of the real
+//! tools on PATH, it runs the real tool. When the output goes straight to the calling agent (not into
+//! another program, a file, a terminal or a `$(...)`), it passes the tool's bytes through unchanged
+//! and adds `## path > Foo.bar L120-180` before matches inside a symbol whose def line is not shown.
+//! Any other case, `SYMSLICE_SHIM=off`, stdin input, a path outside the workspace or a flag it does
+//! not know replaces itself with the real tool.
+
+use std::collections::HashMap;
+use std::ffi::{OsStr, OsString};
+use std::io::{self, BufRead, BufReader, Write};
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::process::{CommandExt, ExitStatusExt};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+
+use symslice_engine::explore::headers::{SymbolHeaders, workspace_root};
+
+/// Total time spent finding symbols before the rest of the output passes through bare.
+const HEADER_BUDGET: Duration = Duration::from_millis(300);
+
+const SHELLS: &[&str] = &["sh", "bash", "dash", "zsh", "ksh", "fish", "busybox", "mksh"];
+
+struct Tool {
+    /// Short flags that take a value.
+    short_values: &'static str,
+    /// Short flags whose output is not `path:line:text` lines.
+    short_plain: &'static str,
+    long_values: &'static [&'static str],
+    long_flags: &'static [&'static str],
+    long_plain: &'static [&'static str],
+}
+
+const GREP: Tool = Tool {
+    short_values: "efmABCdDX",
+    short_plain: "lLcqoZzV",
+    long_values: &[
+        "regexp", "file", "max-count", "after-context", "before-context", "context", "include",
+        "exclude", "exclude-from", "exclude-dir", "directories", "devices", "binary-files",
+        "label", "group-separator",
+    ],
+    long_flags: &[
+        "line-number", "ignore-case", "no-ignore-case", "word-regexp", "line-regexp",
+        "fixed-strings", "extended-regexp", "basic-regexp", "perl-regexp", "invert-match",
+        "with-filename", "no-filename", "recursive", "dereference-recursive", "no-messages",
+        "text", "initial-tab", "byte-offset", "line-buffered", "no-group-separator", "color",
+        "colour",
+    ],
+    long_plain: &[
+        "null", "null-data", "files-with-matches", "files-without-match", "count", "quiet",
+        "silent", "only-matching", "help", "version",
+    ],
+};
+
+const RG: Tool = Tool {
+    short_values: "efgtTmABCjMdEr",
+    short_plain: "lcqo0hVp",
+    long_values: &[
+        "regexp", "file", "glob", "iglob", "type", "type-not", "type-add", "type-clear",
+        "max-count", "after-context", "before-context", "context", "threads", "max-columns",
+        "max-depth", "encoding", "replace", "max-filesize", "sort", "sortr", "colors",
+        "context-separator", "field-match-separator", "field-context-separator",
+        "path-separator", "pre", "pre-glob", "ignore-file", "engine", "dfa-size-limit",
+        "regex-size-limit",
+    ],
+    long_flags: &[
+        "line-number", "no-line-number", "ignore-case", "case-sensitive", "smart-case",
+        "word-regexp", "line-regexp", "fixed-strings", "invert-match", "with-filename",
+        "no-filename", "hidden", "no-hidden", "no-ignore", "no-ignore-vcs", "no-ignore-parent",
+        "no-ignore-dot", "no-ignore-global", "no-ignore-exclude", "no-ignore-files",
+        "no-ignore-messages", "follow", "no-follow", "search-zip", "text", "binary", "no-heading",
+        "trim", "no-messages", "multiline", "multiline-dotall", "pcre2", "no-pcre2",
+        "unrestricted", "crlf", "no-config", "sort-files", "column", "no-column", "vimgrep",
+        "line-buffered", "block-buffered", "byte-offset", "one-file-system", "mmap", "no-mmap",
+        "no-unicode", "max-columns-preview", "color", "colour", "stats",
+    ],
+    long_plain: &[
+        "files-with-matches", "files-without-match", "count", "count-matches", "quiet",
+        "only-matching", "json", "files", "type-list", "null", "null-data", "heading", "pretty",
+        "help", "version", "passthru",
+    ],
+};
+
+pub(super) fn run(tool: &str) -> i32 {
+    let args: Vec<OsString> = std::env::args_os().skip(1).collect();
+    let Some(real) = find_real(tool) else {
+        eprintln!("{tool}: the symslice shim found no other {tool} on PATH");
+        return 127;
+    };
+    let off = std::env::var_os("SYMSLICE_SHIM").is_some_and(|v| v == "off");
+    match (!off).then(|| plan(tool, &args)).flatten() {
+        Some(single_file) => annotate(&real, tool, &args, single_file),
+        None => {
+            let err = Command::new(&real).arg0(tool).args(&args).exec();
+            eprintln!("{tool}: could not run {}: {err}", real.display());
+            126
+        }
+    }
+}
+
+/// The next `tool` on PATH that is not this binary.
+fn find_real(tool: &str) -> Option<PathBuf> {
+    use std::os::unix::fs::PermissionsExt;
+    let me = std::env::current_exe().ok()?.canonicalize().ok()?;
+    std::env::split_paths(&std::env::var_os("PATH")?)
+        .map(|dir| dir.join(tool))
+        .find(|candidate| {
+            candidate
+                .metadata()
+                .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+                && candidate.canonicalize().is_ok_and(|path| path != me)
+        })
+}
+
+/// `Some(single file operand)` when headers may be added; `None` to run the real tool as is.
+fn plan(tool: &str, args: &[OsString]) -> Option<Option<PathBuf>> {
+    let inode = stdout_pipe()?;
+    let table = if tool == "rg" { &RG } else { &GREP };
+    let (operands, recursive) = operands(table, args)?;
+    let cwd = std::env::current_dir().ok()?;
+    let root = workspace_root(&cwd)?;
+    if operands.is_empty() {
+        let stdin_input = if tool == "rg" { stdin_is_readable() } else { !recursive };
+        if stdin_input {
+            return None;
+        }
+    }
+    for operand in &operands {
+        if operand == "-" || !Path::new(operand).canonicalize().ok()?.starts_with(&root) {
+            return None;
+        }
+    }
+    if !output_goes_to_agent(inode) {
+        return None;
+    }
+    let single = match operands.as_slice() {
+        [only] if Path::new(only).is_file() => Some(PathBuf::from(only)),
+        _ => None,
+    };
+    Some(single)
+}
+
+/// File operands and whether the search recurses, or `None` for flags that change the line format
+/// or that this table does not know.
+fn operands(table: &Tool, args: &[OsString]) -> Option<(Vec<OsString>, bool)> {
+    let mut positionals = Vec::new();
+    let mut pattern_given = false;
+    let mut recursive = false;
+    let mut args = args.iter();
+    let mut literal = false;
+    while let Some(arg) = args.next() {
+        let text = arg.to_str()?;
+        if literal || text == "-" || !text.starts_with('-') {
+            positionals.push(arg.clone());
+            continue;
+        }
+        if text == "--" {
+            literal = true;
+            continue;
+        }
+        if let Some(long) = text.strip_prefix("--") {
+            let (name, inline) = long.split_once('=').map_or((long, None), |(n, v)| (n, Some(v)));
+            if table.long_plain.contains(&name) {
+                return None;
+            }
+            if matches!(name, "color" | "colour") && inline.is_some_and(|v| v != "never") {
+                return None;
+            }
+            if table.long_values.contains(&name) {
+                if inline.is_none() {
+                    args.next()?;
+                }
+                pattern_given |= matches!(name, "regexp" | "file");
+            } else if !table.long_flags.contains(&name) {
+                return None;
+            }
+            recursive |= matches!(name, "recursive" | "dereference-recursive");
+            continue;
+        }
+        for (i, flag) in text[1..].char_indices() {
+            if table.short_plain.contains(flag) {
+                return None;
+            }
+            recursive |= matches!(flag, 'r' | 'R');
+            if table.short_values.contains(flag) {
+                if text.len() == i + 2 {
+                    args.next()?;
+                }
+                pattern_given |= matches!(flag, 'e' | 'f');
+                break;
+            }
+        }
+    }
+    if !pattern_given {
+        if positionals.is_empty() {
+            return None;
+        }
+        positionals.remove(0);
+    }
+    Some((positionals, recursive))
+}
+
+/// rg reads stdin when no path is given and stdin is a file, pipe or socket.
+fn stdin_is_readable() -> bool {
+    use std::os::unix::fs::FileTypeExt;
+    std::fs::metadata("/dev/stdin")
+        .map(|m| m.file_type().is_fifo() || m.file_type().is_file() || m.file_type().is_socket())
+        .unwrap_or(false)
+}
+
+fn stdout_pipe() -> Option<String> {
+    let target = std::fs::read_link("/proc/self/fd/1").ok()?;
+    let target = target.to_str()?;
+    target.starts_with("pipe:[").then(|| target.to_owned())
+}
+
+/// True when the pipe's reader is the non-shell parent of the topmost process writing to it: the
+/// agent harness. A pipeline consumer, `$(...)` or shell redirection is someone else.
+fn output_goes_to_agent(pipe: String) -> bool {
+    let mut parent = parent_of(std::process::id());
+    while let Some(p) = parent {
+        let writes_same_pipe = std::fs::read_link(format!("/proc/{p}/fd/1"))
+            .is_ok_and(|t| t.as_os_str() == OsStr::new(&pipe));
+        if !writes_same_pipe {
+            break;
+        }
+        parent = parent_of(p);
+    }
+    let Some(reader) = parent else {
+        return false;
+    };
+    let comm = std::fs::read_to_string(format!("/proc/{reader}/comm")).unwrap_or_default();
+    if SHELLS.contains(&comm.trim()) {
+        return false;
+    }
+    holds_read_end(reader, &pipe)
+}
+
+fn parent_of(pid: u32) -> Option<u32> {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    let rest = &stat[stat.rfind(')')? + 2..];
+    rest.split(' ').nth(1)?.parse().ok().filter(|p| *p > 0)
+}
+
+fn holds_read_end(pid: u32, pipe: &str) -> bool {
+    let Ok(fds) = std::fs::read_dir(format!("/proc/{pid}/fd")) else {
+        return false;
+    };
+    fds.flatten().any(|fd| {
+        std::fs::read_link(fd.path()).is_ok_and(|t| t.as_os_str() == OsStr::new(pipe))
+            && std::fs::read_to_string(format!("/proc/{pid}/fdinfo/{}", fd.file_name().to_string_lossy()))
+                .ok()
+                .and_then(|info| {
+                    let flags = info.lines().find_map(|l| l.strip_prefix("flags:"))?.trim().to_owned();
+                    u32::from_str_radix(&flags, 8).ok()
+                })
+                .is_some_and(|flags| flags & 3 == 0)
+    })
+}
+
+/// Runs the real tool and copies its output, inserting symbol lines before matches.
+fn annotate(real: &Path, tool: &str, args: &[OsString], single_file: Option<PathBuf>) -> i32 {
+    let mut child = match Command::new(real).arg0(tool).args(args).stdout(Stdio::piped()).spawn() {
+        Ok(child) => child,
+        Err(err) => {
+            eprintln!("{tool}: could not run {}: {err}", real.display());
+            return 126;
+        }
+    };
+    let reader = BufReader::new(child.stdout.take().expect("piped stdout"));
+    let stdout = io::stdout();
+    let mut out = io::BufWriter::new(stdout.lock());
+    let mut annotator = Annotator {
+        headers: None,
+        is_file: HashMap::new(),
+        single_file,
+        spent: Duration::ZERO,
+        file: Vec::new(),
+        current: None,
+        fresh: true,
+        pending: Vec::new(),
+    };
+    let copied = annotator.copy(reader, &mut out).and_then(|()| out.flush());
+    if let Err(err) = copied {
+        let _ = child.kill();
+        let _ = child.wait();
+        return if err.kind() == io::ErrorKind::BrokenPipe { 141 } else { 2 };
+    }
+    match child.wait() {
+        Ok(status) => status
+            .code()
+            .unwrap_or_else(|| 128 + status.signal().unwrap_or(0)),
+        Err(_) => 2,
+    }
+}
+
+struct Annotator {
+    headers: Option<SymbolHeaders>,
+    is_file: HashMap<Vec<u8>, bool>,
+    single_file: Option<PathBuf>,
+    spent: Duration,
+    /// Path of the file the last match came from.
+    file: Vec<u8>,
+    /// Innermost symbol of the last match; `Some(None)` at top level.
+    current: Option<Option<(u32, u32)>>,
+    /// No match printed since the last `--` or file change.
+    fresh: bool,
+    /// Context lines waiting for the next match or separator.
+    pending: Vec<Vec<u8>>,
+}
+
+impl Annotator {
+    fn copy(&mut self, mut reader: BufReader<std::process::ChildStdout>, out: &mut dyn Write) -> io::Result<()> {
+        let mut line = Vec::new();
+        loop {
+            line.clear();
+            if reader.read_until(b'\n', &mut line)? == 0 {
+                break;
+            }
+            if line == b"--\n" {
+                self.flush_pending(out)?;
+                out.write_all(&line)?;
+                self.fresh = true;
+                continue;
+            }
+            let Some((path, number)) = self.parse(&line) else {
+                self.pending.push(line.clone());
+                continue;
+            };
+            if path != self.file {
+                self.file = path.clone();
+                self.current = None;
+                self.fresh = true;
+            }
+            let header = self.header(&path, number);
+            if !self.fresh {
+                self.flush_pending(out)?;
+            }
+            if let Some(header) = header {
+                out.write_all(header.as_bytes())?;
+            }
+            self.flush_pending(out)?;
+            out.write_all(&line)?;
+            self.fresh = false;
+        }
+        self.flush_pending(out)
+    }
+
+    fn flush_pending(&mut self, out: &mut dyn Write) -> io::Result<()> {
+        for line in self.pending.drain(..) {
+            out.write_all(&line)?;
+        }
+        Ok(())
+    }
+
+    /// `path:line:` at the start of a match line, or `line:` when one file is searched.
+    fn parse(&mut self, line: &[u8]) -> Option<(Vec<u8>, u32)> {
+        for (i, _) in line.iter().enumerate().filter(|(_, b)| **b == b':') {
+            let digits = line[i + 1..].iter().take_while(|b| b.is_ascii_digit()).count();
+            if i == 0 || digits == 0 || line.get(i + 1 + digits) != Some(&b':') {
+                continue;
+            }
+            let path = &line[..i];
+            let exists = *self
+                .is_file
+                .entry(path.to_vec())
+                .or_insert_with(|| Path::new(OsStr::from_bytes(path)).is_file());
+            if exists {
+                return Some((path.to_vec(), number(&line[i + 1..i + 1 + digits])?));
+            }
+        }
+        let single = self.single_file.as_ref()?;
+        let digits = line.iter().take_while(|b| b.is_ascii_digit()).count();
+        (digits > 0 && line.get(digits) == Some(&b':'))
+            .then(|| number(&line[..digits]))
+            .flatten()
+            .map(|n| (single.as_os_str().as_bytes().to_vec(), n))
+    }
+
+    fn header(&mut self, path: &[u8], number: u32) -> Option<String> {
+        if self.spent >= HEADER_BUDGET {
+            return None;
+        }
+        let started = Instant::now();
+        let headers = self.headers.get_or_insert_with(|| {
+            SymbolHeaders::open(&std::env::current_dir().unwrap_or_default())
+        });
+        let found = headers.enclosing(Path::new(OsStr::from_bytes(path)), number);
+        self.spent += started.elapsed();
+        let key = found.as_ref().map(|(_, start, end)| (*start, *end));
+        if self.current == Some(key) {
+            return None;
+        }
+        self.current = Some(key);
+        let (name, start, end) = found?;
+        (number != start).then(|| format!("## {} > {name} L{start}-{end}\n", String::from_utf8_lossy(path)))
+    }
+}
+
+fn number(digits: &[u8]) -> Option<u32> {
+    std::str::from_utf8(digits).ok()?.parse().ok()
+}

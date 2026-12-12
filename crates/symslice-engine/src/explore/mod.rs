@@ -1,6 +1,7 @@
 //! Filesystem exploration shared by the shell and code-mode host.
 
 pub mod grep;
+pub mod headers;
 pub mod show;
 mod spans;
 

@@ -1,0 +1,33 @@
+"""Runs inside one SWE-bench container: each command with real tools, then with the shim on PATH."""
+import json, os, re, subprocess, sys, time
+
+HEADER = re.compile(rb"^## .+ > .+ L\d+-\d+$")
+base = os.environ["PATH"]
+paths = {"real": "/opt/rg:" + base, "shim": "/opt/ss/bin:/opt/rg:" + base}
+
+def run(command, which):
+    env = dict(os.environ, PATH=paths[which], SYMSLICE_INDEX_DIR="/tmp/ssidx")
+    started = time.time()
+    p = subprocess.run(["timeout", "60", "bash", "-c", command], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                       stdin=subprocess.DEVNULL, cwd="/workspace/testbed", env=env)
+    return p.stdout, p.stderr, p.returncode, time.time() - started
+
+out = []
+for command in json.load(open(sys.argv[1])):
+    real = run(command, "real")
+    shim = run(command, "shim")
+    lines = shim[0].split(b"\n")
+    stripped = b"\n".join(l for l in lines if not HEADER.match(l))
+    headers = len(lines) - len(stripped.split(b"\n"))
+    row = {"command": command, "exit_real": real[2], "exit_shim": shim[2], "same_stdout": stripped == real[0],
+           "same_stderr": shim[1] == real[1], "headers": headers, "real_s": real[3], "shim_s": shim[3],
+           "bytes_real": len(real[0]), "bytes_shim": len(shim[0])}
+    if not row["same_stdout"]:
+        again = run(command, "real")
+        row["real_deterministic"] = again[0] == real[0]
+        row["same_sorted"] = sorted(stripped.split(b"\n")) == sorted(real[0].split(b"\n"))
+        row["diff_sample"] = [real[0][:300].decode("utf-8", "replace"), stripped[:300].decode("utf-8", "replace")]
+    if not row["same_stderr"]:
+        row["stderr_sample"] = [real[1][:200].decode("utf-8", "replace"), shim[1][:200].decode("utf-8", "replace")]
+    out.append(row)
+json.dump(out, sys.stdout)
