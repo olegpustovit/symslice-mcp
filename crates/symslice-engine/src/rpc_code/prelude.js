@@ -52,7 +52,9 @@
       }
       argError('outline', '{path?: string, ...} or (path, options)');
     },
-    read: (a, b) => merge('read', '{refs: string[], ...} or (ref, options)', 'refs', (s) => [s], a, b),
+    read: (a, b) => Array.isArray(a) && (b === undefined || isPlain(b))
+      ? {...b, refs: a}
+      : merge('read', '{refs: string[], ...} or (ref, options)', 'refs', (s) => [s], a, b),
     references: (a, b) => merge('references', '{ref?: string, path?: string, ...}', 'ref', (s) => s, a, b),
     impact: (a, b) => merge('impact', '{ref: string, ...}', 'ref', (s) => s, a, b),
     health: (a, b) => merge('health', '{analysis: string, ...}', 'analysis', (s) => s, a, b),
@@ -69,7 +71,37 @@
     const normalize = toolArgs[name];
     api[name] = (a, b) => invoke(name, normalize ? normalize(a, b) : (isPlain(a) && b === undefined ? a : argError(name, 'an options object')));
   }
-  api.refs = (a, b) => api.references(a, b);
+  const list = (reply, rows, extra = {}) => {
+    for (const [key, value] of Object.entries({...reply, ...extra, items: rows})) {
+      Object.defineProperty(rows, key, {value});
+    }
+    return rows;
+  };
+  const {search, read, references} = api;
+  api.search = (a, b) => {
+    const reply = search(a, b);
+    const {files, rows, items} = reply.data ?? {};
+    return list(reply, rows?.map(([file, line, kind, name, signature, ref, body]) =>
+      ({path: files[file], line, kind, name, signature, ref: ref ?? files[file] + ':' + line, body}))
+      ?? items?.map(({ref, line, snippet, body}) => ({path: ref?.path, line, kind: ref?.id?.split('#').at(-1) ?? 'line',
+        name: ref?.title, signature: snippet, ref: ref?.id ?? ref?.path + ':' + line, body})) ?? []);
+  };
+  api.read = (a, b) => {
+    const reply = read(a, b);
+    return list(reply, (reply.data?.items ?? []).map(item => ({
+      ...item, ref: item.id ?? (item.lines ? item.path + ':' + item.lines.join('-') : undefined),
+      path: item.path ?? item.id?.replace(/^section:/, '').split('::')[0], line: item.lines?.[0],
+      name: item.id?.split('::').at(-1).split('#')[0], kind: item.id?.split('#')[1] ?? 'line',
+      signature: item.signature ?? item.text?.split('\n', 1)[0], body: item.text,
+    })));
+  };
+  api.refs = (a, b) => {
+    const reply = references(a, b);
+    return list(reply, Object.entries(reply.data?.files ?? {}).flatMap(([path, rows]) =>
+      rows.map(([line, column, kind, name]) => ({path, line, column, kind, name}))));
+  };
+  api.compact = rows => rows.map(({path, file, line, signature, name}) =>
+    [`${path ?? file}:${line}`, signature ?? name ?? ''].join(' ').trimEnd()).join('\n');
   const graph = (reply, items) => ({
     items,
     truncated: reply.data?.truncated === true || (reply.warnings ?? []).includes('TRUNCATED'),
@@ -86,10 +118,8 @@
         ? {...(options ?? {}), ...ref}
         : argError('callers', '(ref: string, options?) or {ref: string, ...}');
     const reply = invoke('callers', args);
-    return graph(reply, [
-      ...callSites(reply.data?.files, false),
-      ...callSites(reply.data?.ambiguous, true),
-    ]);
+    const rows = [...callSites(reply.data?.files, false), ...callSites(reply.data?.ambiguous, true)];
+    return list(reply, rows, graph(reply, rows));
   };
   for (const kind of ['imports', 'importers']) {
     api[kind] = (path, options) => {

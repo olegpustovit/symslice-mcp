@@ -46,6 +46,7 @@ pub struct SearchArgs {
     pub compact: Option<bool>,
     pub diagnostics: Option<bool>,
     pub with_neighbors: Option<bool>,
+    pub include_body: Option<bool>,
     pub cursor: Option<String>,
 }
 
@@ -94,6 +95,7 @@ pub struct ImpactArgs {
     pub r#ref: String,
     #[serde(default)]
     pub new_name: Option<String>,
+    pub include_weak: Option<bool>,
     #[serde(default)]
     pub limit: Option<usize>,
     #[serde(default)]
@@ -255,6 +257,22 @@ impl CodeService {
                 .is_some_and(|hits| hits.iter().any(|hit| hit["match_type"] == "exact"))
         {
             live::extend_search(self, std::path::Path::new(&path), &args, &mut result)?;
+        }
+        if args.include_body == Some(true)
+            && let Some(hit) = result["data"]["items"]
+                .as_array_mut()
+                .and_then(|hits| hits.first_mut())
+            && hit["ref"]["id"]
+                .as_str()
+                .is_some_and(|id| id.contains("::") && id.contains('#'))
+            && let Ok(store) = self.open_repo_store(&sid)
+            && let Ok(symbol) =
+                self.retrieve_symbol(&store, hit["ref"]["id"].as_str().unwrap(), true, 0)
+        {
+            let end = symbol
+                .source
+                .floor_char_boundary(symbol.source.len().min(1600));
+            hit["body"] = json!(&symbol.source[..end]);
         }
         freeze_envelope(&mut result);
         // P2.6: fuzzy hits already merge into items[] in the underlying
@@ -697,11 +715,11 @@ impl CodeService {
     fn impact_sets(
         &self,
         sid: &str,
-        ref_str: &str,
+        args: &ImpactArgs,
         identifier: &str,
     ) -> anyhow::Result<Result<(super::graph::find_references::ImpactSets, IndexStore), ToolError>>
     {
-        let target = match self.resolve_structured_ref(sid, ref_str, identifier) {
+        let target = match self.resolve_structured_ref(sid, &args.r#ref, identifier) {
             Ok(target) => target,
             Err(e) => return Ok(Err(e)),
         };
@@ -709,8 +727,19 @@ impl CodeService {
             Ok(store) => store,
             Err(e) => return Ok(Err(e)),
         };
-        let sets =
-            super::graph::find_references::impact_sets(&store, identifier, target.as_deref())?;
+        let site_limit = if args.analysis == "blast_radius" {
+            args.limit.unwrap_or(10).min(10)
+        } else {
+            0
+        };
+        let sets = super::graph::find_references::impact_sets(
+            &store,
+            identifier,
+            target.as_deref(),
+            args.scope.as_deref(),
+            site_limit,
+            args.include_weak.unwrap_or(false),
+        )?;
         Ok(Ok((sets, store)))
     }
 
@@ -733,7 +762,7 @@ impl CodeService {
             }
         };
 
-        let (sets, store) = match self.impact_sets(sid, &args.r#ref, &identifier)? {
+        let (sets, store) = match self.impact_sets(sid, args, &identifier)? {
             Ok(result) => result,
             Err(e) => return self.error_response(&MetaBuilder::new(0), e),
         };
@@ -749,10 +778,27 @@ impl CodeService {
         let limit = args
             .limit
             .unwrap_or(crate::service::compact::IMPACT_FILE_CAP);
-        let truncated = sorted.len() + ambiguous.len() + weak_sorted.len() > limit;
+        let ambiguous_count = ambiguous.len();
+        let weak_count = weak_sorted.len();
+        let include_weak = args.include_weak.unwrap_or(false);
+        let truncated = sorted.len()
+            + if include_weak {
+                ambiguous_count + weak_count
+            } else {
+                0
+            }
+            > limit;
         sorted.truncate(limit);
-        ambiguous.truncate(limit - sorted.len());
-        weak_sorted.truncate(limit - sorted.len() - ambiguous.len());
+        ambiguous.truncate(if include_weak {
+            (limit - sorted.len()).min(10)
+        } else {
+            0
+        });
+        weak_sorted.truncate(if include_weak {
+            (limit - sorted.len() - ambiguous.len()).min(10)
+        } else {
+            0
+        });
         let count = sorted.len();
 
         let mut body = json!({
@@ -763,6 +809,20 @@ impl CodeService {
             "symbol_scoped_files": sorted,
             "symbol_scoped_file_count": count,
         });
+        if !sets.resolved_sites.is_empty() {
+            body["resolved_sites"] = json!(sets.resolved_sites);
+            body["reference_count"] = json!(sets.counts.0);
+        }
+        if !sets.ambiguous_sites.is_empty() {
+            body["ambiguous_sites"] = json!(sets.ambiguous_sites);
+        }
+        if sets.counts.1 + sets.counts.2 > 0 {
+            body["ambiguous_count"] = json!(sets.counts.1);
+            body["weak_count"] = json!(sets.counts.2);
+            if !include_weak {
+                body["follow_up"] = json!({"tool":"impact","args":{"ref":args.r#ref,"analysis":"blast_radius","include_weak":true,"scope":args.scope,"limit":limit}});
+            }
+        }
         if !ambiguous.is_empty() {
             body["ambiguous_files"] = json!(ambiguous);
         }
@@ -822,7 +882,7 @@ impl CodeService {
             }
         };
 
-        let (sets, store) = match self.impact_sets(sid, &args.r#ref, &identifier)? {
+        let (sets, store) = match self.impact_sets(sid, args, &identifier)? {
             Ok(result) => result,
             Err(e) => return self.error_response(&MetaBuilder::new(0), e),
         };
@@ -1123,7 +1183,6 @@ fn reshape_references_symbol(value: &mut Value, ref_str: Option<&str>, include_w
             data.insert("ambiguous".to_string(), Value::Array(ambiguous));
         }
     }
-    data.remove("ambiguous_reference_count");
 
     // Move candidate_text_hits to weak_hits[] (opt-in only).
     if let Some(weak) = data.remove("candidate_text_hits")
@@ -1175,6 +1234,7 @@ impl CodeService {
         if args.get("limit").is_none() {
             args["limit"] = json!(200);
         }
+        args["include_weak"] = json!(true);
         self.dispatch("references", args)
     }
 

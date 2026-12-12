@@ -96,7 +96,7 @@ pub(super) fn compact_tool(tool: &str, args: &Value, value: &mut Value) {
         }
         "outline" => outline(data),
         "read" => read(data, args),
-        "references" if args["kind"] == "symbol" => references(data),
+        "references" if args["kind"] == "symbol" => references(data, args),
         "references" => imports(data),
         "impact" => impact(data),
         _ => {
@@ -210,7 +210,20 @@ fn read(data: &mut Value, args: &Value) {
                 text.truncate(cap);
                 remaining -= cap;
                 if truncated {
+                    let shown_lines = text.bytes().filter(|&b| b == b'\n').count() as u64;
                     item["truncated"] = json!(true);
+                    if let Some(path) = item["path"].as_str().or_else(|| {
+                        item["id"]
+                            .as_str()?
+                            .trim_start_matches("section:")
+                            .split_once("::")
+                            .map(|(path, _)| path)
+                    }) && let Some((start, end)) =
+                        item["lines"][0].as_u64().zip(item["lines"][1].as_u64())
+                    {
+                        let next = (start + shown_lines).min(end);
+                        item["follow_up"] = json!({"tool":"read","args":{"refs":[format!("{path}:{next}-{end}")],"full":true}});
+                    }
                 }
             }
         }
@@ -238,6 +251,7 @@ pub(super) const READ_PREVIEW_THRESHOLD: usize = 6_000;
 
 fn wants_preview(args: &Value, item: &Value) -> bool {
     args["max_tokens"].is_null()
+        && item["file_range"] != true
         && args["full"] != true
         && item["text"]
             .as_str()
@@ -283,6 +297,9 @@ pub(super) fn finish_read(svc: &super::CodeService, args: &Value, value: &mut Va
             if wants_preview(args, item) {
                 previewed |= preview_read(svc, item);
             }
+            if let Some(fields) = item.as_object_mut() {
+                fields.remove("file_range");
+            }
         }
     }
     if !missing.is_empty() || previewed {
@@ -325,8 +342,24 @@ fn preview_read(svc: &super::CodeService, item: &mut Value) -> bool {
     let bytes = text.floor_char_boundary(line_cap.min(1_200));
     let shown = &text[..bytes];
     let next = start + shown.bytes().filter(|&b| b == b'\n').count() as u64;
-    let follow_up = json!({"tool":"read","args":{"refs":[format!("{path}:{}-{end}", next.min(end))],"full":true}});
-    let preview = shown.trim_end_matches('\n').to_owned();
+    let tail_start = text
+        .trim_end_matches('\n')
+        .rmatch_indices('\n')
+        .nth(4)
+        .map(|(i, _)| i + 1);
+    let mut omitted_end = end;
+    let mut preview = shown.trim_end_matches('\n').to_owned();
+    if id.is_some()
+        && let Some(tail_start) = tail_start.filter(|&i| i > bytes && text.len() - i <= 220)
+    {
+        omitted_end = start + text[..tail_start].bytes().filter(|&b| b == b'\n').count() as u64 - 1;
+        preview.push_str(&format!(
+            "\n… lines {}-{omitted_end} omitted …\n",
+            next.min(omitted_end)
+        ));
+        preview.push_str(&text[tail_start..]);
+    }
+    let follow_up = json!({"tool":"read","args":{"refs":[format!("{path}:{}-{omitted_end}", next.min(omitted_end))],"full":true}});
     if section {
         item["signature"] = json!(preview.lines().next().unwrap_or_default());
         item["outline"] = json!([]);
@@ -407,6 +440,9 @@ fn read_item(item: &Value) -> Value {
         .or_else(|| r.get("id"))
         .and_then(Value::as_str);
     let mut out = Map::new();
+    if item["read_scope"] == "file_range" {
+        out.insert("file_range".into(), json!(true));
+    }
     match id {
         Some(id) if r["kind"] == "section" => {
             out.insert("id".into(), json!(format!("section:{id}")));
@@ -453,6 +489,11 @@ fn read_item(item: &Value) -> Value {
         .or_else(|| item.get("text"));
     if let Some(text) = text {
         out.insert("text".into(), text.clone());
+    }
+    for field in ["resolved_as", "alternatives"] {
+        if let Some(value) = item.get(field) {
+            out.insert(field.into(), value.clone());
+        }
     }
     if item["outline"].is_array() && item["signature"].is_string() {
         for field in ["signature", "docstring", "outline"] {
@@ -540,15 +581,25 @@ fn split_identifier(word: &str) -> Vec<String> {
 
 /// Symbol references grouped by file: rows [line, column, kind, enclosing], where kind is
 /// def, use or the weak evidence label and enclosing is the caller's ref after `path::`.
-fn references(data: &mut Value) {
+fn references(data: &mut Value, args: &Value) {
     let Value::Object(obj) = data else { return };
     let mut out = Map::new();
     if let Some(id) = obj.get("identifier") {
         out.insert("identifier".into(), id.clone());
     }
     out.insert("files".into(), group_rows(obj.get("items")));
-    if obj.contains_key("ambiguous") {
-        out.insert("ambiguous".into(), group_rows(obj.get("ambiguous")));
+    if let Some(count) = obj
+        .get("ambiguous_reference_count")
+        .filter(|n| n.as_u64().unwrap_or(0) > 0)
+    {
+        out.insert("ambiguous_count".into(), count.clone());
+        if args["include_weak"] == true {
+            out.insert("ambiguous".into(), group_rows(obj.get("ambiguous")));
+        } else {
+            let mut next = args.clone();
+            next["include_weak"] = json!(true);
+            out.insert("follow_up".into(), json!({"tool":"references","args":next}));
+        }
     }
     if obj.contains_key("weak_hits") {
         out.insert("weak".into(), group_rows(obj.get("weak_hits")));
@@ -667,12 +718,24 @@ fn impact(data: &mut Value) {
         "identifier",
         "new_name",
         "status",
+        "ambiguous_count",
+        "weak_count",
+        "reference_count",
+        "follow_up",
         "safe",
         "truncated",
         "scan",
     ] {
         if let Some(v) = obj.get(key) {
             out.insert(key.into(), v.clone());
+        }
+    }
+    for (field, output) in [
+        ("resolved_sites", "sites"),
+        ("ambiguous_sites", "ambiguous_sites"),
+    ] {
+        if obj.contains_key(field) {
+            out.insert(output.into(), group_rows(obj.get(field)));
         }
     }
     if let Some(files) = obj.get("symbol_scoped_files") {

@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use super::{dispatch, request_stopped, tool_definitions};
 use crate::service::{CodeService, helpers::ToolError};
 
-pub(super) const INSTRUCTIONS: &str = "Use code.run when one script replaces several calls, for example to find callers outside test files and read their signatures. Start with describe, then request declarations for the functions you need. Use small searches and batch narrow reads. Return only the fields needed to answer the question.";
+pub(super) const INSTRUCTIONS: &str = "Use code.run when one script replaces several calls, for example to find callers outside test files and read their signatures. Batch narrow reads and return only the fields you need.";
 pub(super) const REQUEST_MS: u64 = 10_000;
 
 const LIMITS: Limits = Limits {
@@ -68,6 +68,8 @@ pub(super) fn failed(code: &str, message: &str, fix: &str) -> Value {
 
 fn run(service: &CodeService, source: &str) -> Value {
     let mut calls = Vec::new();
+    let mut partial = Vec::new();
+    let mut partial_bytes = 0;
     let outcome = quickjs_sys::run(
         &PRELUDE,
         source,
@@ -85,7 +87,14 @@ fn run(service: &CodeService, source: &str) -> Value {
                 json!({"tool":tool,"ok":result.is_ok(),"ms":began.elapsed().as_millis() as u64}),
             );
             match result {
-                Ok(value) => Ok(value.to_string()),
+                Ok(value) => {
+                    let encoded = value.to_string();
+                    if partial_bytes + encoded.len() < 8 * 1024 {
+                        partial_bytes += encoded.len();
+                        partial.push(json!({"tool":tool,"reply":value}));
+                    }
+                    Ok(encoded)
+                }
                 Err(value) => Err(value.to_string()),
             }
         },
@@ -97,6 +106,9 @@ fn run(service: &CodeService, source: &str) -> Value {
     if let Some(failure) = outcome.error {
         truncated |= failure.kind == Kind::Output;
         reply["error"] = script_error(&failure);
+        if failure.kind == Kind::Exception && !partial.is_empty() {
+            reply["partial"] = json!(partial);
+        }
     } else if let Some(error) = result_error {
         reply["error"] = if error.starts_with("recursion limit exceeded") {
             failed(

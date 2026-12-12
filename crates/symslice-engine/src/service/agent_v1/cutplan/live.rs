@@ -367,12 +367,35 @@ fn read(svc: &CodeService, root: &Path, args: ReadArgs) -> anyhow::Result<Value>
             (Some("file"), Some(path)) => file_slice(root, path, parsed["start_line"].as_u64(), parsed["end_line"].as_u64()),
             (Some("symbol"), Some(path)) => symbols(svc, root, path).and_then(|found| {
                 let want = parsed["stable_id"].as_str().or(parsed["symbol_name"].as_str()).unwrap_or_default();
-                let by_name = parsed["symbol_name"].is_string();
-                found.into_iter()
-                    .filter(|s| if by_name { s.qualified_name == want || s.name == want } else { s.id == want || want.ends_with(&format!("::{}#{}", s.qualified_name, <&str>::from(s.kind))) })
-                    .max_by_key(|s| (s.qualified_name == want, s.end_line - s.start_line, s.start_line))
-                    .map(|s| json!({"ref": {"path": path, "start_line": s.start_line, "end_line": s.end_line, "stable_id": s.id}, "text": s.source_text}))
-                    .ok_or_else(|| not_found(format!("symbol '{want}' not found in current file")))
+                let guess = parsed["symbol_name"].as_str().or_else(|| {
+                    let (_, tail) = want.split_once("::")?;
+                    let (name, _) = tail.split_once('#')?;
+                    (name.contains('.') && !name.contains('~')).then_some(name)
+                });
+                let rank = |symbol: &StoredSymbol| {
+                    if symbol.qualified_name == want || symbol.id == want || symbol.name == want {
+                        3
+                    } else if guess.is_some_and(|name| symbol.qualified_name.strip_suffix(name).is_some_and(|prefix| prefix.ends_with('.'))) {
+                        2
+                    } else if guess.and_then(|name| name.rsplit('.').next()) == Some(symbol.name.as_str()) {
+                        1
+                    } else {
+                        0
+                    }
+                };
+                let mut candidates: Vec<_> = found.iter().filter(|s| rank(s) > 0).collect();
+                candidates.sort_by_key(|s| std::cmp::Reverse((rank(s), s.end_line - s.start_line, s.start_line)));
+                let Some(symbol) = candidates.first() else {
+                    return Err(not_found(format!("symbol '{want}' not found in current file")));
+                };
+                let mut item = json!({"ref": {"path": path, "start_line": symbol.start_line, "end_line": symbol.end_line, "stable_id": symbol.id}, "text": symbol.source_text});
+                if rank(symbol) < 3 {
+                    item["resolved_as"] = json!(symbol.id);
+                    if candidates.len() > 1 {
+                        item["alternatives"] = json!(candidates.iter().skip(1).take(3).map(|s| &s.id).collect::<Vec<_>>());
+                    }
+                }
+                Ok(item)
             }),
             _ => Err(ToolError::new(ToolErrorCategory::Transient, "INDEX_BUILDING", "this ref needs the index; retry shortly", json!({}))),
         };
@@ -399,7 +422,7 @@ fn file_slice(
         .collect();
     let last = start + lines.len().saturating_sub(1);
     Ok(
-        json!({"ref": {"path": rel, "start_line": start, "end_line": last}, "text": lines.join("\n")}),
+        json!({"ref": {"path": rel, "start_line": start, "end_line": last}, "text": lines.join("\n"), "read_scope": if end == usize::MAX { "file_full" } else { "file_range" }}),
     )
 }
 

@@ -33,6 +33,8 @@ fn code_profile_tools_and_graph_helpers() {
     assert_eq!(names, ["code.run", "describe"]);
     client.call(2, "unknown", json!({}));
     assert_eq!(client.payload(2)["error"]["code"], "NOT_FOUND");
+    client.call(20, "search", json!({"query":"needle_alpha"}));
+    assert_eq!(client.payload(20)["error"]["code"], "NOT_FOUND");
     client.call(
         3,
         "code.run",
@@ -47,7 +49,7 @@ fn code_profile_tools_and_graph_helpers() {
     let reply = client.payload(3);
     assert!(reply.get("error").is_none(), "{reply}");
     let value = &reply["result"];
-    assert_eq!(value["callers"]["items"][0]["ref"], ALPHA, "{reply}");
+    assert_eq!(value["callers"][0]["ref"], ALPHA, "{reply}");
     assert!(
         value["callees"]["items"]
             .as_array()
@@ -99,7 +101,15 @@ fn code_host_tool_results_match_direct_and_keep_memory_local() {
         direct.call(i, tool, args.clone());
         let want = direct.payload(i);
         assert_eq!(want["ok"], true, "direct {tool} {want}");
-        let expression = format!("symslice.{tool}({args})");
+        let expression = match tool {
+            "search" | "read" => format!("symslice.{tool}({args}).data"),
+            _ => format!("symslice.{tool}({args})"),
+        };
+        let expression = if matches!(tool, "search" | "read") {
+            format!("({{ok: true, data: {expression}}})")
+        } else {
+            expression
+        };
         let script =
             format!("return [{expression}, {expression}, symslice.call({tool:?}, {args})];");
         code.call(i, "code.run", json!({"code":script}));
@@ -308,7 +318,7 @@ fn code_declarations_are_progressive_and_match_the_golden() {
     let subset = subset["text"].as_str().unwrap();
     assert!(subset.contains("interface searchArgs") && subset.contains("function read("));
     assert!(!subset.contains("function outline(") && !subset.contains("type GraphResult"));
-    client.call(3, "describe", json!({"query":"search,outline,read,references,impact,health,callers,callees,imports,importers,symbols,refs,call"}));
+    client.call(3, "describe", json!({"query":"search,outline,read,references,impact,health,callers,callees,imports,importers,symbols,refs,compact,call"}));
     assert_eq!(client.payload(3)["text"], include_str!("symslice.d.ts"));
     client.close().unwrap();
 }
@@ -354,18 +364,38 @@ fn code_helpers_accept_positional_args_and_reject_bad_types() {
     let reply = client.payload(1);
     assert!(reply.get("error").is_none(), "{reply}");
     let result = &reply["result"];
-    assert_eq!(result["object"]["ok"], true, "{reply}");
-    assert_eq!(result["positional"]["ok"], true, "{reply}");
-    assert_eq!(result["object"]["data"], result["positional"]["data"], "{reply}");
-    assert_eq!(result["readPos"]["ok"], true, "{reply}");
+    assert!(
+        result["object"][0]["signature"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("needle_alpha"),
+        "{reply}"
+    );
+    assert_eq!(result["object"], result["positional"], "{reply}");
+    assert_eq!(result["readPos"][0]["path"], "src/lib.rs", "{reply}");
     assert_eq!(result["outlinePos"]["ok"], true, "{reply}");
     assert_eq!(result["refPos"]["ok"], true, "{reply}");
     assert_eq!(result["impactPos"]["ok"], true, "{reply}");
     assert_eq!(result["healthPos"]["ok"], true, "{reply}");
-    assert_eq!(result["refsPos"]["ok"], true, "{reply}");
-    assert!(!result["callersPos"]["items"].as_array().unwrap().is_empty(), "{reply}");
-    assert!(!result["symbolsPos"]["items"].as_array().unwrap().is_empty(), "{reply}");
-    for key in ["searchBad", "outlineBad", "readBad", "referencesBad", "impactBad", "healthBad", "callersBad", "symbolsBad"] {
+    assert!(!result["refsPos"].as_array().unwrap().is_empty(), "{reply}");
+    assert!(
+        !result["callersPos"].as_array().unwrap().is_empty(),
+        "{reply}"
+    );
+    assert!(
+        !result["symbolsPos"]["items"].as_array().unwrap().is_empty(),
+        "{reply}"
+    );
+    for key in [
+        "searchBad",
+        "outlineBad",
+        "readBad",
+        "referencesBad",
+        "impactBad",
+        "healthBad",
+        "callersBad",
+        "symbolsBad",
+    ] {
         let msg = result[key].as_str().unwrap_or("");
         assert!(msg.starts_with("INVALID_ARGUMENT:"), "{key} {msg} {reply}");
         assert!(msg.contains("expects"), "{key} {msg}");
@@ -415,7 +445,7 @@ fn scripts_and_direct_read_see_edits_with_single_colon_refs() {
         let direct_answer = direct.payload(id);
         let script_answer = code.payload(id);
         let want = &direct_answer["data"]["items"][0]["text"];
-        let got = &script_answer["result"]["data"]["items"][0]["text"];
+        let got = &script_answer["result"][0]["text"];
         assert!(
             want.as_str().is_some_and(|text| text.contains(body)),
             "{direct_answer}"
@@ -424,4 +454,108 @@ fn scripts_and_direct_read_see_edits_with_single_colon_refs() {
     }
     direct.close().unwrap();
     code.close().unwrap();
+}
+
+#[test]
+fn documented_chain_runs_verbatim_and_errors_keep_partial_results() {
+    let mut client = start_with_profile(None, "a", ToolProfile::Both);
+    fixture(&client);
+    client.init(json!({}));
+    client.send(json!({"jsonrpc":"2.0","id":1,"method":"tools/list"}));
+    let list = client.reply(json!(1));
+    let tools = list["result"]["tools"].as_array().unwrap();
+    assert_eq!(tools.len(), 7);
+    assert!(
+        tools
+            .iter()
+            .all(|tool| tool["outputSchema"]["type"] == "object")
+    );
+    let validate = |name: &str, data: &Value| {
+        let definition = tools.iter().find(|tool| tool["name"] == name).unwrap();
+        crate::service::agent_v1::validate::assert_output_schema(data, &definition["outputSchema"]);
+    };
+    let description = tools
+        .iter()
+        .find(|tool| tool["name"] == "code.run")
+        .unwrap()["description"]
+        .as_str()
+        .unwrap();
+    let (_, example) = description.split_once("Example: ").unwrap();
+    client.call(2, "code.run", json!({"code":example}));
+    let reply = client.payload(2);
+    assert!(
+        reply["result"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("src/lib.rs:2 pub fn needle_alpha"),
+        "{reply}"
+    );
+    client.call(
+        3,
+        "code.run",
+        json!({"code":"symslice.search('needle_alpha'); throw Error('after search');"}),
+    );
+    let reply = client.payload(3);
+    assert_eq!(reply["error"]["code"], "CODE_ERROR", "{reply}");
+    assert!(
+        reply["partial"][0]["reply"]["data"]["rows"].is_array(),
+        "{reply}"
+    );
+    client.call(
+        4,
+        "search",
+        json!({"query":"fn needle_alpha","include_body":true}),
+    );
+    let wire = client.reply(json!(4));
+    let result = &wire["result"];
+    validate("search", &result["structuredContent"]);
+    assert_eq!(
+        result["structuredContent"],
+        serde_json::from_str::<Value>(result["content"][0]["text"].as_str().unwrap()).unwrap()
+    );
+    let row = &result["structuredContent"]["data"]["rows"][0];
+    assert_eq!(row[3], "needle_alpha", "{wire}");
+    assert!(
+        row[6].as_str().unwrap_or_default().contains("dep::other"),
+        "{wire}"
+    );
+    for (id, name, args) in [
+        (5, "outline", json!({"path":"src/lib.rs"})),
+        (6, "read", json!({"refs":[ALPHA]})),
+        (7, "references", json!({"ref":HELPER})),
+        (8, "impact", json!({"ref":HELPER})),
+        (9, "health", json!({"analysis":"hotspots"})),
+        (10, "search", json!({"query":"neeldeAlpha"})),
+    ] {
+        client.call(id, name, args);
+        let wire = client.reply(json!(id));
+        let data = &wire["result"]["structuredContent"];
+        validate(name, data);
+        assert_eq!(data["ok"], true, "{wire}");
+        if id == 10 {
+            assert_eq!(data["data"]["suggestions"][0], "needle_alpha", "{wire}");
+        }
+    }
+    client.close().unwrap();
+}
+
+#[test]
+fn read_recovers_guessed_qualifiers_and_batches_explicit_ranges() {
+    let mut client = start_with_profile(None, "a", ToolProfile::Direct);
+    fixture(&client);
+    client.init(json!({}));
+    client.call(1, "references", json!({"ref":HELPER}));
+    assert_eq!(client.payload(1)["ok"], true);
+    client.call(
+        2,
+        "read",
+        json!({"refs":["src/lib.rs::Wrong.helper", "src/lib.rs:2-3", "src/dep.rs:1-1"]}),
+    );
+    let response = client.payload(2);
+    let items = response["data"]["items"].as_array().unwrap();
+    assert_eq!(items.len(), 3, "{response}");
+    assert_eq!(items[0]["resolved_as"], HELPER, "{response}");
+    assert_eq!(items[1]["lines"], json!([2, 3]), "{response}");
+    assert_eq!(items[2]["lines"], json!([1, 1]), "{response}");
+    client.close().unwrap();
 }

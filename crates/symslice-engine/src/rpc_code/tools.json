@@ -1,12 +1,14 @@
 [
   {
     "name": "code.run",
-    "description": "Run synchronous JS over the workspace code graph. Top-level return sets the result. Helpers take an options object or (mainArg, options); use describe for declarations.",
+    "description": "Chain lookups in JS. symslice.search(query,opts), read(refs,opts), refs(ref,opts), callers(ref,opts), compact(rows). Example: const h=symslice.search('needle_alpha').slice(0,2); return symslice.compact([...symslice.read(h.map(x=>x.ref)),...symslice.callers(h[0].ref)]);",
+    "outputSchema": {"type":"object","properties":{"logs":{"type":"array"},"calls":{"type":"array"},"error":{"type":"object"}}},
     "inputSchema": {"type":"object","properties":{"code":{"type":"string"}},"required":["code"],"additionalProperties":false}
   },
   {
     "name": "describe",
     "description": "List symslice functions. Pass comma-separated names for TypeScript declarations.",
+    "outputSchema": {"type":"object","properties":{}},
     "inputSchema": {"type":"object","properties":{"query":{"type":"string"}},"additionalProperties":false}
   }
 ]

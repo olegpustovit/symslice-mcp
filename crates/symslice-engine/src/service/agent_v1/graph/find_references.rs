@@ -170,18 +170,28 @@ pub(crate) struct ImpactSets {
     pub ambiguous: Vec<String>,
     pub lexical: Vec<String>,
     pub counts: (usize, usize, usize),
+    pub resolved_sites: Vec<Value>,
+    pub ambiguous_sites: Vec<Value>,
 }
 
 pub(crate) fn impact_sets(
     store: &symslice_storage::storage::IndexStore,
     identifier: &str,
     target_id: Option<&str>,
+    scope: Option<&str>,
+    site_limit: usize,
+    include_weak: bool,
 ) -> anyhow::Result<ImpactSets> {
-    let args = InspectGraphArgs::default();
+    let args = InspectGraphArgs {
+        scope: scope.map(str::to_owned),
+        ..Default::default()
+    };
     let filter = RefFilter::from_args(&args);
     let resolution = reference_index::resolve(store, identifier, target_id)?;
     let mut files: [Vec<String>; 3] = Default::default();
     let mut counts = [0usize; 3];
+    let mut resolved_sites = Vec::new();
+    let mut ambiguous_sites = Vec::new();
     for &target in &resolution.targets {
         files[0].push(resolution.definitions[target].file_path.clone());
     }
@@ -198,6 +208,11 @@ pub(crate) fn impact_sets(
         };
         counts[slot] += 1;
         files[slot].push(hit.file.clone());
+        if slot == 0 && resolved_sites.len() < site_limit {
+            resolved_sites.push(hit_json(&resolution, hit));
+        } else if include_weak && slot == 1 && ambiguous_sites.len() < site_limit {
+            ambiguous_sites.push(hit_json(&resolution, hit));
+        }
     }
     for list in &mut files {
         list.sort();
@@ -213,6 +228,8 @@ pub(crate) fn impact_sets(
         ambiguous,
         lexical,
         counts: (counts[0], counts[1], counts[2]),
+        resolved_sites,
+        ambiguous_sites,
     })
 }
 

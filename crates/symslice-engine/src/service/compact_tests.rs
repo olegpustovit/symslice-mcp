@@ -50,7 +50,7 @@ fn read_items_keep_id_lines_and_text_only() {
         json!({
             "items": [
                 {"id": "src/a.rs::f#function", "lines": [3, 5], "text": "fn f() {}"},
-                {"path": "src/a.rs", "lines": [1, 1], "line_count": 9, "text": "line"},
+                {"path": "src/a.rs", "file_range": true, "lines": [1, 1], "line_count": 9, "text": "line"},
             ],
             "errors": [{"ref": "src/a.rs::g#function", "code": "NOT_FOUND", "message": "no such symbol"}],
         })

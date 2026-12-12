@@ -2,13 +2,15 @@
   {
     "name": "search",
     "capabilities_version": "v3",
-    "description": "Find code by name, behaviour or a pasted stack trace, ranked, instead of rg. E.g. {\"query\":\"where retries back off\",\"mode\":\"nl\"}.",
+    "description": "Rank declarations by name. include_body shows the first body. Regex scans file text.",
+    "outputSchema": {"type":"object","required":["ok"],"properties":{"ok":{"type":"boolean"},"data":{"type":"object","properties":{"rows":{"type":"array"},"files":{"type":"array"},"items":{"type":"array"},"suggestions":{"type":"array"},"cursor":{"type":"string"}}}}},
     "inputSchema": {
       "type": "object",
       "required": ["query"],
       "properties": {
         "query": { "type": "string" },
-        "mode": { "type": "string", "enum": ["keyword", "regex", "nl"] }
+        "mode": { "type": "string", "enum": ["keyword", "regex", "nl"] },
+        "include_body": { "type": "boolean" }
       }
     },
     "examples": [
@@ -21,7 +23,8 @@
   {
     "name": "outline",
     "capabilities_version": "v3",
-    "description": "A file's functions and classes with lines and signatures: a 3,000-line file in ~300 tokens. E.g. {\"path\":\"m.py\"}; no path: repo summary.",
+    "description": "List declarations and line spans in a file.",
+    "outputSchema": {"type":"object","required":["ok"],"properties":{"ok":{"type":"boolean"},"data":{"type":"object","properties":{"symbols":{"type":"array"},"files":{"type":"array"},"path":{"type":"string"}}}}},
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -36,7 +39,8 @@
   {
     "name": "read",
     "capabilities_version": "v3",
-    "description": "Print functions or classes by name, batched; replaces sed -n and grep -A. E.g. {\"refs\":[\"m.py::C.run\",\"m.py:10-40\"]}; goal keeps matching lines.",
+    "description": "Read named bodies or path:N-M ranges in one batch.",
+    "outputSchema": {"type":"object","required":["ok"],"properties":{"ok":{"type":"boolean"},"data":{"type":"object","properties":{"items":{"type":"array"},"errors":{"type":"array"}}}}},
     "inputSchema": {
       "type": "object",
       "required": ["refs"],
@@ -56,7 +60,8 @@
   {
     "name": "references",
     "capabilities_version": "v3",
-    "description": "Every use of a symbol, by file and calling function, from parsed code. E.g. {\"ref\":\"m.py::f#function\"}; kind=importers or imports with path: file deps.",
+    "description": "Find bound uses with file, line and enclosing symbol.",
+    "outputSchema": {"type":"object","required":["ok"],"properties":{"ok":{"type":"boolean"},"data":{"type":"object","properties":{"files":{"type":"object"},"ambiguous_count":{"type":"integer"},"follow_up":{"type":"object"}}}}},
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -74,7 +79,8 @@
   {
     "name": "impact",
     "capabilities_version": "v3",
-    "description": "Files that use a symbol, to check before changing it. E.g. {\"ref\":\"m.py::f#function\"}; analysis=rename_safety with new_name finds clashes.",
+    "description": "Check affected files or rename collisions.",
+    "outputSchema": {"type":"object","required":["ok"],"properties":{"ok":{"type":"boolean"},"data":{"type":"object","properties":{"files":{"type":"object"},"sites":{"type":"object"},"status":{"type":"string"}}}}},
     "inputSchema": {
       "type": "object",
       "required": ["ref"],
@@ -92,7 +98,8 @@
   {
     "name": "health",
     "capabilities_version": "v3",
-    "description": "Hotspots, dead code, untested complex functions. E.g. {\"analysis\":\"hotspots\"}.",
+    "description": "Find hotspots, dead code and test gaps.",
+    "outputSchema": {"type":"object","required":["ok"],"properties":{"ok":{"type":"boolean"},"data":{"type":"object","properties":{"items":{"type":"array"}}}}},
     "inputSchema": {
       "type": "object",
       "required": ["analysis"],

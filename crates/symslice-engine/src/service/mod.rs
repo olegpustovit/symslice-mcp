@@ -631,6 +631,9 @@ impl CodeService {
             .flatten();
         // Public answers are reshaped after dispatch; keep the few arguments that steer it.
         let shape = compact::compacts(tool_name).then(|| {
+            if tool_name == "references" {
+                return arguments.clone();
+            }
             let full = arguments["full"] == true || arguments["full"] == "true";
             json!({"view": arguments.get("view"), "kind": arguments.get("kind"), "goal": arguments.get("goal"), "max_tokens": arguments.get("max_tokens"), "full": full})
         });

@@ -272,7 +272,8 @@ fn plain_read_groups_paths_and_prints_a_runnable_continuation() {
         1,
         "{output}"
     );
-    assert!(fixture.follow(&output).contains("return 17"));
+    assert!(output.contains("return 17"), "{output}");
+    assert!(fixture.follow(&output).contains("value ="));
 }
 
 #[test]

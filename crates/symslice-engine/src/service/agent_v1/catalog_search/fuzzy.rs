@@ -125,3 +125,39 @@ fn collect_fuzzy_rows(
     }
     out
 }
+
+pub(super) fn suggestions(
+    store: &IndexStore,
+    args: &SearchCatalogArgs,
+    scope: Option<&str>,
+) -> Vec<String> {
+    let query = args.query.trim();
+    if !(3..=64).contains(&query.len()) || !query.chars().all(|c| c.is_alphanumeric() || c == '_') {
+        return Vec::new();
+    }
+    let threshold = (query.len() / 4).clamp(1, 3);
+    let mut ranked = std::collections::BTreeSet::new();
+    for row in store
+        .symbols_light_scan(args.kind.as_deref(), scope, 20_000)
+        .unwrap_or_default()
+    {
+        if row.name.len() > 96
+            || args.exclude.as_ref().is_some_and(|patterns| {
+                patterns
+                    .iter()
+                    .any(|pattern| row.file.starts_with(pattern) || row.file.contains(pattern))
+            })
+        {
+            continue;
+        }
+        let simple_len = |name: &str| name.chars().filter(|c| c.is_alphanumeric()).count();
+        if simple_len(query).abs_diff(simple_len(&row.name)) > threshold {
+            continue;
+        }
+        let distance = fuzzy::identifier_distance(query, &row.name);
+        if distance <= threshold {
+            ranked.insert((distance, row.name));
+        }
+    }
+    ranked.into_iter().take(3).map(|(_, name)| name).collect()
+}

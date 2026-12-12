@@ -20,8 +20,18 @@ pub(super) fn render(mut response: Value, args: &SearchArgs, mut query: Value) -
     let diagnostics = args.diagnostics.unwrap_or(false);
     let compact = args.compact.unwrap_or(true);
     if !diagnostics {
+        let material_warning = response["warnings"].as_array().is_some_and(|warnings| {
+            warnings.iter().any(|w| {
+                !matches!(
+                    w["code"].as_str(),
+                    Some("INDEX_FILES_SKIPPED" | "NO_EXACT_MATCH")
+                )
+            })
+        });
         if let Some(meta) = response["_meta"].as_object_mut() {
-            meta.retain(|key, _| key == "confidence");
+            meta.retain(|key, value| {
+                key == "confidence" && (material_warning || value != "partial")
+            });
         }
         if let Some(warnings) = response["warnings"].as_array_mut() {
             for warning in warnings {
@@ -36,6 +46,11 @@ pub(super) fn render(mut response: Value, args: &SearchArgs, mut query: Value) -
         .as_array_mut()
         .map(std::mem::take)
         .unwrap_or_default();
+    if !hits.is_empty()
+        && let Some(data) = response["data"].as_object_mut()
+    {
+        data.remove("suggestions");
+    }
     if hits.iter().any(|hit| hit["snippet_truncated"] == true) {
         response["_meta"]["confidence"] = json!("partial");
         crate::service::agent_v1::warnings::push(&mut response, json!({"code":"LINE_TRUNCATED"}));
@@ -65,7 +80,11 @@ pub(super) fn render(mut response: Value, args: &SearchArgs, mut query: Value) -
                 .all(|warning| warning["code"] == "NO_MATCH" || warning["code"] == "NO_EXACT_MATCH")
         })
     {
-        return json!({"ok":true,"data":{"status":"NO_MATCH"}});
+        let mut miss = json!({"ok":true,"data":{"status":"NO_MATCH"}});
+        if let Some(suggestions) = response["data"].get("suggestions") {
+            miss["data"]["suggestions"] = suggestions.clone();
+        }
+        return miss;
     }
     let fallback_limit = if args.score_gap == Some(false) { 8 } else { 25 };
     let cap = args
@@ -108,7 +127,7 @@ pub(super) fn render(mut response: Value, args: &SearchArgs, mut query: Value) -
         let mut page = response.clone();
         if compact {
             page["data"] = compact_rows(&hits[offset..cursor]);
-            for key in ["scan", "truncated"] {
+            for key in ["scan", "truncated", "suggestions"] {
                 if let Some(value) = response["data"].get(key) {
                     page["data"][key] = value.clone();
                 }

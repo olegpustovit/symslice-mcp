@@ -24,8 +24,9 @@ fn callers_validates_refs_and_preserves_ambiguous_evidence() {
         const failures = ['local.py::missing', 'absent.py::target'].map(ref => {
           try { symslice.callers(ref); } catch (error) { return error.code; }
         });
-        return {failures, calls: symslice.callers('local.py::target'),
-                limited: symslice.callers('local.py::target', {limit: 1}),
+        const calls = symslice.callers('local.py::target');
+        const limited = symslice.callers('local.py::target', {limit: 1});
+        return {failures, calls, confidence: calls.confidence, truncated: limited.truncated,
                 scoped: symslice.callers('local.py::target', {scope: 'other.py'})};
     "#}),
     );
@@ -36,17 +37,17 @@ fn callers_validates_refs_and_preserves_ambiguous_evidence() {
         json!(["NOT_FOUND", "NOT_FOUND"]),
         "{reply}"
     );
-    assert_eq!(result["calls"]["confidence"], "partial", "{reply}");
+    assert_eq!(result["confidence"], "partial", "{reply}");
     assert_eq!(
-        result["calls"]["items"][0]["ref"], "local.py::local#function",
+        result["calls"][0]["ref"], "local.py::local#function",
         "{reply}"
     );
     assert_eq!(
-        result["calls"]["items"][1]["ref"], "other.py::other#function",
+        result["calls"][1]["ref"], "other.py::other#function",
         "{reply}"
     );
-    assert_eq!(result["calls"]["items"][0]["ambiguous"], false, "{reply}");
-    assert_eq!(result["calls"]["items"][1]["ambiguous"], true, "{reply}");
-    assert_eq!(result["limited"]["truncated"], true, "{reply}");
-    assert_eq!(result["scoped"]["items"][0]["file"], "other.py", "{reply}");
+    assert_eq!(result["calls"][0]["ambiguous"], false, "{reply}");
+    assert_eq!(result["calls"][1]["ambiguous"], true, "{reply}");
+    assert_eq!(result["truncated"], true, "{reply}");
+    assert_eq!(result["scoped"][0]["file"], "other.py", "{reply}");
 }

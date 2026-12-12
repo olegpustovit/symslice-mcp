@@ -97,6 +97,17 @@ impl SearchPlan {
             .clone()
             .unwrap_or_else(|| "keyword".to_string())
             .to_ascii_lowercase();
+        if query_mode_effective == "keyword"
+            && let Some((keyword, name)) = args.query.trim().split_once(char::is_whitespace)
+            && matches!(keyword, "def" | "class" | "fn" | "func" | "function")
+            && !name.trim().is_empty()
+            && name
+                .trim()
+                .chars()
+                .all(|c| c.is_alphanumeric() || matches!(c, '_' | '.'))
+        {
+            args.query = name.trim().to_owned();
+        }
         let domain_explicit = args.domain.is_some();
         let domain = args
             .domain

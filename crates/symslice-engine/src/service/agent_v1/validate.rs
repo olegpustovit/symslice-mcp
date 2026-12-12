@@ -88,6 +88,16 @@ pub fn coerce_and_validate(tool: &str, mut arguments: Value) -> Result<Value, To
     Ok(arguments)
 }
 
+#[cfg(test)]
+pub(crate) fn assert_output_schema(payload: &Value, schema: &Value) {
+    let mut checked = payload.clone();
+    assert!(
+        check_value(&mut checked, schema, "").is_ok(),
+        "payload {payload}, schema {schema}"
+    );
+    assert_eq!(&checked, payload, "output must validate without coercion");
+}
+
 fn check_value(value: &mut Value, schema: &Value, pointer: &str) -> Result<(), (String, String)> {
     let Some(kind) = schema["type"].as_str() else {
         return Ok(());

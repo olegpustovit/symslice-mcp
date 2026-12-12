@@ -1159,10 +1159,15 @@ fn references_label_unresolved_receivers_ambiguous() {
         owned(&[("refs/shapes.py", 3)]),
         "{r}"
     );
+    assert_eq!(r["data"]["ambiguous_count"], 1, "{r}");
+    assert!(r["data"].get("ambiguous").is_none(), "{r}");
+    let expanded = env
+        .call("references", r["data"]["follow_up"]["args"].clone())
+        .unwrap();
     assert_eq!(
-        reference_rows(&r, "ambiguous"),
+        reference_rows(&expanded, "ambiguous"),
         owned(&[("refs/shapes.py", 12)]),
-        "{r}"
+        "{expanded}"
     );
     let square = env
         .call(
@@ -1171,6 +1176,27 @@ fn references_label_unresolved_receivers_ambiguous() {
         )
         .unwrap();
     assert!(reference_rows(&square, "files").is_empty(), "{square}");
+
+    let impact = env
+        .call(
+            "impact",
+            json!({"ref":"refs/shapes.py::Circle.scale#method"}),
+        )
+        .unwrap();
+    assert_eq!(impact["data"]["ambiguous_count"], 1, "{impact}");
+    assert_eq!(
+        reference_rows(&impact, "sites"),
+        owned(&[("refs/shapes.py", 3)]),
+        "{impact}"
+    );
+    let expanded = env
+        .call("impact", impact["data"]["follow_up"]["args"].clone())
+        .unwrap();
+    assert_eq!(
+        reference_rows(&expanded, "ambiguous_sites"),
+        owned(&[("refs/shapes.py", 12)]),
+        "{expanded}"
+    );
 }
 
 #[test]

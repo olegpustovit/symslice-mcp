@@ -124,6 +124,13 @@ where
         .collect()
 }
 
+/// Compare identifiers across casing and snake/camel spelling.
+pub fn identifier_distance(left: &str, right: &str) -> usize {
+    let left = left.to_snake_case().replace('_', "");
+    let right = right.to_snake_case().replace('_', "");
+    strsim::osa_distance(&left, &right)
+}
+
 fn new_matcher() -> Matcher {
     Matcher::new(Config::DEFAULT)
 }

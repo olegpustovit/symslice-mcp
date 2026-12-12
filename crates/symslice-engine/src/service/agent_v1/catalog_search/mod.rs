@@ -740,10 +740,14 @@ impl CodeService {
                     warnings,
                     Vec::new(),
                 )?;
-                if rows.is_empty()
-                    && let Some(warnings) = result["warnings"].as_array_mut()
-                {
-                    warnings.push(json!({"code":"NO_MATCH"}));
+                if rows.is_empty() {
+                    if let Some(warnings) = result["warnings"].as_array_mut() {
+                        warnings.push(json!({"code":"NO_MATCH"}));
+                    }
+                    let suggestions = fuzzy::suggestions(store, &args, plan.scope.as_deref());
+                    if !suggestions.is_empty() {
+                        result["data"]["suggestions"] = json!(suggestions);
+                    }
                 }
                 if before.is_some() && before == generation(Some(store), None) {
                     result["_search_generation"] = json!([args.source_id, before]);
@@ -1035,7 +1039,19 @@ impl CodeService {
         } else {
             Vec::new()
         };
+        let suggestions: Vec<_> = if items.is_empty()
+            && plan.output_mode == "items"
+            && plan.query_mode_effective == "keyword"
+            && let Some(store) = code_store.as_ref()
+        {
+            fuzzy::suggestions(store, &args, plan.scope.as_deref())
+        } else {
+            Vec::new()
+        };
         let mut response = format_output(self, &fmt_ctx, items, &timer, warnings, extra)?;
+        if !suggestions.is_empty() {
+            response["data"]["suggestions"] = json!(suggestions);
+        }
         if indexed_declaration
             && response["data"]["items"]
                 .as_array()

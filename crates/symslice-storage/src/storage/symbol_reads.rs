@@ -238,6 +238,25 @@ impl IndexStore {
         Ok(picked)
     }
 
+    /// Find a best-effort match and up to three alternatives for a guessed qualifier.
+    pub fn symbols_by_trailing_name(
+        &self,
+        path: Option<&str>,
+        guess: &str,
+    ) -> anyhow::Result<Vec<String>> {
+        let name = guess.rsplit('.').next().unwrap_or(guess);
+        let suffix = format!(".{guess}");
+        let conn = self.open_read_only()?;
+        let mut stmt = conn.prepare_cached(
+            "SELECT id FROM symbols WHERE name = ?1
+             ORDER BY (file_path = ?2) IS TRUE DESC,
+                      (qualified_name = ?3 OR instr(id, ?4 || '#') > 0 OR instr(id, ?4 || '~') > 0) DESC,
+                      end_line - start_line DESC, id LIMIT 4",
+        )?;
+        let rows = stmt.query_map(params![name, path, guess, suffix], |row| row.get(0))?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
     /// Resolve a bare `name` to an indexed symbol id when unique across the
     /// whole index. Returns `None` when the name matches zero or ≥2 rows so
     /// callers can surface an ambiguity error instead of guessing.

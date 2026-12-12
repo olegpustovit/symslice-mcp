@@ -48,7 +48,7 @@ impl CodeService {
         opts: &ReadOpts<'_>,
         raw_bytes: &mut u64,
     ) -> anyhow::Result<Value> {
-        let resolved_id = resolve_symbol_id(
+        let mut resolved_id = resolve_symbol_id(
             store,
             pref.stable_id.as_deref(),
             pref.id.as_deref(),
@@ -56,7 +56,20 @@ impl CodeService {
             pref.start_line,
             pref.symbol_name.as_deref(),
         )?;
-        let Some(ref sym_id) = resolved_id else {
+        let mut alternatives = Vec::new();
+        let mut guessed = false;
+        if resolved_id.is_none()
+            && let Some(name) = pref.symbol_name.as_deref()
+            && (pref.path.is_some() || name.contains('.'))
+        {
+            let mut candidates = store
+                .symbols_by_trailing_name(pref.path.as_deref(), name)?
+                .into_iter();
+            resolved_id = candidates.next();
+            guessed = resolved_id.is_some();
+            alternatives.extend(candidates);
+        }
+        let Some(mut sym_id) = resolved_id else {
             if let Some(path) = pref.path.as_deref()
                 && let Err(error) =
                     symslice_storage::source_file::read_source_limited(&store.root_path()?, path, 0)
@@ -76,15 +89,41 @@ impl CodeService {
             };
             return Ok(err_item("MISSING_REF", &msg));
         };
-        match self.retrieve_symbol(store, sym_id, opts.verify, opts.context_lines) {
+        let mut retrieved = self.retrieve_symbol(store, &sym_id, opts.verify, opts.context_lines);
+        if retrieved
+            .as_ref()
+            .is_err_and(|e| e.code == "NOT_FOUND" && e.detail["id"].is_string())
+            && let Some(path) = pref.path.as_deref()
+            && let Some((_, name)) = sym_id.split_once("::")
+            && let Some((qualified, _)) = name.split_once('#')
+            && qualified.contains('.')
+            && !qualified.contains('~')
+        {
+            let mut candidates = store
+                .symbols_by_trailing_name(Some(path), qualified)?
+                .into_iter();
+            if let Some(id) = candidates.next() {
+                retrieved = self.retrieve_symbol(store, &id, opts.verify, opts.context_lines);
+                sym_id = id;
+                guessed = true;
+                alternatives.extend(candidates);
+            }
+        }
+        match retrieved {
             Ok(sym) => {
                 *raw_bytes += sym.file_size_bytes;
                 let mut o = serde_json::to_value(&sym)?;
                 if let Some(obj) = o.as_object_mut() {
+                    if guessed {
+                        obj.insert("resolved_as".into(), json!(sym_id));
+                        if !alternatives.is_empty() {
+                            obj.insert("alternatives".into(), json!(alternatives));
+                        }
+                    }
                     if opts.preview_large_symbols
                         && sym.source_drift.is_none()
                         && sym.source.len() > crate::service::compact::READ_PREVIEW_THRESHOLD
-                        && let Ok(Some(preview)) = store.symbol_preview(sym_id, &sym.file_hash)
+                        && let Ok(Some(preview)) = store.symbol_preview(&sym_id, &sym.file_hash)
                     {
                         let summary = &preview.summary;
                         if !summary.is_empty() && *summary != preview.signature {
@@ -109,7 +148,7 @@ impl CodeService {
             }
             Err(e) => {
                 *raw_bytes += store
-                    .symbol_metadata(sym_id)?
+                    .symbol_metadata(&sym_id)?
                     .map_or(0, |row| row.file_size_bytes);
                 Ok(err_item(e.code, &e.message))
             }

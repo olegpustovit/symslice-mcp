@@ -593,9 +593,10 @@ fn large_reads_preview_and_missing_refs_are_named_in_live_and_indexed_results() 
             "read",
             json!({"refs":["large.py:1-186"],"fresh":true}),
         );
+        let range = client.payload(offset + 4);
         assert_eq!(
-            client.payload(offset + 4)["data"]["items"][0]["truncated"],
-            true
+            range["data"]["items"][0]["text"], full["data"]["items"][0]["text"],
+            "{range}"
         );
     }
     client.close().unwrap();

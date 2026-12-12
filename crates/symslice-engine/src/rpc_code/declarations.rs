@@ -70,7 +70,7 @@ pub(super) fn describe(query: &str) -> Value {
 }
 
 fn known(name: &str) -> bool {
-    matches!(name, "call" | "refs")
+    matches!(name, "call" | "refs" | "compact")
         || GRAPH.iter().any(|g| g.0 == name)
         || tool_definitions().iter().any(|tool| tool["name"] == name)
 }
@@ -103,15 +103,25 @@ fn index() -> String {
             .split(". ")
             .next()
             .unwrap_or_default();
+        let output = if matches!(name, "search" | "read") {
+            "object[]"
+        } else {
+            "ToolReply"
+        };
         let _ = writeln!(
             text,
-            "  function {name}(args{optional}: object): ToolReply; // {summary}"
+            "  function {name}(args{optional}: object): {output}; // {summary}"
         );
         if let Some((param, _)) = positional_overload(name) {
             let main_optional = if name == "outline" { "?" } else { "" };
+            let main = if name == "read" {
+                "string | string[]"
+            } else {
+                "string"
+            };
             let _ = writeln!(
                 text,
-                "  function {name}({param}{main_optional}: string, options?: object): ToolReply;"
+                "  function {name}({param}{main_optional}: {main}, options?: object): {output};"
             );
         }
     }
@@ -122,7 +132,7 @@ fn index() -> String {
             "  function {name}({arg}: string{options}): GraphResult{extra}; // {description}"
         );
     }
-    text.push_str("  const refs: typeof references;\n  function call(name: string, args?: object): ToolReply; // Dispatch by name\n}\n");
+    text.push_str("  function refs(ref: string | object, options?: object): object[];\n  function compact(rows: object[]): string;\n  function call(name: string, args?: object): ToolReply; // Dispatch by name\n}\n");
     text
 }
 
@@ -143,7 +153,7 @@ fn declarations(names: &[&str]) -> String {
         if names.contains(&name) || (refs && name == "references") {
             tool_declaration(&mut text, name, tool);
             if refs && name == "references" {
-                text.push_str("  const refs: typeof references;\n");
+                text.push_str("  function refs(ref: string | referencesArgs, options?: Omit<referencesArgs, \"ref\">): {path: string; line: number; column: number | null; kind: string; name?: string}[];\n");
             }
         }
     }
@@ -160,6 +170,9 @@ fn declarations(names: &[&str]) -> String {
                 );
             }
         }
+    }
+    if names.contains(&"compact") {
+        text.push_str("  function compact(rows: {path?: string; file?: string; line?: number; signature?: string; name?: string}[]): string;\n");
     }
     if call {
         text.push_str("  function call(name: \"search\" | \"outline\" | \"read\" | \"references\" | \"impact\" | \"health\", args?: Record<string, unknown>): ToolReply<unknown>;\n");
@@ -193,7 +206,16 @@ fn tool_declaration(text: &mut String, name: &str, tool: &Value) {
         }
     }
     // The compact wire schemas intentionally advertise only common fields.
-    let (extra, output) = tool_details(name);
+    let (extra, data) = tool_details(name);
+    let output = match name {
+        "search" => format!(
+            "Array<{{path: string; line: number; name: string; kind: string; signature: string; ref: string; body?: string}}> & ToolReply<{data}>"
+        ),
+        "read" => format!(
+            "Array<{{path?: string; line?: number; ref?: string; signature?: string; body?: string}}> & ToolReply<{data}>"
+        ),
+        _ => format!("ToolReply<{data}>"),
+    };
     for field in extra {
         let _ = writeln!(text, "    {field};");
     }
@@ -201,15 +223,17 @@ fn tool_declaration(text: &mut String, name: &str, tool: &Value) {
     let _ = writeln!(text, "  }}");
     if let Some((param, omit)) = positional_overload(name) {
         let main_optional = if name == "outline" { "?" } else { "" };
+        let main = if name == "read" {
+            "string | string[]"
+        } else {
+            "string"
+        };
         let _ = writeln!(
             text,
-            "  function {name}({param}{main_optional}: string, options?: Omit<{args}, \"{omit}\">): ToolReply<{output}>;"
+            "  function {name}({param}{main_optional}: {main}, options?: Omit<{args}, \"{omit}\">): {output};"
         );
     }
-    let _ = writeln!(
-        text,
-        "  function {name}(args{skip}: {args}): ToolReply<{output}>;"
-    );
+    let _ = writeln!(text, "  function {name}(args{skip}: {args}): {output};");
 }
 
 fn type_for(field: &Value) -> String {

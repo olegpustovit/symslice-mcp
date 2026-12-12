@@ -34,13 +34,31 @@ mod pages;
 pub enum ToolProfile {
     Direct,
     Code,
+    Both,
 }
 
 impl ToolProfile {
-    fn tools(self) -> &'static [Value] {
+    fn tools(self) -> Vec<Value> {
+        let direct = if self == Self::Code {
+            &[]
+        } else {
+            tool_definitions()
+        };
+        let script = match self {
+            Self::Direct => &[],
+            Self::Code => code::TOOLS.as_slice(),
+            Self::Both => &code::TOOLS[..1],
+        };
+        direct.iter().chain(script).map(describe_tool).collect()
+    }
+
+    fn instructions(self) -> &'static str {
         match self {
-            Self::Direct => tool_definitions(),
-            Self::Code => &code::TOOLS,
+            Self::Direct => INSTRUCTIONS,
+            Self::Code => code::INSTRUCTIONS,
+            Self::Both => {
+                "Use the tools for single lookups and code.run to chain lookups in one call."
+            }
         }
     }
 }
@@ -58,7 +76,7 @@ const MAX_REPLY_BYTES: usize = 64 * 1024;
 const MAX_FRAME_BYTES: usize = 8 * 1024 * 1024;
 #[cfg(test)]
 const MAX_FRAME_BYTES: usize = 4096;
-const INSTRUCTIONS: &str = "Use Symslice instead of grep, find, sed and whole-file reads for code. read path::Name prints one function or class (no sed ranges); outline lists a big file's functions with lines; search finds code by name, behaviour (mode=nl) or a stack trace; references and impact list every caller before an edit. Use grep only for text outside code.";
+const INSTRUCTIONS: &str = "Find declarations with search, read named bodies or line ranges, and check bound uses with references.";
 
 pub(crate) struct Cancellation {
     stopped: AtomicBool,
@@ -362,7 +380,7 @@ pub fn serve(
         (false, 2, jobs_rx),
         (
             false,
-            if profile == ToolProfile::Code {
+            if profile != ToolProfile::Direct {
                 CODE_WORKERS
             } else {
                 0
@@ -640,16 +658,13 @@ impl Session<'_> {
                         "protocolVersion": if PROTOCOLS.contains(&version) { version } else { PROTOCOLS[0] },
                         "capabilities":{"tools":{"listChanged":false}},
                         "serverInfo":{"name":"symslice-engine", "version":BUILD_VERSION},
-                        "instructions": if self.profile == ToolProfile::Code { code::INSTRUCTIONS } else { INSTRUCTIONS },
+                        "instructions": self.profile.instructions(),
                     }),
                 )
             }
             "initialize" => rpc_error(id, -32600, "Already initialized"),
             "ping" => result(id, json!({})),
-            "tools/list" if self.initialized => {
-                let tools: Vec<Value> = self.profile.tools().iter().map(|tool| json!({"name":tool["name"],"description":tool["description"],"inputSchema":tool["inputSchema"]})).collect();
-                result(id, json!({"tools":tools}))
-            }
+            "tools/list" if self.initialized => result(id, json!({"tools":self.profile.tools()})),
             "tools/call" if self.initialized => {
                 self.submit(at, id, params);
                 return;
@@ -703,11 +718,9 @@ impl Session<'_> {
             ));
             return;
         };
-        let code_tool =
-            self.profile == ToolProfile::Code && matches!(tool, "code.run" | "describe");
-        let direct_tool = (self.profile == ToolProfile::Code || args.get("reply_cursor").is_some())
-            && tool_definitions().iter().any(|entry| entry["name"] == tool);
-        if self.profile == ToolProfile::Code && !code_tool && !direct_tool {
+        let code_tool = (self.profile != ToolProfile::Direct && tool == "code.run")
+            || (self.profile == ToolProfile::Code && tool == "describe");
+        if self.profile == ToolProfile::Code && !code_tool {
             self.send(tool_result(
                 id,
                 &code::failed(
@@ -724,7 +737,7 @@ impl Session<'_> {
             return;
         }
         if let Some(cursor) = args.get("reply_cursor")
-            && direct_tool
+            && tool_definitions().iter().any(|entry| entry["name"] == tool)
         {
             let _ = self.output.send(Output::Continuation {
                 id: id.clone(),
@@ -887,7 +900,7 @@ fn run_job(service: &CodeService, job: &Job) -> Option<JobReply> {
     pages::capture_sources(matches!(job.tool.as_str(), "read" | "outline"));
     let outcome = catch_unwind(AssertUnwindSafe(|| match job.profile {
         ToolProfile::Code => Ok(code::call(service, &job.tool, &job.args)),
-        ToolProfile::Direct => dispatch(service, &job.tool, job.args.clone()),
+        ToolProfile::Direct | ToolProfile::Both => dispatch(service, &job.tool, job.args.clone()),
     }));
     let sources = pages::take_sources();
     if job.cancel.stopped() {
@@ -971,6 +984,14 @@ fn prefix_id(bytes: &[u8]) -> Value {
     id
 }
 
+fn describe_tool(tool: &Value) -> Value {
+    let mut definition = json!({"name":tool["name"],"description":tool["description"],"inputSchema":tool["inputSchema"]});
+    if let Some(schema) = tool.get("outputSchema") {
+        definition["outputSchema"] = schema.clone();
+    }
+    definition
+}
+
 fn rpc_error(id: &Value, code: i32, message: &str) -> Value {
     json!({"jsonrpc":"2.0", "id":id, "error":{"code":code,"message":message}})
 }
@@ -1002,7 +1023,7 @@ fn encode_reply(value: Value) -> serde_json::Result<Vec<u8>> {
 fn tool_result(id: &Value, payload: &Value) -> Value {
     result(
         id,
-        json!({"content":[{"type":"text","text":payload.to_string()}],"isError":payload.get("error").is_some()}),
+        json!({"content":[{"type":"text","text":payload.to_string()}],"structuredContent":payload,"isError":payload.get("error").is_some()}),
     )
 }
 
