@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- `symslice grep` takes ripgrep's flags and prints rg's `path:line:text` lines and exit codes, with a
+  `## path  enclosing symbol (Lstart-end)` line before each group of matches.
+- `symslice show` prints numbered lines for ranges, line numbers, `path:Name` and bare names, several per call.
+
+### Changed
+
+- `symslice refs` and `impact` print `path:line: enclosing: text`; name-only matches collapse into a count (`--all` lists them).
+- CLI errors, warnings and freshness notes go to stderr; stdout carries only results.
+- The agent snippets no longer ask for Symslice first; an MCP variant is in `docs/agent-snippet-mcp.md`.
+
 ## v0.3.2
 
 ### Added

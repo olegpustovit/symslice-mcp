@@ -1,24 +1,37 @@
 use std::fmt::Write;
+use std::path::Path;
 
 use serde_json::Value;
 
-pub(super) fn render(tool: &str, args: &Value, answer: &Value) -> String {
+/// Name-only reference rows listed when nothing resolved to the symbol itself.
+const NAME_ONLY_SHOWN: usize = 10;
+
+/// Renders an answer as (stdout, stderr): results on stdout, errors and warnings on stderr.
+pub(super) fn render(
+    tool: &str,
+    args: &Value,
+    answer: &Value,
+    root: Option<&Path>,
+) -> (String, String) {
     let mut out = String::new();
+    let mut err = String::new();
     let data = &answer["data"];
     if answer["ok"] != true {
         let error = &answer["error"];
-        let _ = writeln!(out, "{} {}", text(&error["code"]), text(&error["message"]));
+        let _ = writeln!(err, "{} {}", text(&error["code"]), text(&error["message"]));
     } else {
         match tool {
             "search" if data["files"].is_array() => search(&mut out, data),
             "outline" if data["symbols"].is_array() => outline(&mut out, data),
-            "read" => read(&mut out, data, args),
+            "read" => read(&mut out, &mut err, data, args),
+            "references" if data["files"].is_object() => references(&mut out, data, args, root),
             "references" if super::no_result(tool, args, answer) => {}
+            "impact" => impact(&mut out, data),
             _ => summary(&mut out, data, ""),
         }
         follow_up(&mut out, tool, args, answer);
-        if out.is_empty() {
-            out.push_str("No results.\n");
+        if out.is_empty() && err.is_empty() {
+            err.push_str("No results.\n");
         }
     }
     let mut warnings = Vec::new();
@@ -62,9 +75,124 @@ pub(super) fn render(tool: &str, args: &Value, answer: &Value) -> String {
         }));
     }
     if !warnings.is_empty() {
-        let _ = writeln!(out, "Warning: {}", warnings.join(", "));
+        let _ = writeln!(err, "Warning: {}", warnings.join(", "));
     }
-    out
+    (out, err)
+}
+
+/// `path:line: enclosing: text`, resolved rows first; name-only rows collapse into a count.
+fn references(out: &mut String, data: &Value, args: &Value, root: Option<&Path>) {
+    let resolved = reference_rows(out, &data["files"], root, usize::MAX);
+    let mut name_only = 0;
+    let mut files = 0;
+    for key in ["ambiguous", "weak"] {
+        if let Some(group) = data[key].as_object() {
+            files += group.len();
+            name_only += group
+                .values()
+                .filter_map(Value::as_array)
+                .map(Vec::len)
+                .sum::<usize>();
+        }
+    }
+    if name_only == 0 {
+        return;
+    }
+    let all = args["_all"] == true;
+    let shown = if all {
+        usize::MAX
+    } else if resolved == 0 {
+        NAME_ONLY_SHOWN
+    } else {
+        0
+    };
+    if shown > 0 {
+        let _ = writeln!(
+            out,
+            "## name-only matches (same name, not resolved to this symbol)"
+        );
+    }
+    let mut listed = 0;
+    for key in ["ambiguous", "weak"] {
+        listed += reference_rows(out, &data[key], root, shown.saturating_sub(listed));
+    }
+    if listed < name_only {
+        let more = name_only - listed;
+        let _ = writeln!(
+            out,
+            "## {more} more name-only {} in {files} {}: symslice refs --all -- {}",
+            if more == 1 { "match" } else { "matches" },
+            if files == 1 { "file" } else { "files" },
+            quote(text(&args["ref"]))
+        );
+    }
+}
+
+fn reference_rows(out: &mut String, group: &Value, root: Option<&Path>, max: usize) -> usize {
+    let mut written = 0;
+    for (path, rows) in group.as_object().into_iter().flatten() {
+        let Some(rows) = rows.as_array() else {
+            continue;
+        };
+        if written >= max {
+            break;
+        }
+        let source = root
+            .and_then(|root| std::fs::read(root.join(path)).ok())
+            .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+            .unwrap_or_default();
+        let lines: Vec<&str> = source.lines().collect();
+        let mut rows: Vec<&Value> = rows.iter().collect();
+        rows.sort_by_key(|row| row[0].as_u64());
+        for row in rows.into_iter().take(max - written) {
+            let line = row[0].as_u64().unwrap_or(0);
+            let label = match (row[3].as_str(), text(&row[2])) {
+                (Some(enclosing), _) => enclosing
+                    .rsplit_once('#')
+                    .map_or(enclosing, |(name, _)| name),
+                (None, "def") => "(definition)",
+                (None, "import") => "(import)",
+                (None, _) => "(top level)",
+            };
+            let code = lines
+                .get((line as usize).wrapping_sub(1))
+                .map_or("", |l| l.trim());
+            let code = &code[..code.floor_char_boundary(code.len().min(200))];
+            let _ = writeln!(out, "{path}:{line}: {label}: {code}");
+            written += 1;
+        }
+    }
+    written
+}
+
+/// One summary line; the CLI appends the reference rows for the same symbol.
+fn impact(out: &mut String, data: &Value) {
+    let mut parts = Vec::new();
+    for (key, value) in data.as_object().into_iter().flatten() {
+        match value {
+            Value::Null => {}
+            Value::Object(groups) => {
+                let n: usize = groups
+                    .values()
+                    .map(|v| v.as_array().map_or(1, Vec::len))
+                    .sum();
+                parts.push(format!("{key}={n}"));
+            }
+            Value::Array(items) if items.is_empty() => {}
+            Value::Array(items) => parts.push(format!(
+                "{key}=[{}]",
+                items.iter().map(display).collect::<Vec<_>>().join(", ")
+            )),
+            _ if key == "identifier" => {}
+            _ => parts.push(format!("{key}={}", display(value))),
+        }
+    }
+    let _ = writeln!(
+        out,
+        "## impact {}: {}",
+        text(&data["identifier"]),
+        parts.join(", ")
+    );
 }
 
 fn text(value: &Value) -> &str {
@@ -140,7 +268,7 @@ fn declaration(lines: &str, kind: &str, signature: &str) -> String {
         .join(" ")
 }
 
-fn read(out: &mut String, data: &Value, args: &Value) {
+fn read(out: &mut String, err: &mut String, data: &Value, args: &Value) {
     let mut groups: Vec<(&str, Vec<(&str, &Value)>)> = Vec::new();
     if let Some(items) = data["items"].as_array() {
         for item in items.iter().filter(|item| item["code"].is_null()) {
@@ -179,7 +307,7 @@ fn read(out: &mut String, data: &Value, args: &Value) {
         }
     }
     if let Some(missing) = data["missing"].as_str() {
-        let _ = writeln!(out, "{missing}");
+        let _ = writeln!(err, "{missing}");
     }
     if let Some(refs) = args["refs"].as_array().filter(|refs| refs.len() > 64) {
         let rest = refs[64..]

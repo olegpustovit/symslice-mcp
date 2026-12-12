@@ -34,6 +34,19 @@ impl CodeService {
         Ok(service)
     }
 
+    /// Workspace root and its published index for read-only shell commands; never builds one.
+    pub fn cli_workspace_store(
+        config: &crate::config::AppConfig,
+        start: &Path,
+    ) -> Option<(PathBuf, Option<symslice_storage::storage::IndexStore>)> {
+        let root = resolve_root(&crate::rpc::project_workspace(start)?).ok()?;
+        let db = config.repo_db_path(&normalize_repo_id(&root));
+        let store = symslice_storage::storage::IndexStore::open_existing(db)
+            .ok()
+            .flatten();
+        Some((root, store))
+    }
+
     /// Refresh the published generation before a shell query, or identify stale results.
     pub fn dispatch_cli(&self, tool: &str, args: Value) -> anyhow::Result<Value> {
         let mut paths = Vec::new();

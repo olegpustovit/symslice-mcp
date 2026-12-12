@@ -55,6 +55,9 @@ mod find_importers;
 mod fuzzy_search;
 #[path = "fuzzy_two_lane.rs"]
 mod fuzzy_two_lane;
+#[cfg(unix)]
+#[path = "grep_show_cli.rs"]
+mod grep_show_cli;
 #[path = "hooks_cli.rs"]
 mod hooks_cli;
 #[path = "hotspots.rs"]

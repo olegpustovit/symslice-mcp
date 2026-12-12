@@ -155,6 +155,8 @@ Each answer carries a confidence label (`safe`, `partial`, `heuristic` or `unrel
 The installer adds `symslice` alongside `symslice-mcp`. Run it from anywhere in a Git checkout and give paths relative to its root.
 
 ```sh
+symslice grep -n 'def get_queryset' django/db   # rg flags and output, plus enclosing-symbol headers
+symslice show django/db/models/query.py:QuerySet.filter django/db/models/query.py:120-180
 symslice search QuerySet --scope 'django/db/**' --limit 5
 symslice outline django/db/models/query.py
 symslice read django/db/models/query.py:QuerySet
@@ -165,7 +167,9 @@ symslice health hotspots
 
 Use `--json` for the MCP envelope. The first call builds the shared index. Subsequent calls start refresh batches within a 250 ms budget. A batch that starts can finish and commit, and changes that require rebuilding the import graph publish in one transaction. If files remain, the next call continues refreshing. Text output gives the remaining count, and JSON includes `stale` and `stale_files`. A running MCP server also watches the checkout for edits. See the [agent snippet](docs/agent-snippet.md) for `AGENTS.md` or `CLAUDE.md`.
 
-The CLI exits `1` when a requested ref cannot be found and the query returns no result. Invalid arguments, including an empty search query, exit `2`.
+`symslice grep` takes ripgrep's flags (`-i -w -F -l -c -A/-B/-C -g -t -e`) and prints `path:line:text` like `rg -n --sort path`, with a `## path  class Foo > method bar (L120-180)` line before each group of matches; `--no-symbols` drops those lines. It reads the index when a file's fingerprint matches and parses the file otherwise, so it never builds an index or waits for one. `symslice show` prints numbered lines (`cat -n` format) for ranges, a line's enclosing symbol, `path:Name` or a bare `Name`, several per call. Results go to stdout; errors, warnings and freshness notes go to stderr, so every command works in a pipe.
+
+The CLI exits `1` when a requested ref cannot be found and the query returns no result, and `symslice grep` exits `1` when no line matched. Invalid arguments, including an empty search query, exit `2`.
 
 ## Update or uninstall
 

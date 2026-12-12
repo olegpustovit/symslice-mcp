@@ -443,14 +443,16 @@ fn exhausted_refresh_budget_lists_stale_files_in_both_formats() {
         ])
     );
     let output = fixture.query(&["search", "greeting"]);
-    let stdout = String::from_utf8_lossy(&output.stdout);
+    // Freshness notes go to stderr; stdout keeps only results for pipes.
+    let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
-        stdout.contains(
+        stderr.contains(
             "index stale (7 files remaining, including code.py, new0.py, new1.py, new2.py, new3.py)"
         ),
-        "{stdout}"
+        "{stderr}"
     );
-    assert!(!stdout.contains("new5.py"), "{stdout}");
+    assert!(!stderr.contains("new5.py"), "{stderr}");
+    assert!(!String::from_utf8_lossy(&output.stdout).contains("index stale"));
     assert_eq!(store.index_generation().unwrap(), old);
     drop(writer);
     assert_declaration(
@@ -488,11 +490,12 @@ fn shell_reports_missing_results_without_changing_the_json_envelope() {
         .output()
         .unwrap();
     assert_eq!(output.status.code(), Some(1), "{output:?}");
-    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
-        stdout.contains("NOT_FOUND: Could not read 'code.py'"),
-        "{stdout}"
+        stderr.contains("NOT_FOUND: Could not read 'code.py'"),
+        "{stderr}"
     );
+    assert!(output.stdout.is_empty(), "{output:?}");
 }
 
 #[test]
@@ -518,6 +521,7 @@ fn shell_validates_options_and_omits_safe_confidence() {
     assert_eq!(answer["ok"], true);
     let output = fixture.query(&["search", "greeting"]);
     assert!(!String::from_utf8_lossy(&output.stdout).contains("confidence=safe"));
+    assert!(!String::from_utf8_lossy(&output.stderr).contains("confidence=safe"));
 }
 
 #[test]

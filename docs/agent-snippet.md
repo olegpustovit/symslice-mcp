@@ -1,3 +1,5 @@
-`symslice` runs from the Git checkout and takes paths relative to its root.
-Use `symslice search NAME` for ranked declarations or `symslice refs path::Name` for syntax-aware uses.
-Use `symslice outline PATH` and `symslice read path:Name` to get signatures and symbol bodies without reading whole files.
+`symslice` works in any shell line or pipe.
+- `symslice grep` is rg (same flags and output) plus a `## path  Class > method (L120-180)` line per match group.
+- `symslice show path:120-180 path:Name Name` replaces `sed -n` and `cat` for code, several targets per call.
+- `symslice refs path::Name` prints `path:line: enclosing: text`.
+Use them to locate code. With Claude Code, Read the lines you will edit; Edit requires a Read.

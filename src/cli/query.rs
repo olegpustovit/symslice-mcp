@@ -8,14 +8,22 @@ use symslice_engine::{config::AppConfig, service::CodeService};
 
 use super::{LogFormat, arg_string, init_tracing, option_string, take_flag};
 
+#[path = "grep.rs"]
+mod grep;
 #[path = "query_output.rs"]
 mod output;
+#[path = "show.rs"]
+mod show;
+#[path = "spans.rs"]
+mod spans;
 
 const HELP: &str = "Usage: symslice [--json] COMMAND
+  grep [RG OPTIONS] PATTERN [PATH...]   rg with a '## path  enclosing symbol' line per match group
+  show TARGET...           numbered lines: path:120-180, path:120, path:Name, Name or path
   search QUERY [--mode keyword|nl|regex] [--scope GLOB] [--limit N] [--cursor CURSOR]
   outline PATH | --repo
   read REF... [--full]     path::Name, path:Name, path:line or path:start-end
-  refs NAME_OR_REF [--limit N] [--scope GLOB]
+  refs NAME_OR_REF [--limit N] [--scope GLOB] [--all]   path:line: enclosing: text
   impact REF [--rename NEW]
   health [ANALYSIS] [--top-n N] [--scope GLOB]
 Paths are relative to the workspace root. Put -- before a positional argument starting with '-'.";
@@ -37,6 +45,13 @@ fn run_query() -> anyhow::Result<bool> {
     while take_flag(&mut args, "--json") {
         envelope = true;
     }
+    if args.first().is_some_and(|arg| arg == "grep") {
+        std::process::exit(grep::run(args.split_off(1)));
+    }
+    if args.first().is_some_and(|arg| arg == "show") {
+        init_tracing(LogFormat::Pretty);
+        std::process::exit(show::run(args.split_off(1)));
+    }
     if matches!(
         args.first().and_then(|arg| arg.to_str()),
         Some("--version" | "-V")
@@ -49,20 +64,42 @@ fn run_query() -> anyhow::Result<bool> {
         return Ok(true);
     }
     let command = arg_string(args.remove(0))?;
+    let all = command == "refs" && take_flag(&mut args, "--all");
     let (tool, arguments) = parse(&command, args)?;
     init_tracing(LogFormat::Pretty);
-    let service =
-        CodeService::new_for_cli(AppConfig::load(), &std::env::current_dir()?.canonicalize()?)?;
+    let cwd = std::env::current_dir()?.canonicalize()?;
+    let config = AppConfig::load();
+    let root = CodeService::cli_workspace_store(&config, &cwd).map(|(root, _)| root);
+    let service = CodeService::new_for_cli(config, &cwd)?;
     let answer = service.dispatch_cli(tool, arguments.clone())?;
     let mut stdout = io::stdout().lock();
     if envelope {
         serde_json::to_writer(&mut stdout, &answer)?;
         writeln!(stdout)?;
-    } else {
-        let rendered = output::render(tool, &arguments, &answer);
-        stdout.write_all(rendered.as_bytes())?;
+        stdout.flush()?;
+        return Ok(answer["ok"] == true && !no_result(tool, &arguments, &answer));
     }
-    stdout.flush()?;
+    let (mut rendered, mut errors) = output::render(tool, &arguments, &answer, root.as_deref());
+    if tool == "impact" && answer["ok"] == true {
+        let refs_args = json!({"ref": arguments["ref"]});
+        // The impact call above already refreshed the index.
+        let refs = service.dispatch("references", refs_args.clone())?;
+        let (rows, _) = output::render("references", &refs_args, &refs, root.as_deref());
+        rendered.push_str(&rows);
+    }
+    let mut render_args = arguments.clone();
+    render_args["_all"] = json!(all);
+    if tool == "references" {
+        (rendered, errors) = output::render(tool, &render_args, &answer, root.as_deref());
+    }
+    match stdout
+        .write_all(rendered.as_bytes())
+        .and_then(|()| stdout.flush())
+    {
+        Err(err) if err.kind() == io::ErrorKind::BrokenPipe => {}
+        result => result?,
+    }
+    eprint!("{errors}");
     Ok(answer["ok"] == true && !no_result(tool, &arguments, &answer))
 }
 
