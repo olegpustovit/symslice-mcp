@@ -11,6 +11,8 @@ fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Err
 fn set_refs<'a, I: IntoIterator<Item = &'a String>>(items: I) -> FxHashSet<&'a String>
 fn visit_map<M: MapAccess<'de>>(self, mut map: M) -> Result<(), M::Error>
 fn with_ledger_locked<R>(&self, f: impl FnOnce(&SavingsLedger) -> R) -> R
+impl<'a, T, C> DrainGuard<'a, T, C>
+impl<'a, T> DrainGuard<'a, T, T>
 impl<K: Eq + Hash + Clone> GenerationalCache<K>
 impl<T: DeserializeOwned> ValidatedArgs<T>
 impl<T> Take for Wrapper<T>
@@ -44,5 +46,7 @@ pub fn worst_of<I>(others: I) -> Option<Self>
 pub struct OcamlSupport<const INTERFACE: bool>
 pub struct ValidatedArgs<T>
 pub(super) fn weighted_health<F>(facts: &[FunctionFacts<'_>], predicate: F) -> f64
+struct DrainGuard<'a, T, C>(&'a mut C, Vec<T>)
 struct GenerationalCache<K: Eq + Hash + Clone>
+struct Other<T>(T)
 struct Wrapper<T>(T)

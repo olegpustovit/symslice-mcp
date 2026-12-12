@@ -183,6 +183,9 @@ impl Resolver<'_> {
         if self.targets.is_empty() {
             return Ok(Some((Quality::Ambiguous, None)));
         }
+        if row.flags & ref_flags::RUST_TRAIT_LINK != 0 {
+            return self.classify_rust_trait_link(file, row);
+        }
         if row.flags & ref_flags::MEMBER != 0 {
             if self.is_field_read(row) {
                 return Ok(None);

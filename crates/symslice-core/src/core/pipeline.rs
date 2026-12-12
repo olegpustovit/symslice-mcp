@@ -100,6 +100,10 @@ pub mod ref_flags {
     pub const RUST_CONSTRUCTED: u32 = 4096;
     /// A Go selector with receiver type evidence or an unresolved value operand.
     pub const GO_RECEIVER: u32 = 8192;
+    /// A Rust trait implementation method links to the indexed trait declaration.
+    pub const RUST_TRAIT_LINK: u32 = 16384;
+    /// A Rust module alias visible in its defining module and descendants.
+    pub const RUST_PRIVATE_ALIAS: u32 = 32768;
     /// Internal evidence records identifying the owner of indexed impl functions.
     pub const RUST_IMPL_PREFIX: &str = "@rust-impl:";
     /// Internal evidence records for explicit Rust public use bindings.

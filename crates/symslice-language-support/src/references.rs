@@ -363,11 +363,22 @@ impl<'a> Walk<'a> {
             return;
         }
         let (enclosing, scope) = self.enclosing(node.start_byte());
-        if self.rust
-            && let Some(row) = rust::implementation(self, node, up, enclosing)
-        {
-            self.rows.push((row, None));
-            return;
+        if self.rust {
+            let link = rust::trait_link(self, node, up, enclosing);
+            let has_link = link.is_some();
+            if let Some(row) = link {
+                self.rows.push((row, None));
+            }
+            if let Some(mut row) = rust::implementation(self, node, up, enclosing) {
+                if has_link {
+                    row.column |= 1 << 31;
+                }
+                self.rows.push((row, None));
+                return;
+            }
+            if has_link {
+                return;
+            }
         }
         // Single letters are recorded only when imported, but still carry
         // their constructed type (`t = Template(..)`).

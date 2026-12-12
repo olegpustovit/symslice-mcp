@@ -3,6 +3,69 @@ use super::{Quality, Resolver, Verdict, container};
 use symslice_core::{StoredReference, ref_flags};
 
 impl Resolver<'_> {
+    pub(super) fn classify_rust_trait_link(
+        &mut self,
+        file: &str,
+        row: &StoredReference,
+    ) -> anyhow::Result<Verdict> {
+        let Some(paths) = row.qualifier.as_deref() else {
+            return Ok(None);
+        };
+        let key = (file.to_owned(), format!("@rust-trait-link:{paths}"));
+        if !self.cache.contains_key(&key) {
+            let target = self.rust_trait_link_target(file, paths)?;
+            self.cache.insert(key.clone(), target);
+        }
+        let Some(id) = self.cache.get(&key).and_then(Option::as_deref) else {
+            return Ok(None);
+        };
+        Ok(self
+            .target_where(&|definition| definition.id == id)
+            .map(|target| (Quality::Resolved, Some(target))))
+    }
+
+    fn rust_trait_link_target(&self, file: &str, paths: &str) -> anyhow::Result<Option<String>> {
+        let mut matched = None;
+        for (index, path) in paths.split('|').enumerate() {
+            let Some(owner) = owner_key(file, path) else {
+                continue;
+            };
+            let Some(owner) = self.rust_reexport_owner(file, &owner)? else {
+                return Ok(None);
+            };
+            let Some(name) = owner.rsplit([':', '/']).next() else {
+                continue;
+            };
+            let visible = self.store.symbols_named(name)?.iter().any(|definition| {
+                matches!(definition.kind.as_str(), "type" | "class")
+                    && owner_key(
+                        &definition.file_path,
+                        &format!("self::{}", definition.qualified_name.replace('.', "::")),
+                    )
+                    .as_deref()
+                        == Some(owner.as_str())
+            });
+            if !visible {
+                continue;
+            }
+            if matched.as_ref().is_some_and(|known| *known != owner) {
+                return Ok(None);
+            }
+            matched = Some(owner);
+            if index == 0 {
+                break;
+            }
+        }
+        let Some(owner) = matched else {
+            return Ok(None);
+        };
+        let methods = self.rust_impls(&format!("@{owner}"), self.name, None)?;
+        Ok(match methods.as_slice() {
+            [method] => method.enclosing.clone(),
+            _ => None,
+        })
+    }
+
     pub(super) fn classify_rust_call(
         &mut self,
         file: &str,
@@ -17,9 +80,9 @@ impl Resolver<'_> {
             return Ok(ambiguous);
         };
         let mode = row.flags & (ref_flags::RUST_SCOPED_CALL | ref_flags::RUST_CONSTRUCTED);
-        let key = (owner.clone(), format!("@rust-call:{mode}"));
+        let key = (file.to_owned(), format!("@rust-call:{mode}:{owner}"));
         if !self.cache.contains_key(&key) {
-            let target = self.rust_target(&owner, mode)?;
+            let target = self.rust_target(file, &owner, mode)?;
             self.cache.insert(key.clone(), target);
         }
         let Some(id) = self.cache.get(&key).and_then(Option::as_deref) else {
@@ -32,9 +95,9 @@ impl Resolver<'_> {
             .map(|t| (Quality::Resolved, Some(t))))
     }
 
-    fn rust_target(&self, owner: &str, mode: u32) -> anyhow::Result<Option<String>> {
+    fn rust_target(&self, file: &str, owner: &str, mode: u32) -> anyhow::Result<Option<String>> {
         let mut parts = owner.split('|');
-        let Some(mut owner) = self.rust_reexport_owner(parts.next().unwrap_or(""))? else {
+        let Some(mut owner) = self.rust_reexport_owner(file, parts.next().unwrap_or(""))? else {
             return Ok(None);
         };
         if mode & ref_flags::RUST_CONSTRUCTED != 0 {
@@ -47,7 +110,7 @@ impl Resolver<'_> {
         let mut explicit_trait = None;
         for part in parts {
             if let Some(path) = part.strip_prefix('@') {
-                explicit_trait = self.rust_reexport_owner(path)?;
+                explicit_trait = self.rust_reexport_owner(file, path)?;
                 if explicit_trait.is_none() {
                     return Ok(None);
                 }
@@ -108,10 +171,10 @@ impl Resolver<'_> {
         else {
             return Ok(None);
         };
-        self.rust_reexport_owner(&path)
+        self.rust_reexport_owner(file, &path)
     }
 
-    fn rust_reexport_owner(&self, initial: &str) -> anyhow::Result<Option<String>> {
+    fn rust_reexport_owner(&self, caller: &str, initial: &str) -> anyhow::Result<Option<String>> {
         let (marker, initial) = initial
             .strip_prefix('@')
             .map_or(("", initial), |path| ("@", path));
@@ -124,9 +187,11 @@ impl Resolver<'_> {
                     .store
                     .references_named(&format!("{}{name}", ref_flags::RUST_REEXPORT_PREFIX))?;
                 let mut destinations = rows.iter().filter_map(|(file, row)| {
-                    (owner_key(file, row.specifier.as_deref()?).as_deref() == Some(prefix))
-                        .then(|| owner_key(file, row.qualifier.as_deref()?))
-                        .flatten()
+                    (owner_key(file, row.specifier.as_deref()?).as_deref() == Some(prefix)
+                        && (row.flags & ref_flags::RUST_PRIVATE_ALIAS == 0
+                            || rust_private_visible(caller, prefix)))
+                    .then(|| owner_key(file, row.qualifier.as_deref()?))
+                    .flatten()
                 });
                 if let Some(destination) = destinations.next() {
                     if destinations.any(|other| other != destination) || destination == prefix {
@@ -170,7 +235,7 @@ impl Resolver<'_> {
                 else {
                     continue;
                 };
-                if self.rust_reexport_owner(&candidate)?.as_deref() != Some(trait_path) {
+                if self.rust_reexport_owner(&file, &candidate)?.as_deref() != Some(trait_path) {
                     continue;
                 }
             }
@@ -178,6 +243,19 @@ impl Resolver<'_> {
         }
         Ok(matches)
     }
+}
+
+fn rust_private_visible(caller: &str, binding: &str) -> bool {
+    let Some(caller) = owner_key(caller, "self") else {
+        return false;
+    };
+    if let Some((module, _)) = binding.rsplit_once("::") {
+        return caller == module
+            || caller
+                .strip_prefix(module)
+                .is_some_and(|tail| tail.starts_with("::"));
+    }
+    caller.rsplit_once('/').map(|(root, _)| root) == binding.rsplit_once('/').map(|(root, _)| root)
 }
 
 fn receiver_key(file: &str, path: &str) -> Option<String> {

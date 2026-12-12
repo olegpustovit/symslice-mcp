@@ -2,6 +2,93 @@ use super::{build_env_from, owned, reference_rows};
 use serde_json::json;
 
 #[test]
+fn rust_children_can_refer_to_a_private_parent_alias() {
+    let env = build_env_from(
+        false,
+        &[
+            (
+                "src/parent/mod.rs",
+                r#"mod inner {
+    pub(super) struct Owner;
+    impl Owner { pub(super) fn build() -> Self { Self } }
+}
+use self::inner::Owner;
+pub mod child;
+"#,
+            ),
+            (
+                "src/parent/child.rs",
+                "fn build() { super::Owner::build(); }\n",
+            ),
+            (
+                "src/outside.rs",
+                "fn outside() { crate::parent::Owner::build(); }\n",
+            ),
+        ],
+    );
+    let response = env
+        .call(
+            "references",
+            json!({"kind":"symbol", "ref":"src/parent/mod.rs::inner.Owner.build#function"}),
+        )
+        .unwrap();
+    assert_eq!(
+        reference_rows(&response, "files"),
+        owned(&[("src/parent/child.rs", 1)]),
+        "{response}"
+    );
+}
+
+#[test]
+fn rust_impl_links_use_the_declared_trait_without_claiming_a_call() {
+    let env = build_env_from(
+        false,
+        &[
+            ("src/traits.rs", "pub trait Probe { fn check(&self) {} }\n"),
+            ("src/other.rs", "pub trait Probe { fn check(&self) {} }\n"),
+            (
+                "src/implementation.rs",
+                r#"use crate::traits::*;
+struct Item;
+impl Probe for Item { fn check(&self) {} }
+impl crate::other::Probe for Item { fn check(&self) {} }
+"#,
+            ),
+            (
+                "src/local.rs",
+                r#"use crate::traits::*;
+trait Probe { fn check(&self); }
+struct Item;
+impl Probe for Item { fn check(&self) {} }
+"#,
+            ),
+            (
+                "src/ambiguous.rs",
+                r#"use crate::{traits::*, other::*};
+struct Item;
+impl Probe for Item { fn check(&self) {} }
+"#,
+            ),
+        ],
+    );
+    let response = env
+        .call(
+            "references",
+            json!({"kind":"symbol", "ref":"src/traits.rs::Probe.check#function"}),
+        )
+        .unwrap();
+    assert_eq!(
+        reference_rows(&response, "files"),
+        owned(&[("src/implementation.rs", 3)]),
+        "{response}"
+    );
+    assert_eq!(
+        response["data"]["files"]["src/implementation.rs"][0][2],
+        "use"
+    );
+}
+
+#[test]
 fn rust_receivers_resolve_to_the_indexed_impl() {
     let env = build_env_from(
         false,

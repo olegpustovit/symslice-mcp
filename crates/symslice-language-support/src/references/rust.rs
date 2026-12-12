@@ -47,6 +47,101 @@ pub(super) fn call(walk: &Walk<'_>, node: Node<'_>, up: &[Node<'_>], row: &mut S
     }
 }
 
+pub(super) fn trait_link(
+    walk: &Walk<'_>,
+    node: Node<'_>,
+    up: &[Node<'_>],
+    enclosing: Option<&symslice_core::StoredSymbol>,
+) -> Option<StoredReference> {
+    let [outer @ .., implementation, list, function] = up else {
+        return None;
+    };
+    if function.kind() != "function_item"
+        || list.kind() != "declaration_list"
+        || implementation.kind() != "impl_item"
+        || function.child_by_field_name("name")? != node
+    {
+        return None;
+    }
+    let trait_node = implementation.child_by_field_name("trait")?;
+    let trait_node = if trait_node.kind() == "generic_type" {
+        trait_node.child_by_field_name("type")?
+    } else {
+        trait_node
+    };
+    let name = enclosing.filter(|symbol| symbol.name == walk.text(node))?;
+    let qualifier = trait_paths(walk, trait_node, outer)?;
+    let point = node.start_position();
+    Some(StoredReference {
+        name: name.name.clone(),
+        line: point.row as u32 + 1,
+        column: point.column as u32 + 1,
+        enclosing: None,
+        qualifier: Some(qualifier),
+        specifier: None,
+        flags: ref_flags::RUST_TRAIT_LINK,
+    })
+}
+
+fn trait_paths(walk: &Walk<'_>, node: Node<'_>, up: &[Node<'_>]) -> Option<String> {
+    let name = walk.text(node);
+    let mut paths = type_path(walk, node, up)?;
+    if node.kind() != "type_identifier" || paths != local_prefix(walk, up, name) {
+        return Some(paths);
+    }
+    for (index, scope) in up.iter().copied().enumerate().rev() {
+        if matches!(scope.kind(), "source_file" | "declaration_list" | "block") {
+            for declaration in scope.named_children(&mut scope.walk()) {
+                if declaration.kind() != "use_declaration" {
+                    continue;
+                }
+                let mut globs = Vec::new();
+                collect_globs(
+                    walk,
+                    declaration.child_by_field_name("argument")?,
+                    "",
+                    &mut globs,
+                );
+                for glob in globs {
+                    if !matches!(glob.split("::").next(), Some("crate" | "self" | "super")) {
+                        return None;
+                    }
+                    let candidate = local_prefix(walk, &up[..index], &format!("{glob}::{name}"));
+                    paths.push('|');
+                    paths.push_str(&candidate);
+                }
+            }
+        }
+        if scope.kind() == "mod_item" {
+            break;
+        }
+    }
+    Some(paths)
+}
+
+fn collect_globs(walk: &Walk<'_>, node: Node<'_>, prefix: &str, paths: &mut Vec<String>) {
+    match node.kind() {
+        "scoped_use_list" => {
+            let path = node
+                .child_by_field_name("path")
+                .map_or("", |path| walk.text(path));
+            if let Some(list) = node.child_by_field_name("list") {
+                collect_globs(walk, list, &format!("{prefix}{path}::"), paths);
+            }
+        }
+        "use_list" => {
+            for child in node.named_children(&mut node.walk()) {
+                collect_globs(walk, child, prefix, paths);
+            }
+        }
+        "use_wildcard" => {
+            let path = node.named_child(0).map_or("", |path| walk.text(path));
+            paths.push(format!("{prefix}{path}").trim_end_matches("::").to_owned());
+        }
+        _ => {}
+    }
+}
+
 pub(super) fn implementation(
     walk: &Walk<'_>,
     node: Node<'_>,
@@ -72,7 +167,9 @@ pub(super) fn implementation(
         let name = walk.text(owner_node.child_by_field_name("name")?);
         (format!("@{}", local_prefix(walk, outer, name)), None)
     } else {
-        let owner = type_path(walk, owner_node.child_by_field_name("type")?, outer)?;
+        let ty = owner_node.child_by_field_name("type")?;
+        let owner = type_path(walk, ty, outer)
+            .or_else(|| nominal_impl_owner(walk, ty, &up[..up.len() - 2]))?;
         let trait_path = owner_node
             .child_by_field_name("trait")
             .and_then(|ty| type_path(walk, ty, outer));
@@ -501,12 +598,14 @@ pub(super) fn reexports(walk: &Walk<'_>, node: Node<'_>, up: &[Node<'_>]) -> Vec
     let Some(argument) = node.child_by_field_name("argument") else {
         return exported;
     };
-    if up
-        .last()
-        .is_none_or(|parent| !matches!(parent.kind(), "source_file" | "declaration_list"))
-        || !node
-            .named_children(&mut node.walk())
-            .any(|child| child.kind() == "visibility_modifier")
+    let module_scope = match up {
+        [.., owner, list] if owner.kind() == "mod_item" && list.kind() == "declaration_list" => {
+            true
+        }
+        [root] if root.kind() == "source_file" => true,
+        _ => false,
+    };
+    if !module_scope
         || node
             .prev_named_sibling()
             .is_some_and(|sibling| sibling.kind() == "attribute_item")
@@ -515,7 +614,13 @@ pub(super) fn reexports(walk: &Walk<'_>, node: Node<'_>, up: &[Node<'_>]) -> Vec
     }
     let mut bindings = Vec::new();
     collect_import(walk, argument, "", None, &mut bindings);
+    let private = !node
+        .named_children(&mut node.walk())
+        .any(|child| child.kind() == "visibility_modifier");
     for (name, path, point) in bindings {
+        if private && !path.starts_with("self::") {
+            continue;
+        }
         exported.push(StoredReference {
             name: format!("{}{name}", ref_flags::RUST_REEXPORT_PREFIX),
             line: point.row as u32 + 1,
@@ -524,7 +629,11 @@ pub(super) fn reexports(walk: &Walk<'_>, node: Node<'_>, up: &[Node<'_>]) -> Vec
             enclosing: None,
             qualifier: Some(local_prefix(walk, up, &path)),
             specifier: Some(local_prefix(walk, up, &name)),
-            flags: 0,
+            flags: if private {
+                ref_flags::RUST_PRIVATE_ALIAS
+            } else {
+                0
+            },
         });
     }
     exported
@@ -587,4 +696,35 @@ fn collect_import(
             node.start_position(),
         ));
     }
+}
+
+fn nominal_impl_owner(walk: &Walk<'_>, ty: Node<'_>, up: &[Node<'_>]) -> Option<String> {
+    let owner = *up.last()?;
+    if ty.kind() != "generic_type" || owner.child_by_field_name("trait").is_some() {
+        return None;
+    }
+    let params = owner.child_by_field_name("type_parameters")?;
+    let args = ty.child_by_field_name("type_arguments")?;
+    let mut args_cursor = args.walk();
+    let mut params_cursor = params.walk();
+    // Require a direct, in-order mapping so specialized and projected owners stay unresolved.
+    let args = args
+        .named_children(&mut args_cursor)
+        .filter(|n| !n.is_extra());
+    let params = params
+        .named_children(&mut params_cursor)
+        .filter(|n| !n.is_extra());
+    let pairs = args.map(|arg| Some((arg.kind(), walk.text(arg))));
+    let bindings = params.map(|param| {
+        let kind = match param.kind() {
+            "type_parameter" => "type_identifier",
+            "lifetime_parameter" => "lifetime",
+            _ => return None,
+        };
+        Some((kind, walk.text(param.child_by_field_name("name")?)))
+    });
+    if !pairs.eq(bindings) {
+        return None;
+    }
+    type_path(walk, ty.child_by_field_name("type")?, up)
 }

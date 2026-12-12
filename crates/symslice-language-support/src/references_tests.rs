@@ -261,3 +261,42 @@ fn c_function_declarators_are_not_uses() {
     assert_eq!(hits.len(), 1, "{found:?}");
     assert_eq!(hits[0].line, 3);
 }
+
+#[test]
+fn rust_scoped_call_matches_parametric_inherent_owner() {
+    let found = rows(
+        "src/collections/mod.rs",
+        r#"
+struct DrainGuard<'a, T, C>(&'a mut C, Vec<T>);
+impl<'a, T, C> DrainGuard<'a, T, C>
+where C: Default + From<Vec<T>>, Vec<T>: From<C>,
+{
+    fn new(collection: &'a mut C) -> Self { Self(collection, Vec::new()) }
+}
+mod binary_heap {
+    fn drain(heap: &mut std::collections::BinaryHeap<u8>) {
+        super::DrainGuard::new(heap);
+    }
+}
+struct Other<T>(T);
+impl Other<u8> {
+    fn new() -> Self { Self(0) }
+}
+impl<'a, T> DrainGuard<'a, T, T> {
+    fn repeated() {}
+}
+"#,
+    );
+    let declarations = named(&found, &format!("{}new", ref_flags::RUST_IMPL_PREFIX));
+    let [declaration] = declarations.as_slice() else {
+        panic!("expected one parametric constructor: {declarations:?}");
+    };
+    assert_eq!(declaration.qualifier.as_deref(), Some("self::DrainGuard"));
+    assert_ne!(declaration.flags & ref_flags::RUST_CONSTRUCTED, 0);
+    assert!(named(&found, &format!("{}repeated", ref_flags::RUST_IMPL_PREFIX)).is_empty());
+    let calls = named(&found, "new");
+    assert!(calls.iter().any(|row| {
+        row.flags & ref_flags::RUST_SCOPED_CALL != 0
+            && row.qualifier.as_deref() == Some("self::DrainGuard")
+    }));
+}
