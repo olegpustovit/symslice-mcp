@@ -1,8 +1,8 @@
 [
   {
     "name": "code.run",
-    "description": "Chain lookups in JS. symslice.search(query,opts), read(refs,opts), refs(ref,opts), callers(ref,opts), compact(rows). Example: const h=symslice.search('needle_alpha').slice(0,2); return symslice.compact([...symslice.read(h.map(x=>x.ref)),...symslice.callers(h[0].ref)]);",
-    "outputSchema": {"type":"object","properties":{"logs":{"type":"array"},"calls":{"type":"array"},"error":{"type":"object"}}},
+    "description": "Chain JS lookups. grep(pattern,opts), show(targets), files(glob), callers(ref). Return only what you need, at most a few hundred lines. Example: const s=symslice,h=s.grep('invalid port',{F:true})[0]; if(!h?.symbol)return []; return [...s.show(h.path+':'+h.line).map(x=>x.body),s.compact(s.callers(h.path+'::'+h.symbol.name))];",
+    "outputSchema": {"type":"object","properties":{"result":{},"logs":{"type":"array"},"calls":{"type":"array"},"error":{"type":"object"}}},
     "inputSchema": {"type":"object","properties":{"code":{"type":"string"}},"required":["code"],"additionalProperties":false}
   },
   {

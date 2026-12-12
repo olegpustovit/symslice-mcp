@@ -114,7 +114,7 @@ fn code_host_tool_results_match_direct_and_keep_memory_local() {
             format!("return [{expression}, {expression}, symslice.call({tool:?}, {args})];");
         code.call(i, "code.run", json!({"code":script}));
         let result = code.payload(i);
-        assert_eq!(result["calls"].as_array().unwrap().len(), 3, "{result}");
+        assert_eq!(result.as_object().unwrap().len(), 1, "{result}");
         for item in result["result"].as_array().unwrap() {
             assert_eq!(item["ok"], true, "{tool} {result}");
             let mut item_data = item["data"].clone();
@@ -457,9 +457,98 @@ fn scripts_and_direct_read_see_edits_with_single_colon_refs() {
 }
 
 #[test]
+fn workspace_exploration_matches_shell_flags_and_show_targets() {
+    let mut client = start_with_profile(None, "a", ToolProfile::Code);
+    fixture(&client);
+    let root = client.root().join("a");
+    std::fs::write(root.join(".rgignore"), "ignored.rs\n").unwrap();
+    std::fs::write(root.join("ignored.rs"), "token.a").unwrap();
+    std::fs::write(
+        root.join("src/flags.rs"),
+        "fn flags() {\n    // TOKEN.a\n    // token.a\n    // pretoken.a\n    // tokenXa\n}\n",
+    )
+    .unwrap();
+    std::fs::write(root.join("src/flags.txt"), "token.a").unwrap();
+    client.init(json!({}));
+    client.call(
+        1,
+        "code.run",
+        json!({"code":r#"
+        const s = symslice;
+        return {
+          hits: s.grep('token.a', {i:true,w:true,F:true,type:'rust',glob:'src/*.rs',context:1,max:1}),
+          exact: s.grep('token.a',{w:true,F:true,glob:'src/flags.rs'}).map(x=>x.line),
+          files: s.files(['src/*.rs','!dep.rs']),
+          ignored: s.files().includes('ignored.rs'),
+          typed: s.grep('TOKEN.a',{F:true,i:true,type:'rust'}).every(x=>x.path.endsWith('.rs')),
+          show: s.show(['src/lib.rs:3-4','src/lib.rs:3','src/lib.rs:helper','helper'])
+        };
+    "#}),
+    );
+    let reply = client.payload(1);
+    let r = &reply["result"];
+    assert_eq!(r["hits"].as_array().map(Vec::len), Some(3), "{reply}");
+    assert_eq!(r["hits"][0]["matched"], false);
+    assert_eq!(
+        r["hits"][1],
+        json!({"path":"src/flags.rs","line":2,"text":"    // TOKEN.a","symbol":{"name":"flags","kind":"function","lines":[1,6]},"matched":true})
+    );
+    assert_eq!(r["exact"], json!([3]));
+    assert_eq!(r["files"], json!(["src/flags.rs", "src/lib.rs"]));
+    assert_eq!(r["ignored"], false);
+    assert_eq!(r["typed"], true);
+    assert_eq!(r["show"][0]["lines"], json!([3, 4]));
+    assert_eq!(r["show"][1]["lines"], json!([2, 4]));
+    assert_eq!(r["show"][2], r["show"][3]);
+    assert_eq!(r["show"][3]["body"], "fn helper() -> u32 { 7 }");
+    client.call(
+        2,
+        "code.run",
+        json!({"code":"console.log('unrequested'); return 'just the answer';"}),
+    );
+    let wire = client.reply(json!(2));
+    assert_eq!(wire["result"]["content"][0]["text"], "just the answer");
+    assert_eq!(
+        wire["result"]["structuredContent"],
+        json!({"result":"just the answer"})
+    );
+    client.close().unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn exploration_does_not_read_through_workspace_symlinks() {
+    let mut client = start_with_profile(None, "a", ToolProfile::Code);
+    let parent = client.root();
+    let outside = parent.join("outside.txt");
+    std::fs::write(&outside, "outside fixture text").unwrap();
+    std::os::unix::fs::symlink(&outside, parent.join("a/src/link.txt")).unwrap();
+    client.init(json!({}));
+    client.call(
+        1,
+        "code.run",
+        json!({"code":"return symslice.grep('outside fixture text');"}),
+    );
+    assert_eq!(client.payload(1)["result"], json!([]));
+    for (id, name) in [(2, "../outside.txt"), (3, "src/link.txt")] {
+        client.call(
+            id,
+            "code.run",
+            json!({"code":format!("return symslice.show({name:?});")}),
+        );
+        let payload = client.payload(id);
+        assert_eq!(payload["error"]["code"], "TOOL_ERROR", "{payload}");
+        assert!(!payload.to_string().contains("outside fixture text"));
+    }
+    client.close().unwrap();
+}
+
+#[test]
 fn documented_chain_runs_verbatim_and_errors_keep_partial_results() {
     let mut client = start_with_profile(None, "a", ToolProfile::Both);
     fixture(&client);
+    std::fs::write(client.root().join("a/src/ports.rs"),
+        "pub fn parse_port() -> &'static str {\n    \"invalid port\"\n}\npub fn configure() -> &'static str {\n    parse_port()\n}\n").unwrap();
     client.init(json!({}));
     client.send(json!({"jsonrpc":"2.0","id":1,"method":"tools/list"}));
     let list = client.reply(json!(1));
@@ -482,13 +571,32 @@ fn documented_chain_runs_verbatim_and_errors_keep_partial_results() {
         .unwrap();
     let (_, example) = description.split_once("Example: ").unwrap();
     client.call(2, "code.run", json!({"code":example}));
-    let reply = client.payload(2);
+    let wire = client.reply(json!(2));
+    let reply = &wire["result"]["structuredContent"];
     assert!(
-        reply["result"]
+        reply["result"][0]
             .as_str()
             .unwrap_or_default()
-            .contains("src/lib.rs:2 pub fn needle_alpha"),
-        "{reply}"
+            .contains("pub fn parse_port"),
+        "{wire}"
+    );
+    assert!(
+        reply["result"][1]
+            .as_str()
+            .unwrap_or_default()
+            .contains("src/ports.rs:5"),
+        "{wire}"
+    );
+    assert_eq!(
+        wire["result"]["content"][0]["text"],
+        reply["result"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(Value::as_str)
+            .collect::<Vec<_>>()
+            .join("\n"),
+        "{wire}"
     );
     client.call(
         3,

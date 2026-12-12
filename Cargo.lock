@@ -1077,8 +1077,6 @@ version = "0.3.2"
 dependencies = [
  "anyhow",
  "cargo_metadata",
- "ignore",
- "regex",
  "rustc-hash",
  "serde",
  "serde_json",

@@ -89,6 +89,18 @@ pub fn read_source_limited(
     relative: &str,
     max_bytes: u64,
 ) -> io::Result<(String, Metadata)> {
+    let (bytes, metadata) = read_bytes_limited(root, relative, max_bytes)?;
+    let source = String::from_utf8(bytes)
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+    Ok((source, metadata))
+}
+
+/// Read raw bytes with workspace containment and a hard size limit.
+pub fn read_bytes_limited(
+    root: &Path,
+    relative: &str,
+    max_bytes: u64,
+) -> io::Result<(Vec<u8>, Metadata)> {
     let path = checked_path(root, relative)?;
     if !path.metadata()?.is_file() {
         return Err(io::Error::new(
@@ -130,9 +142,7 @@ pub fn read_source_limited(
             format!("source exceeds {max_bytes} bytes"),
         ));
     }
-    let source = String::from_utf8(bytes)
-        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
-    Ok((source, metadata))
+    Ok((bytes, metadata))
 }
 
 #[cfg(all(test, unix))]

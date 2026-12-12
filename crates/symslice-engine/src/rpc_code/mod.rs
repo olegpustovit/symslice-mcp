@@ -78,7 +78,9 @@ fn run(service: &CodeService, source: &str) -> Value {
         &mut |name, args| {
             let began = Instant::now();
             let result = host_call(service, name, args);
-            let tool = if known(name) || matches!(name, "callees" | "callers") {
+            let tool = if known(name)
+                || matches!(name, "callees" | "callers" | "grep" | "show" | "files")
+            {
                 name
             } else {
                 "unknown"
@@ -125,6 +127,9 @@ fn run(service: &CodeService, source: &str) -> Value {
         }["error"]
             .take();
     }
+    if reply.get("error").is_none() {
+        return json!({"result": reply["result"].take()});
+    }
     // Budget the whole payload and leave room for JSON-RPC's escaped text envelope.
     let budget = LIMITS.output - 1024;
     let reserve = 160;
@@ -162,7 +167,7 @@ fn known(name: &str) -> bool {
 }
 
 fn host_call(service: &CodeService, name: &str, args: &str) -> Result<Value, Value> {
-    if !known(name) && !matches!(name, "callees" | "callers") {
+    if !known(name) && !matches!(name, "callees" | "callers" | "grep" | "show" | "files") {
         return Err(
             json!({"code":"UNKNOWN_TOOL","message":"Unknown symslice function.","fix":"Call describe for the available functions."}),
         );
@@ -184,12 +189,11 @@ fn host_call(service: &CodeService, name: &str, args: &str) -> Result<Value, Val
             json!({"code":"CANCELLED","message":"Request cancelled or expired.","fix":"Retry with a smaller script."}),
         );
     }
-    let value = if name == "callees" {
-        service.script_callees(args)
-    } else if name == "callers" {
-        service.script_callers(args)
-    } else {
-        dispatch(service, name, args)
+    let value = match name {
+        "callees" => service.script_callees(args),
+        "callers" => service.script_callers(args),
+        "grep" | "show" | "files" => explore(service, name, args),
+        _ => dispatch(service, name, args),
     }.map_err(|error| {
     let default = "Check the function arguments and retry.";
     match error.downcast_ref::<ToolError>() {
@@ -207,6 +211,16 @@ fn host_call(service: &CodeService, name: &str, args: &str) -> Result<Value, Val
         return Err(json!({"code":error["code"],"message":error["message"],"fix":fix}));
     }
     Ok(value)
+}
+
+fn explore(service: &CodeService, name: &str, args: Value) -> anyhow::Result<Value> {
+    use crate::explore::{grep::code, show};
+    let (root, _) = service.workspace_root()?;
+    match name {
+        "grep" => code::grep(&root, args),
+        "show" => show::script_show(service, &root, args),
+        _ => code::files(&root, args),
+    }
 }
 
 fn script_error(failure: &Failure) -> Value {

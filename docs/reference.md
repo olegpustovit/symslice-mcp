@@ -371,9 +371,9 @@ Use `describe {}` for a function index or pass a comma-separated query such as
 `{"query":"search,callers,read"}` for TypeScript declarations.
 
 `code.run` takes a `code` string containing a synchronous JavaScript function body.
-The six direct tools are available as synchronous functions on `symslice` and
-return the same tool payloads. `symslice.refs` is an alias for `references` and
-`symslice.call(name, args)` dispatches by direct tool name. Graph helpers
+The six direct tools are available as synchronous functions on `symslice`.
+`search`, `read`, and `refs` return arrays. `symslice.call(name, args)` returns
+the direct tool payload. Graph helpers
 `callers`, `callees`, `importers`, `imports` and `symbols` return compact results
 with `items`, `warnings`, `confidence` and `truncated`. Call helpers use indexed
 reference records. `callers` marks ambiguous call sites and accepts the same
@@ -387,15 +387,21 @@ const refs = [...new Set(sites.items.filter(s => !s.file.startsWith("tests/")).m
 return {refs: refs.slice(0, 10), warnings: sites.warnings, truncated: sites.truncated || refs.length > 10};
 ```
 
+- `grep(pattern, opts)` returns matched lines and enclosing symbols from live files. It accepts rg-style `i`, `w`, `F`, `glob`, `type`, `context` and per-file `max`. With context, `matched` distinguishes matches from surrounding lines.
+- `show(targets)` accepts one target or an array of file paths, `path:N-M`, `path:N`, `path:Name`, and bare names. Each block contains `path`, `line`, `lines`, `body` and a continuation target in `more` when capped.
+- `files(glob)` lists workspace-relative paths with the same ignore rules as grep. Both helpers that accept globs support a string or an array of patterns.
+
 A top-level return sets `result`. Returned promises are resolved by draining up
 to 1,024 microtasks. Unfinished asynchronous work returns `CODE_ASYNC`. The
-reply includes `logs` and one `{tool, ok, ms}` entry per host call. An uncaught
-error adds `error: {code, message, fix, line}` and sets MCP `isError`. Oversized
+success reply carries only the returned value. Strings are plain text, and arrays
+of strings are joined with newlines. The typed value is in `structuredContent.result`.
+An uncaught error sets MCP `isError` and carries its code, message, fix and line,
+along with logs, call timing and any retained partial results. Oversized
 output sets `truncated` and includes a hint. Each run gets a fresh QuickJS
 runtime, a fixed Date with UTC as the local timezone, and seeded Math.random.
 
 Two scripts can run concurrently. Further scripts receive `BUSY` immediately.
 Direct MCP calls use separate workers. The 10 s request deadline starts when
-a script begins execution, and the reply reports `queue_wait_ms` separately.
+a script begins execution. Error replies report `queue_wait_ms` separately.
 Other limits are 64 KiB of source, 2 s of JavaScript CPU time excluding tool
 calls, a 32 MiB heap, a 1 MiB stack, 200 host calls and a 32 KiB reply budget.

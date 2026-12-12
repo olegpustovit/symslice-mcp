@@ -133,7 +133,7 @@ pub(crate) fn check_cancelled() -> anyhow::Result<()> {
     Ok(())
 }
 
-fn request_stopped() -> bool {
+pub(crate) fn request_stopped() -> bool {
     CURRENT.with(|slot| slot.borrow().as_ref().is_some_and(|flag| flag.stopped()))
 }
 
@@ -348,7 +348,11 @@ pub fn serve(
                 } => {
                     pending =
                         remember_fresh.and_then(|fresh| memory.prepare(&tool, fresh, &mut payload));
-                    let value = tool_result(&id, &payload);
+                    let value = if tool == "code.run" && payload.get("error").is_none() {
+                        code_result(&id, &payload["result"])
+                    } else {
+                        tool_result(&id, &payload)
+                    };
                     let bytes = serde_json::to_vec(&value);
                     match bytes {
                         Ok(bytes) if bytes.len() >= MAX_REPLY_BYTES => {
@@ -1033,6 +1037,22 @@ fn tool_result(id: &Value, payload: &Value) -> Value {
     result(
         id,
         json!({"content":[{"type":"text","text":payload.to_string()}],"structuredContent":payload,"isError":payload.get("error").is_some()}),
+    )
+}
+
+fn code_result(id: &Value, value: &Value) -> Value {
+    let text = match value {
+        Value::String(s) => s.clone(),
+        Value::Array(values) if values.iter().all(Value::is_string) => values
+            .iter()
+            .filter_map(Value::as_str)
+            .collect::<Vec<_>>()
+            .join("\n"),
+        _ => value.to_string(),
+    };
+    result(
+        id,
+        json!({"content":[{"type":"text","text":text}],"structuredContent":{"result":value},"isError":false}),
     )
 }
 

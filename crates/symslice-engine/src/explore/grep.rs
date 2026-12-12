@@ -10,6 +10,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use ignore::{WalkBuilder, WalkState, overrides::OverrideBuilder, types::TypesBuilder};
 use regex::bytes::{Regex, RegexBuilder};
 
+#[path = "code.rs"]
+pub(crate) mod code;
+
 use super::spans::{self, Spans};
 
 const HELP: &str = "Usage: symslice grep [OPTIONS] PATTERN [PATH...]
@@ -49,6 +52,7 @@ struct Opts {
     follow: bool,
     symbols: bool,
     paths: Vec<String>,
+    workspace: Option<std::path::PathBuf>,
 }
 
 #[derive(Default, Clone, Copy, PartialEq)]
@@ -82,7 +86,7 @@ struct Block {
     matched: bool,
 }
 
-pub(super) fn run(args: Vec<OsString>) -> i32 {
+pub fn run(args: Vec<OsString>) -> i32 {
     let opts = match parse(args) {
         Ok(Some(opts)) => opts,
         Ok(None) => {
@@ -119,7 +123,7 @@ fn parse(args: Vec<OsString>) -> anyhow::Result<Option<Opts>> {
     };
     let mut positionals = Vec::new();
     let mut unrestricted = 0;
-    let mut args = args.into_iter().map(super::arg_string);
+    let mut args = args.into_iter().map(super::utf8);
     let mut literal = false;
     while let Some(arg) = args.next() {
         let arg = arg?;
@@ -355,7 +359,11 @@ fn walker(opts: &Opts, roots: &[String]) -> anyhow::Result<WalkBuilder> {
             .parents(false);
     }
     if !opts.globs.is_empty() {
-        let mut overrides = OverrideBuilder::new(std::env::current_dir()?);
+        let base = opts
+            .workspace
+            .clone()
+            .map_or_else(std::env::current_dir, Ok)?;
+        let mut overrides = OverrideBuilder::new(base);
         for (glob, insensitive) in &opts.globs {
             overrides.case_insensitive(*insensitive)?;
             overrides.add(glob)?;

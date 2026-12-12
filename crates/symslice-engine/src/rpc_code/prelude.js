@@ -66,7 +66,12 @@
     const args = normalize ? normalize(a, b) : (b === undefined ? a : argError(name ?? 'call', 'an options object'));
     return invoke(tool, args);
   };
-  const api = {call};
+  const api = {
+    call,
+    grep: (pattern, options) => invoke('grep', merge('grep', '(pattern, options?)', 'pattern', s => s, pattern, options)),
+    show: targets => invoke('show', {targets}),
+    files: glob => invoke('files', {glob}),
+  };
   for (const name of names) {
     const normalize = toolArgs[name];
     api[name] = (a, b) => invoke(name, normalize ? normalize(a, b) : (isPlain(a) && b === undefined ? a : argError(name, 'an options object')));

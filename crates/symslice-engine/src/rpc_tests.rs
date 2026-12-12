@@ -375,12 +375,8 @@ impl Client {
 
     fn payload(&mut self, id: u64) -> Value {
         let reply = self.reply(json!(id));
-        serde_json::from_str(
-            reply["result"]["content"][0]["text"]
-                .as_str()
-                .unwrap_or_else(|| panic!("no tool result: {reply}")),
-        )
-        .unwrap()
+        assert!(reply["result"]["structuredContent"].is_object(), "{reply}");
+        reply["result"]["structuredContent"].clone()
     }
 
     fn close(&mut self) -> anyhow::Result<()> {

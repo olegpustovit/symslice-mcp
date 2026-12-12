@@ -174,7 +174,7 @@ impl CodeService {
         };
     }
 
-    pub(super) fn workspace_root(&self) -> Result<(PathBuf, bool), ToolError> {
+    pub(crate) fn workspace_root(&self) -> Result<(PathBuf, bool), ToolError> {
         if let Some(workspace) = self.workspace.get() {
             return workspace.root.clone().map(|root| (root, true));
         }

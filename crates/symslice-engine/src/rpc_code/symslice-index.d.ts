@@ -18,6 +18,9 @@ declare namespace symslice {
   function importers(path: string): GraphResult; // Paths with resolved imports from this file.
   function imports(path: string): GraphResult; // Resolved outgoing import paths.
   function symbols(path: string): GraphResult; // File outline rows with symbol refs and signatures.
+  function grep(pattern: string, opts?: object): object[];
+  function show(targets: string | string[]): object[];
+  function files(glob?: string | string[]): string[];
   function refs(ref: string | object, options?: object): object[];
   function compact(rows: object[]): string;
   function call(name: string, args?: object): ToolReply; // Dispatch by name

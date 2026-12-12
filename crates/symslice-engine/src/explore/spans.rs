@@ -3,8 +3,8 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::{config::AppConfig, service::CodeService};
 use serde_json::{Value, json};
-use symslice_engine::{config::AppConfig, service::CodeService};
 use symslice_storage::storage::{IndexStore, filter_function_local};
 
 pub(super) struct Span {
@@ -18,6 +18,7 @@ pub(super) struct Span {
 pub(super) struct Spans {
     root: Option<PathBuf>,
     store: Option<IndexStore>,
+    scoped: bool,
 }
 
 impl Spans {
@@ -26,12 +27,24 @@ impl Spans {
             Some((root, store)) => Self {
                 root: Some(root),
                 store,
+                scoped: false,
             },
             None => Self {
                 root: None,
                 store: None,
+                scoped: false,
             },
         }
+    }
+
+    pub fn scoped(root: &Path) -> Self {
+        let mut spans = Self::open(root);
+        if spans.root.as_deref() != Some(root) {
+            spans.store = None;
+            spans.root = Some(root.to_path_buf());
+        }
+        spans.scoped = true;
+        spans
     }
 
     /// A handle with its own index connection, for one worker thread.
@@ -39,6 +52,7 @@ impl Spans {
         Self {
             root: self.root.clone(),
             store: self.store.as_ref().map(IndexStore::background_reader),
+            scoped: self.scoped,
         }
     }
 
@@ -55,6 +69,17 @@ impl Spans {
 
     /// Spans of one file sorted by start line, outer before inner. Empty for unsupported files.
     pub fn file(&self, path: &Path, content: Option<&[u8]>) -> Vec<Span> {
+        let owned;
+        let content = if self.scoped && content.is_none() {
+            let Ok(bytes) = super::scoped_read(self.root.as_deref().expect("scoped root"), path)
+            else {
+                return Vec::new();
+            };
+            owned = bytes;
+            Some(owned.as_slice())
+        } else {
+            content
+        };
         let rel = self.rel_or_given(path);
         let rows = self
             .indexed_rows(path, &rel)

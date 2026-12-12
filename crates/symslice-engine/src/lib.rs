@@ -5,6 +5,7 @@
 //! [`indexing::Indexer`] which dispatches through `symslice-language-support`.
 
 pub mod config;
+pub mod explore;
 pub mod indexing;
 pub mod rpc;
 pub mod security;

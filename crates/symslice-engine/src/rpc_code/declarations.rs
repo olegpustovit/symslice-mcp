@@ -10,6 +10,21 @@ use super::tool_definitions;
 #[path = "graph_tests.rs"]
 mod graph_tests;
 
+const EXPLORATION: &[(&str, &str)] = &[
+    (
+        "grep",
+        "function grep(pattern: string, opts?: {i?: boolean; w?: boolean; F?: boolean; glob?: string | string[]; type?: string | string[]; context?: number; max?: number}): {path: string; line: number; text: string; symbol: {name: string; kind: string; lines: [number, number]} | null; matched: boolean}[];",
+    ),
+    (
+        "show",
+        "function show(targets: string | string[]): {path: string; line: number; lines: [number, number]; body: string; more: string | null}[];",
+    ),
+    (
+        "files",
+        "function files(glob?: string | string[]): string[];",
+    ),
+];
+
 const GRAPH: &[(&str, &str, &str, &str)] = &[
     (
         "callers",
@@ -71,6 +86,7 @@ pub(super) fn describe(query: &str) -> Value {
 
 fn known(name: &str) -> bool {
     matches!(name, "call" | "refs" | "compact")
+        || EXPLORATION.iter().any(|(helper, _)| *helper == name)
         || GRAPH.iter().any(|g| g.0 == name)
         || tool_definitions().iter().any(|tool| tool["name"] == name)
 }
@@ -132,6 +148,7 @@ fn index() -> String {
             "  function {name}({arg}: string{options}): GraphResult{extra}; // {description}"
         );
     }
+    text.push_str("  function grep(pattern: string, opts?: object): object[];\n  function show(targets: string | string[]): object[];\n  function files(glob?: string | string[]): string[];\n");
     text.push_str("  function refs(ref: string | object, options?: object): object[];\n  function compact(rows: object[]): string;\n  function call(name: string, args?: object): ToolReply; // Dispatch by name\n}\n");
     text
 }
@@ -169,6 +186,11 @@ fn declarations(names: &[&str]) -> String {
                     "  // {description}\n  function {name}({arg}: string{options}): GraphResult<{ty}>{extra};"
                 );
             }
+        }
+    }
+    for (name, declaration) in EXPLORATION {
+        if names.contains(name) {
+            let _ = writeln!(text, "  {declaration}");
         }
     }
     if names.contains(&"compact") {

@@ -29,8 +29,6 @@ path = "tests/all.rs"
 
 [dependencies]
 anyhow = "1"
-ignore = "0.4"
-regex = "1"
 symslice-analysis = { path = "crates/symslice-analysis" }
 symslice-core = { path = "crates/symslice-core" }
 symslice-engine = { path = "crates/symslice-engine" }

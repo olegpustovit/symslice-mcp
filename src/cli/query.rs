@@ -4,22 +4,15 @@ use std::ffi::OsString;
 use std::io::{self, Write};
 
 use serde_json::{Value, json};
+use symslice_engine::explore::{grep, show};
 use symslice_engine::{config::AppConfig, service::CodeService};
 
 use super::{LogFormat, arg_string, init_tracing, option_string, take_flag};
 
-#[path = "grep.rs"]
-mod grep;
 #[path = "query_output.rs"]
 mod output;
-#[path = "show.rs"]
-mod show;
-#[path = "spans.rs"]
-mod spans;
 
 const HELP: &str = "Usage: symslice [--json] COMMAND
-  grep [RG OPTIONS] PATTERN [PATH...]   rg plus '## path > Foo.bar L120-180' symbol lines
-  show TARGET...           numbered lines: path:120-180, path:120, path:Name, Name or path
   search QUERY [--mode keyword|nl|regex] [--scope GLOB] [--limit N] [--cursor CURSOR]
   outline PATH | --repo
   read REF... [--full]     path::Name, path:Name, path:line or path:start-end

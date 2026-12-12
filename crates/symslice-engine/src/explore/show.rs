@@ -6,8 +6,8 @@ use std::ffi::OsString;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
+use crate::{config::AppConfig, service::CodeService};
 use serde_json::{Value, json};
-use symslice_engine::{config::AppConfig, service::CodeService};
 
 use super::spans::{self, Span, Spans};
 
@@ -36,13 +36,17 @@ enum Target {
 }
 
 /// The engine starts only for targets the file spans cannot resolve.
-struct Engine {
+struct Engine<'a> {
+    existing: Option<&'a CodeService>,
     cwd: PathBuf,
     service: OnceCell<CodeService>,
 }
 
-impl Engine {
+impl Engine<'_> {
     fn get(&self) -> anyhow::Result<&CodeService> {
+        if let Some(service) = self.existing {
+            return Ok(service);
+        }
         if self.service.get().is_none() {
             let service = CodeService::new_for_cli(AppConfig::load(), &self.cwd.canonicalize()?)?;
             let _ = self.service.set(service);
@@ -60,11 +64,11 @@ struct Block {
     cap: Option<u32>,
 }
 
-pub(super) fn run(args: Vec<OsString>) -> i32 {
+pub fn run(args: Vec<OsString>) -> i32 {
     let mut targets = Vec::new();
     let mut literal = false;
     for arg in args {
-        let Ok(arg) = super::arg_string(arg) else {
+        let Ok(arg) = super::utf8(arg) else {
             eprintln!("symslice show: arguments must be UTF-8");
             return 2;
         };
@@ -106,6 +110,7 @@ fn show(targets: &[String]) -> anyhow::Result<bool> {
     let cwd = std::env::current_dir()?;
     let index = Spans::open(&cwd);
     let engine = Engine {
+        existing: None,
         cwd: cwd.clone(),
         service: OnceCell::new(),
     };
@@ -113,28 +118,7 @@ fn show(targets: &[String]) -> anyhow::Result<bool> {
     let mut out = io::BufWriter::new(stdout.lock());
     let mut all_found = true;
     for target in targets {
-        let blocks = match classify(target, &cwd, index.root()) {
-            Target::File(path, display) => Ok(vec![Block {
-                path,
-                display,
-                start: 1,
-                end: None,
-                cap: Some(FILE_CAP),
-            }]),
-            Target::Range(path, display, start, end) => Ok(vec![Block {
-                path,
-                display,
-                start,
-                end,
-                cap: None,
-            }]),
-            Target::Line(path, display, line) => Ok(vec![line_block(&index, path, display, line)]),
-            Target::Symbol(path, display, name) => in_file(&index, &path, &display, &name, &engine),
-            Target::Name(name) => engine
-                .get()
-                .map_err(|err| format!("{err:#}"))
-                .and_then(|service| anywhere(&name, service, index.root())),
-        };
+        let blocks = resolve(target, &cwd, &index, &engine);
         match blocks {
             Ok(blocks) => {
                 for block in blocks {
@@ -152,13 +136,97 @@ fn show(targets: &[String]) -> anyhow::Result<bool> {
     Ok(all_found)
 }
 
-fn classify(target: &str, cwd: &Path, root: Option<&Path>) -> Target {
+fn resolve(
+    target: &str,
+    cwd: &Path,
+    index: &Spans,
+    engine: &Engine<'_>,
+) -> Result<Vec<Block>, String> {
+    match classify(target, cwd, index.root(), engine.existing.is_some()) {
+        Target::File(path, display) => Ok(vec![Block {
+            path,
+            display,
+            start: 1,
+            end: None,
+            cap: Some(FILE_CAP),
+        }]),
+        Target::Range(path, display, start, end) => Ok(vec![Block {
+            path,
+            display,
+            start,
+            end,
+            cap: None,
+        }]),
+        Target::Line(path, display, line) => Ok(vec![line_block(index, path, display, line)]),
+        Target::Symbol(path, display, name) => in_file(index, &path, &display, &name, engine),
+        Target::Name(name) => engine
+            .get()
+            .map_err(|err| format!("{err:#}"))
+            .and_then(|service| anywhere(&name, service, index.root())),
+    }
+}
+
+pub(crate) fn script_show(
+    service: &CodeService,
+    root: &Path,
+    args: Value,
+) -> anyhow::Result<Value> {
+    let target = &args["targets"];
+    let targets = match target.as_str() {
+        Some(_) => vec![target],
+        None => target
+            .as_array()
+            .ok_or_else(|| anyhow::anyhow!("show expects a target or target array"))?
+            .iter()
+            .collect(),
+    };
+    let index = Spans::scoped(root);
+    let engine = Engine {
+        existing: Some(service),
+        cwd: root.to_path_buf(),
+        service: OnceCell::new(),
+    };
+    let mut items = Vec::new();
+    let mut bytes = 0;
+    for target in targets {
+        anyhow::ensure!(!crate::rpc::request_stopped(), "Show cancelled");
+        let target = target
+            .as_str()
+            .ok_or_else(|| anyhow::anyhow!("show targets must be strings"))?;
+        let blocks = resolve(target, root, &index, &engine).map_err(anyhow::Error::msg)?;
+        for block in blocks {
+            anyhow::ensure!(
+                super::within(root, &block.path),
+                "Target is outside the workspace: {target}"
+            );
+            let content = super::scoped_read(root, &block.path)?;
+            let text = String::from_utf8_lossy(&content);
+            let lines: Vec<&str> = text.lines().collect();
+            let (end, shown_end) = block.ends(lines.len() as u32);
+            let body = lines
+                .get((block.start - 1) as usize..shown_end as usize)
+                .unwrap_or_default()
+                .join("\n");
+            bytes += body.len();
+            anyhow::ensure!(
+                bytes <= super::EXPLORATION_BYTES,
+                "Show is too broad. Request smaller ranges."
+            );
+            let path = index.relative(&block.path).unwrap_or(block.display);
+            let more = (shown_end < end).then(|| format!("{path}:{}-{end}", shown_end + 1));
+            items.push(json!({"path":path,"line":block.start,"lines":[block.start,shown_end],"body":body,"more":more}));
+        }
+    }
+    Ok(json!(items))
+}
+
+fn classify(target: &str, cwd: &Path, root: Option<&Path>, scoped: bool) -> Target {
     let locate = |path: &str| -> Option<PathBuf> {
         [Some(cwd), root]
             .into_iter()
             .flatten()
             .map(|base| base.join(path))
-            .find(|p| p.is_file())
+            .find(|p| (!scoped || super::within(cwd, p)) && p.is_file())
     };
     if let Some(path) = locate(target) {
         return Target::File(path, target.to_owned());
@@ -212,7 +280,7 @@ fn line_block(index: &Spans, path: PathBuf, display: String, line: u32) -> Block
             path,
             display,
             start: line.saturating_sub(10).max(1),
-            end: Some(line + 10),
+            end: Some(line.saturating_add(10)),
             cap: None,
         },
     }
@@ -223,7 +291,7 @@ fn in_file(
     path: &Path,
     display: &str,
     name: &str,
-    engine: &Engine,
+    engine: &Engine<'_>,
 ) -> Result<Vec<Block>, String> {
     let wanted = normalize(name);
     let spans = index.file(path, None);
@@ -384,13 +452,22 @@ fn anywhere(name: &str, service: &CodeService, root: Option<&Path>) -> Result<Ve
     Ok(blocks)
 }
 
+impl Block {
+    fn ends(&self, total: u32) -> (u32, u32) {
+        let end = self.end.unwrap_or(total).min(total);
+        let shown_end = self
+            .cap
+            .map_or(end, |cap| end.min(self.start.saturating_add(cap - 1)));
+        (end, shown_end)
+    }
+}
+
 fn print_block(index: &Spans, block: &Block, out: &mut dyn Write) -> anyhow::Result<()> {
     let content = std::fs::read(&block.path)?;
     let text = String::from_utf8_lossy(&content);
     let lines: Vec<&str> = text.lines().collect();
     let total = lines.len() as u32;
-    let end = block.end.unwrap_or(total).min(total);
-    let shown_end = block.cap.map_or(end, |cap| end.min(block.start + cap - 1));
+    let (end, shown_end) = block.ends(total);
     let spans = index.file(&block.path, Some(&content));
     let chain = spans::enclosing(&spans, block.start);
     let symbol = chain
