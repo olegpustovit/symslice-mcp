@@ -14,6 +14,7 @@ fn main() {
         .std("gnu11")
         .define("_GNU_SOURCE", None)
         .define("QUICKJS_NG_BUILD", None)
+        .define("SYMSLICE_QUICKJS_UTC", None)
         .opt_level(if release { 2 } else { 1 })
         .debug(false)
         .warnings(false);

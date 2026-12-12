@@ -220,9 +220,10 @@ pub(crate) fn reconcile_watched(
     indexer: &Indexer,
     embedder: &EmbedderSlot,
     changed: Option<&[PathBuf]>,
+    claim_checkpoint: &dyn Fn() -> anyhow::Result<()>,
     checkpoint: &dyn Fn() -> anyhow::Result<()>,
 ) -> anyhow::Result<CodeIndexOutcome> {
-    let mut target = IndexTarget::claim(config, root, checkpoint)?;
+    let mut target = IndexTarget::claim(config, root, claim_checkpoint)?;
     target.watching = true;
     reconcile_with(
         config,
@@ -264,7 +265,9 @@ pub(crate) fn changed_workspace_paths(
             let changed = match existing.remove(&file.relative) {
                 Some(old) if file.size == old.size_bytes && file.modified_ns == old.modified_ns => {
                     // Hash when an edit may have preserved mtime and size.
-                    (file.modified_ns.is_multiple_of(1_000_000_000) || file.changed_ns > indexed_at)
+                    (file.modified_ns.is_multiple_of(1_000_000_000)
+                        || file.changed_ns != file.modified_ns
+                        || file.changed_ns > indexed_at)
                         && !read_source(root, &file.relative).is_ok_and(|(source, _)| {
                             blake3::hash(source.as_bytes()).to_hex().as_str() == old.content_hash
                         })
@@ -801,6 +804,14 @@ fn requires_full_reconcile(path: &Path) -> bool {
         )
     ) || path.extension().is_some_and(|ext| ext == "csproj")
         || path.file_name().is_some_and(|name| name == "setup.cfg")
+}
+
+pub(crate) fn cli_refresh_batch_size(root: &Path, paths: &[PathBuf], store: &IndexStore) -> usize {
+    if indexed_edits(root, paths, store).is_some() {
+        paths.len().min(16)
+    } else {
+        paths.len()
+    }
 }
 
 fn indexed_edits(root: &Path, paths: &[PathBuf], store: &IndexStore) -> Option<Vec<Candidate>> {

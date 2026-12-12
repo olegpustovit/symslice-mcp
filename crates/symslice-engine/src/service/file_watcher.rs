@@ -209,17 +209,19 @@ fn run_watcher(
         if root.canonicalize().as_deref().ok() != Some(root) {
             anyhow::bail!("watched workspace root moved or changed identity");
         }
+        let checkpoint = || {
+            anyhow::ensure!(!stop.load(Ordering::Acquire), "watcher stopped");
+            anyhow::ensure!(!yielded(), "periodic sweep yielded to a file edit");
+            Ok(())
+        };
         let result = code_index::reconcile_watched(
             config,
             root,
             indexer,
             &model,
             selective.then_some(changed.as_slice()),
-            &|| {
-                anyhow::ensure!(!stop.load(Ordering::Acquire), "watcher stopped");
-                anyhow::ensure!(!yielded(), "periodic sweep yielded to a file edit");
-                Ok(())
-            },
+            &checkpoint,
+            &checkpoint,
         );
         if stop.load(Ordering::Acquire) {
             break;

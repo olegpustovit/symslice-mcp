@@ -31,7 +31,7 @@ fn code_profile_tools_and_graph_helpers() {
         .map(|t| t["name"].as_str().unwrap())
         .collect();
     assert_eq!(names, ["code.run", "describe"]);
-    client.call(2, "search", json!({"query":"needle_alpha"}));
+    client.call(2, "unknown", json!({}));
     assert_eq!(client.payload(2)["error"]["code"], "NOT_FOUND");
     client.call(
         3,
@@ -182,6 +182,62 @@ fn code_notification_stops_an_active_host_call() {
 }
 
 #[test]
+fn code_admission_preserves_direct_tool_capacity() {
+    let mut client = start_with_profile(None, "a", ToolProfile::Code);
+    client.init(json!({}));
+    for (id, tag) in [(1, "admission-first"), (2, "admission-second")] {
+        client.call(
+            id,
+            "code.run",
+            json!({"code":format!(
+                "symslice.search({{query:'x', test_block:true, tag:{tag:?}, ms:3000}});"
+            )}),
+        );
+        assert!(exit_of(&format!("{tag}-entered")).is_some());
+    }
+    client.call(3, "code.run", json!({"code":"return 1;"}));
+    assert_eq!(client.payload(3)["error"]["code"], "BUSY");
+    client.call(4, "health", json!({"analysis":"hotspots","top_n":1}));
+    assert_eq!(client.payload(4)["ok"], true);
+    for id in [1, 2] {
+        client.send(
+            json!({"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":id}}),
+        );
+    }
+    assert!(exit_of("admission-first").unwrap().0);
+    assert!(exit_of("admission-second").unwrap().0);
+    client.close().unwrap();
+}
+
+#[test]
+fn code_reports_excessive_json_depth() {
+    let index = tempfile::tempdir().unwrap();
+    let service = CodeService::new(AppConfig::new(index.path().to_path_buf())).unwrap();
+    let setup = "let value = {}; for (let i = 0; i < 140; i++) value = {value};";
+    for expression in ["value", "symslice.search(value)"] {
+        let payload = crate::rpc::code::call(
+            &service,
+            "code.run",
+            &json!({"code":format!("{setup} return {expression};")}),
+        );
+        assert_eq!(payload["error"]["code"], "CODE_DEPTH", "{payload}");
+    }
+}
+
+#[test]
+fn code_reports_out_of_memory_at_the_rpc_boundary() {
+    let mut client = start_with_profile(None, "a", ToolProfile::Code);
+    client.init(json!({}));
+    client.call(
+        1,
+        "code.run",
+        json!({"code":"return new ArrayBuffer(1 << 30);"}),
+    );
+    assert_eq!(client.payload(1)["error"]["code"], "OUT_OF_MEMORY");
+    client.close().unwrap();
+}
+
+#[test]
 fn code_deadline_is_visible_inside_a_host_call() {
     use super::super::{Cancellation, Job, run_job};
     let index = tempfile::tempdir().unwrap();
@@ -197,6 +253,46 @@ fn code_deadline_is_visible_inside_a_host_call() {
     };
     assert!(run_job(&service, &job).is_none());
     assert!(exit_of("code-deadline").unwrap().0);
+}
+
+#[test]
+fn code_queue_time_is_separate_from_execution_deadline() {
+    use super::super::{Active, Cancellation};
+    use serde_json::Value;
+
+    let started = Instant::now();
+    let cancel = Arc::new(Cancellation::new(None));
+    let mut call = Active {
+        id: json!(1),
+        tool: "code.run".into(),
+        budget_ms: 10_000,
+        received_at: started - Duration::from_secs(12),
+        remember_fresh: None,
+        cancel: cancel.clone(),
+        answered: false,
+        cheap: false,
+        keyword: false,
+    };
+    assert!(call.expire(started).is_none());
+    cancel
+        .started
+        .store(true, std::sync::atomic::Ordering::Release);
+    cancel
+        .deadline
+        .set(started + Duration::from_secs(10))
+        .unwrap();
+    let mut payload = json!({});
+    call.report_queue_wait(&mut payload);
+    assert_eq!(payload["queue_wait_ms"], 12_000);
+    assert!(call.expire(started + Duration::from_secs(9)).is_none());
+    let reply: Value = serde_json::from_str(
+        call.expire(started + Duration::from_secs(10)).unwrap()["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(reply["error"]["code"], "TIMEOUT");
+    assert_eq!(reply["queue_wait_ms"], 12_000);
 }
 
 #[test]

@@ -1163,8 +1163,18 @@ impl CodeService {
             )
             .into());
         }
+        let (root, _) = self.workspace_root()?;
+        super::super::workspace::normalize_ref(&root, &mut args["ref"], false)?;
         self.wait_workspace_index()?;
-        args["limit"] = json!(200);
+        let reference = args["ref"].as_str().unwrap_or_default();
+        if reference.contains("::") {
+            let (sid, _) = resolve_implicit_source_id(self)?;
+            let name = extract_identifier_from_ref(reference).unwrap_or_default();
+            self.resolve_structured_ref(&sid, reference, &name)?;
+        }
+        if args.get("limit").is_none() {
+            args["limit"] = json!(200);
+        }
         self.dispatch("references", args)
     }
 

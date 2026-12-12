@@ -91,14 +91,27 @@ fn run(service: &CodeService, source: &str) -> Value {
         },
     );
     let result = serde_json::from_str::<Value>(&outcome.result);
-    let invalid_result = result.is_err();
+    let result_error = result.as_ref().err().map(|error| error.to_string());
     let mut reply = json!({"result":result.unwrap_or_default(),"logs":[],"calls":calls});
     let mut truncated = outcome.logs_truncated;
     if let Some(failure) = outcome.error {
         truncated |= failure.kind == Kind::Output;
         reply["error"] = script_error(&failure);
-    } else if invalid_result {
-        reply["error"] = json!({"code":"CODE_ERROR","message":"The result contains invalid Unicode.","fix":"Return JSON with valid Unicode strings.","line":null});
+    } else if let Some(error) = result_error {
+        reply["error"] = if error.starts_with("recursion limit exceeded") {
+            failed(
+                "CODE_DEPTH",
+                "The result is nested too deeply.",
+                "Return a shallower result.",
+            )
+        } else {
+            failed(
+                "CODE_ERROR",
+                "The result contains invalid Unicode.",
+                "Return JSON with valid Unicode strings.",
+            )
+        }["error"]
+            .take();
     }
     // Budget the whole payload and leave room for JSON-RPC's escaped text envelope.
     let budget = LIMITS.output - 1024;
@@ -142,9 +155,18 @@ fn host_call(service: &CodeService, name: &str, args: &str) -> Result<Value, Val
             json!({"code":"UNKNOWN_TOOL","message":"Unknown symslice function.","fix":"Call describe for the available functions."}),
         );
     }
-    let args: Value = serde_json::from_str(args).ok().filter(Value::is_object).ok_or_else(||
-        json!({"code":"INVALID_ARGUMENT","message":"Tool arguments must be an object.","fix":"Pass the function a single argument object."})
-    )?;
+    let args: Value = serde_json::from_str(args).map_err(|error: serde_json::Error| {
+        if error.to_string().starts_with("recursion limit exceeded") {
+            json!({"code":"CODE_DEPTH","message":"Tool arguments are nested too deeply.","fix":"Pass a shallower argument object."})
+        } else {
+            json!({"code":"INVALID_ARGUMENT","message":"Tool arguments must be valid JSON.","fix":"Pass valid JSON strings and values."})
+        }
+    })?;
+    if !args.is_object() {
+        return Err(
+            json!({"code":"INVALID_ARGUMENT","message":"Tool arguments must be an object.","fix":"Pass the function a single argument object."}),
+        );
+    }
     if request_stopped() {
         return Err(
             json!({"code":"CANCELLED","message":"Request cancelled or expired.","fix":"Retry with a smaller script."}),
@@ -180,10 +202,14 @@ fn script_error(failure: &Failure) -> Value {
         Kind::Timeout => ("CODE_TIMEOUT", "Keep JavaScript under 2 s of CPU time."),
         Kind::Cancelled => ("CANCELLED", "Retry with a smaller script."),
         Kind::Memory => (
-            "CODE_MEMORY",
+            "OUT_OF_MEMORY",
             "Stay under 32 MiB by processing less data at once.",
         ),
         Kind::Stack => ("CODE_STACK", "Use a loop or reduce recursion depth."),
+        Kind::Async => (
+            "CODE_ASYNC",
+            "Resolve the returned promise using at most 1024 microtasks, or return a synchronous value.",
+        ),
         Kind::Calls => ("CODE_CALLS", "Batch reads and use at most 200 tool calls."),
         Kind::Source => ("CODE_TOO_LARGE", "Limit the script source to 64 KiB."),
         Kind::Output => ("CODE_OUTPUT", OUTPUT_HINT),

@@ -57,6 +57,14 @@ impl CodeService {
             pref.symbol_name.as_deref(),
         )?;
         let Some(ref sym_id) = resolved_id else {
+            if let Some(path) = pref.path.as_deref()
+                && let Err(error) =
+                    symslice_storage::source_file::read_source_limited(&store.root_path()?, path, 0)
+                && error.kind() == std::io::ErrorKind::NotFound
+            {
+                let error = crate::service::code_tools::source_read_error(path, error);
+                return Ok(err_item(error.code, &error.message));
+            }
             let msg = match (pref.symbol_name.as_deref(), pref.path.as_deref()) {
                 (Some(name), Some(path)) => format!(
                     "no symbol named '{name}' in {path} — outline path=\"{path}\" lists its symbols"

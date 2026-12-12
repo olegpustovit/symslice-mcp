@@ -13,6 +13,7 @@ pub(super) fn render(tool: &str, args: &Value, answer: &Value) -> String {
             "search" if data["files"].is_array() => search(&mut out, data),
             "outline" if data["symbols"].is_array() => outline(&mut out, data),
             "read" => read(&mut out, data, args),
+            "references" if super::no_result(tool, args, answer) => {}
             _ => summary(&mut out, data, ""),
         }
         follow_up(&mut out, tool, args, answer);
@@ -22,16 +23,22 @@ pub(super) fn render(tool: &str, args: &Value, answer: &Value) -> String {
     }
     let mut warnings = Vec::new();
     if answer["stale"] == true {
-        warnings.push(
-            if answer["stale_files"]
-                .as_array()
-                .is_some_and(|paths| !paths.is_empty())
-            {
-                format!("index stale ({})", cells(&answer["stale_files"]))
-            } else {
-                "index may be stale (freshness check incomplete)".into()
-            },
-        );
+        const SHOWN_PATHS: usize = 5;
+        let paths = answer["stale_files"]
+            .as_array()
+            .map(Vec::as_slice)
+            .unwrap_or_default();
+        let shown = paths
+            .iter()
+            .take(SHOWN_PATHS)
+            .map(display)
+            .collect::<Vec<_>>()
+            .join(", ");
+        warnings.push(match paths.len() {
+            0 => "index may be stale (freshness check incomplete)".into(),
+            n if n > SHOWN_PATHS => format!("index stale ({n} files remaining, including {shown})"),
+            n => format!("index stale ({n} remaining: {shown})"),
+        });
     }
     for (field, key) in [("index", "index"), ("_meta", "confidence")] {
         let value = if field == key {
@@ -39,7 +46,10 @@ pub(super) fn render(tool: &str, args: &Value, answer: &Value) -> String {
         } else {
             &answer[field][key]
         };
-        if let Some(value) = value.as_str() {
+        if let Some(value) = value
+            .as_str()
+            .filter(|value| key != "confidence" || *value != "safe")
+        {
             warnings.push(format!("{key}={value}"));
         }
     }

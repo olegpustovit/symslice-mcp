@@ -57,11 +57,8 @@ impl CodeService {
             return Ok(());
         };
         let root = workspace.root.as_ref().map_err(Clone::clone)?;
+        let checkpoint = crate::rpc::check_cancelled;
         let deadline = Instant::now() + Duration::from_millis(250);
-        let checkpoint = || {
-            anyhow::ensure!(Instant::now() < deadline, "CLI index refresh timed out");
-            Ok(())
-        };
         let store = self.open_repo_store(&normalize_repo_id(root))?;
         code_index::changed_workspace_paths(
             self.config(),
@@ -74,21 +71,34 @@ impl CodeService {
         if stale_files.is_empty() {
             return Ok(());
         }
+        stale_files.sort_unstable();
         let paths: Vec<_> = stale_files.iter().map(|path| root.join(path)).collect();
-        let outcome = code_index::reconcile_watched(
-            self.config(),
-            root,
-            self.indexer(),
-            &self.embedder,
-            Some(&paths),
-            &checkpoint,
-        )?;
-        if let Some(warning) = outcome
-            .warnings
-            .iter()
-            .find(|w| w.code == "INDEX_FILES_FAILED")
-        {
-            anyhow::bail!("{}", warning.message);
+        let batch_size = code_index::cli_refresh_batch_size(root, &paths, &store);
+        // Always attempt the first batch. On a large workspace the inventory alone may consume the budget.
+        let lock_deadline = deadline.max(Instant::now() + Duration::from_millis(20));
+        for (index, batch) in paths.chunks(batch_size).enumerate() {
+            let claim_checkpoint = || {
+                let until = if index == 0 { lock_deadline } else { deadline };
+                anyhow::ensure!(Instant::now() < until, "CLI index refresh deferred");
+                checkpoint()
+            };
+            let outcome = code_index::reconcile_watched(
+                self.config(),
+                root,
+                self.indexer(),
+                &self.embedder,
+                Some(batch),
+                &claim_checkpoint,
+                &checkpoint,
+            )?;
+            if let Some(warning) = outcome
+                .warnings
+                .iter()
+                .find(|w| w.code == "INDEX_FILES_FAILED")
+            {
+                anyhow::bail!("{}", warning.message);
+            }
+            stale_files.drain(..batch.len());
         }
         Ok(())
     }

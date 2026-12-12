@@ -42,7 +42,7 @@ declare namespace symslice {
     scope?: string;
     include_weak?: boolean;
   }
-  function references(args?: referencesArgs): ToolReply<{identifier?: string; files?: Record<string, [line: number, column: number | null, kind: string, enclosing?: string][]>; imports?: Record<string, string[]>; importers?: Record<string, string[]>; truncated?: boolean}>;
+  function references(args?: referencesArgs): ToolReply<{identifier?: string; files?: Record<string, [line: number, column: number | null, kind: string, enclosing?: string][]>; ambiguous?: Record<string, [line: number, column: number | null, kind: string, enclosing?: string][]>; imports?: Record<string, string[]>; importers?: Record<string, string[]>; truncated?: boolean}>;
   const refs: typeof references;
   // Files that use a symbol, to check before changing it. E.g. {"ref":"m.py::f#function"}; analysis=rename_safety with new_name finds clashes.
   interface impactArgs {
@@ -65,9 +65,9 @@ declare namespace symslice {
     fresh?: boolean;
   }
   function health(args: healthArgs): ToolReply<Record<string, unknown>>;
-  type GraphResult<T> = {items: T[]; truncated: boolean; warnings: string[]};
-  // Resolved call sites with their enclosing symbol refs.
-  function callers(ref: string): GraphResult<{file: string; line: number; column: number | null; ref: string}>;
+  type GraphResult<T> = {items: T[]; truncated: boolean; warnings: string[]; confidence?: string};
+  // Call sites with enclosing symbol refs and an ambiguity flag.
+  function callers(ref: string, options?: {limit?: number; scope?: string}): GraphResult<{file: string; line: number; column: number | null; ref: string; ambiguous: boolean}>;
   // Resolved outgoing call sites for an indexed path::Name ref.
   function callees(ref: string): GraphResult<{line: number; column: number; ref: string; signature: string}> & {unresolved: number};
   // Paths with resolved imports from this file.

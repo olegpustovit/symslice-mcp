@@ -375,9 +375,11 @@ The six direct tools are available as synchronous functions on `symslice` and
 return the same tool payloads. `symslice.refs` is an alias for `references` and
 `symslice.call(name, args)` dispatches by direct tool name. Graph helpers
 `callers`, `callees`, `importers`, `imports` and `symbols` return compact results
-with `items`, `warnings` and `truncated`. Call helpers use indexed reference
-records and return resolved call sites. `callees` also counts unresolved sites
-among the sites examined. Use a file-qualified symbol ref for outgoing calls.
+with `items`, `warnings`, `confidence` and `truncated`. Call helpers use indexed
+reference records. `callers` marks ambiguous call sites and accepts the same
+`limit` as `references` to retrieve more sites. Both call helpers require a
+resolvable symbol ref. `callees` also counts unresolved outgoing sites among
+the sites examined.
 
 ```js
 const sites = symslice.callers("src/lib.rs::parse#function");
@@ -385,10 +387,15 @@ const refs = [...new Set(sites.items.filter(s => !s.file.startsWith("tests/")).m
 return {refs: refs.slice(0, 10), warnings: sites.warnings, truncated: sites.truncated || refs.length > 10};
 ```
 
-A top-level return sets `result`. The reply includes `logs` and one `{tool, ok, ms}`
-entry per host call. An uncaught error adds `error: {code, message, fix, line}`
-and sets MCP `isError`. Oversized output sets `truncated` and includes a hint.
-Each run gets a fresh QuickJS runtime, a fixed Date and seeded Math.random.
-Limits are 64 KiB of source, 2 s of JavaScript CPU time excluding tool calls,
-a 10 s request deadline, a 32 MiB heap, a 1 MiB stack, 200 host calls and a
-32 KiB reply budget.
+A top-level return sets `result`. Returned promises are resolved by draining up
+to 1,024 microtasks. Unfinished asynchronous work returns `CODE_ASYNC`. The
+reply includes `logs` and one `{tool, ok, ms}` entry per host call. An uncaught
+error adds `error: {code, message, fix, line}` and sets MCP `isError`. Oversized
+output sets `truncated` and includes a hint. Each run gets a fresh QuickJS
+runtime, a fixed Date with UTC as the local timezone, and seeded Math.random.
+
+Two scripts can run concurrently. Further scripts receive `BUSY` immediately.
+Direct MCP calls use separate workers. The 10 s request deadline starts when
+a script begins execution, and the reply reports `queue_wait_ms` separately.
+Other limits are 64 KiB of source, 2 s of JavaScript CPU time excluding tool
+calls, a 32 MiB heap, a 1 MiB stack, 200 host calls and a 32 KiB reply budget.

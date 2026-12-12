@@ -19,6 +19,7 @@ fn watched_encoding_change_removes_old_facts_and_recovers_on_a_valid_edit() {
             &model,
             Some(std::slice::from_ref(&path)),
             &|| Ok(()),
+            &|| Ok(()),
         )
         .unwrap()
     };

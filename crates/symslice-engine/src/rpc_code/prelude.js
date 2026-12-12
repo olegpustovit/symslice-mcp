@@ -27,13 +27,17 @@
     items,
     truncated: reply.data?.truncated === true || (reply.warnings ?? []).includes('TRUNCATED'),
     warnings: reply.warnings ?? [],
+    confidence: reply._meta?.confidence,
   });
-  api.callers = (ref) => {
-    const reply = invoke('callers', {ref});
-    const sites = Object.entries(reply.data?.files ?? {}).flatMap(([file, rows]) =>
+  const callSites = (files, ambiguous) => Object.entries(files ?? {}).flatMap(([file, rows]) =>
       rows.filter(row => row[2] === 'call' && row[3]).map(([line, column, , enclosing]) =>
-        ({file, line, column, ref: file + '::' + enclosing})));
-    return graph(reply, sites);
+        ({file, line, column, ref: file + '::' + enclosing, ambiguous})));
+  api.callers = (ref, {limit, scope} = {}) => {
+    const reply = invoke('callers', {ref, limit, scope});
+    return graph(reply, [
+      ...callSites(reply.data?.files, false),
+      ...callSites(reply.data?.ambiguous, true),
+    ]);
   };
   for (const kind of ['imports', 'importers']) {
     api[kind] = (path) => {

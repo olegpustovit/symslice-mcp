@@ -80,6 +80,40 @@ fn memory_bomb_hits_the_heap_limit() {
 }
 
 #[test]
+fn exhausted_heap_can_report_oom_without_allocating_an_error() {
+    let outcome = eval("const values = []; for (;;) values.push({value: values.length});");
+    assert_eq!(kind(&outcome), Some(Kind::Memory), "{outcome:?}");
+    assert_eq!(kind(&eval("throw null")), Some(Kind::Exception));
+}
+
+#[test]
+fn resolves_async_work_and_rejects_pending_promises() {
+    assert_eq!(eval("return (async () => (await 1) + 1)();").result, "2");
+    assert_eq!(
+        eval("const r = {}; queueMicrotask(() => r.done = 1); return r;").result,
+        r#"{"done":1}"#
+    );
+    assert_eq!(
+        kind(&eval("return new Promise(() => {});")),
+        Some(Kind::Async)
+    );
+    assert_eq!(
+        kind(&eval("return Promise.reject(new Error('rejected'));")),
+        Some(Kind::Exception)
+    );
+}
+
+#[test]
+fn stack_customization_is_disabled() {
+    let outcome = eval("Error.prepareStackTrace = () => 'custom'; throw new Error('test');");
+    assert_eq!(outcome.error.unwrap().line, Some(1));
+    assert_eq!(
+        eval("return typeof Error.prepareStackTrace;").result,
+        r#""undefined""#
+    );
+}
+
+#[test]
 fn deep_recursion_hits_the_stack_limit() {
     let outcome = eval("function f(n) { return f(n + 1) + 1; }\nreturn f(0);");
     let error = outcome.error.unwrap();
@@ -107,6 +141,33 @@ fn clock_and_random_are_deterministic() {
     assert_eq!(first, eval(source));
     assert!(first.result.starts_with("[1767225600000,1767225600000,0."));
     assert!(first.result.ends_with(r#""undefined"]"#));
+}
+
+#[test]
+fn local_dates_use_utc_under_non_utc_host_tz() {
+    const CHILD: &str = "SYMSLICE_QUICKJS_TZ_TEST";
+    if std::env::var_os(CHILD).is_some() {
+        let outcome = eval(
+            "return [new Date().getHours(), new Date().getTimezoneOffset(), new Date(2026,0,1).getTime(), Date.parse('2026-01-01T00:00:00')];",
+        );
+        assert_eq!(outcome.result, "[0,0,1767225600000,1767225600000]");
+        return;
+    }
+    let outcome = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "tests::local_dates_use_utc_under_non_utc_host_tz",
+        ])
+        .env(CHILD, "1")
+        .env("TZ", "EST5")
+        .output()
+        .unwrap();
+    assert!(
+        outcome.status.success(),
+        "{}",
+        String::from_utf8_lossy(&outcome.stdout)
+    );
+    assert!(String::from_utf8_lossy(&outcome.stdout).contains("1 passed"));
 }
 
 #[test]

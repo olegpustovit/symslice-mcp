@@ -2,6 +2,7 @@
 #include <string.h>
 #include <time.h>
 #include "../vendor/quickjs.h"
+extern bool symslice_qjs_is_oom(JSContext *ctx);
 #ifdef _WIN32
 #include <windows.h>
 #endif
@@ -98,13 +99,22 @@ static void report(JSContext *ctx, const symslice_qjs_host *host, JSValue value)
         JS_FreeValue(ctx, value);
         if (!JS_IsException(json)) {
             size_t len = 4;
-            const char *text = JS_IsUndefined(json) ? NULL : to_text(ctx, json, &len);
+            const char *text = JS_IsUndefined(json) ? "null" : JS_ToCStringLen(ctx, &len, json);
+            bool string = !JS_IsUndefined(json);
             JS_FreeValue(ctx, json);
-            host->finish(host->opaque, 0, text ? text : "null", text ? len : 4, NULL, 0, NULL, 0);
-            if (text)
-                JS_FreeCString(ctx, text);
-            return;
+            if (text) {
+                host->finish(host->opaque, 0, text, len, NULL, 0, NULL, 0);
+                if (string)
+                    JS_FreeCString(ctx, text);
+                return;
+            }
         }
+    }
+    if (symslice_qjs_is_oom(ctx)) {
+        JS_FreeValue(ctx, JS_GetException(ctx));
+        const char message[] = "The JavaScript runtime ran out of memory.";
+        host->finish(host->opaque, 3, "null", 4, message, sizeof(message) - 1, NULL, 0);
+        return;
     }
     JSValue error = JS_GetException(ctx);
     size_t message_len = 0, stack_len = 0, json_len = 0;
@@ -135,6 +145,33 @@ static void report(JSContext *ctx, const symslice_qjs_host *host, JSValue value)
         JS_FreeCString(ctx, stack);
     if (json)
         JS_FreeCString(ctx, json);
+}
+
+static void finish(JSContext *ctx, const symslice_qjs_host *host, JSValue value) {
+    JSRuntime *rt = JS_GetRuntime(ctx);
+    if (!JS_IsException(value)) {
+        for (int jobs = 0; JS_IsJobPending(rt) && jobs < 1024 && !host->interrupt(host->opaque); jobs++) {
+            JSContext *job_ctx;
+            if (JS_ExecutePendingJob(rt, &job_ctx) < 0) {
+                JS_FreeValue(ctx, value);
+                report(job_ctx, host, JS_EXCEPTION);
+                return;
+            }
+        }
+        JSPromiseStateEnum state = JS_PromiseState(ctx, value);
+        if (state == JS_PROMISE_PENDING || JS_IsJobPending(rt)) {
+            JS_FreeValue(ctx, value);
+            const char message[] = "The script left unfinished asynchronous work.";
+            host->finish(host->opaque, 4, "null", 4, message, sizeof(message) - 1, NULL, 0);
+            return;
+        }
+        if (state == JS_PROMISE_FULFILLED || state == JS_PROMISE_REJECTED) {
+            JSValue result = JS_PromiseResult(ctx, value);
+            JS_FreeValue(ctx, value);
+            value = state == JS_PROMISE_REJECTED ? JS_Throw(ctx, result) : result;
+        }
+    }
+    report(ctx, host, value);
 }
 
 // Both sources must be NUL-terminated (not counted in their lengths). Returns -1 if the
@@ -169,7 +206,7 @@ int symslice_qjs_run(const char *prelude, size_t prelude_len, const char *source
         JS_FreeValue(ctx, value);
         value = JS_Eval(ctx, source, source_len, "code.js", JS_EVAL_TYPE_GLOBAL);
     }
-    report(ctx, host, value);
+    finish(ctx, host, value);
     JS_FreeContext(ctx);
     JS_FreeRuntime(rt);
     return 0;

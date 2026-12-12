@@ -7,7 +7,7 @@ use std::io::{self, BufRead, Read, Write};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::{
-    Arc, Mutex,
+    Arc, Mutex, OnceLock,
     atomic::{AtomicBool, Ordering},
     mpsc,
 };
@@ -51,6 +51,7 @@ const PROTOCOLS: &[&str] = &["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-
 const ROOTS_ID: &str = "symslice-roots";
 const ROOTS_WAIT: Duration = Duration::from_secs(2);
 const EOF_DRAIN: Duration = Duration::from_millis(250);
+const CODE_WORKERS: usize = 2;
 const MAX_CALLS: usize = DISPATCH_CONCURRENCY * 5;
 const MAX_REPLY_BYTES: usize = 64 * 1024;
 #[cfg(not(test))]
@@ -62,7 +63,7 @@ const INSTRUCTIONS: &str = "Use Symslice instead of grep, find, sed and whole-fi
 pub(crate) struct Cancellation {
     stopped: AtomicBool,
     started: AtomicBool,
-    deadline: Option<Instant>,
+    deadline: OnceLock<Instant>,
 }
 
 impl Cancellation {
@@ -70,7 +71,7 @@ impl Cancellation {
         Self {
             stopped: AtomicBool::new(false),
             started: AtomicBool::new(false),
-            deadline,
+            deadline: deadline.map(OnceLock::from).unwrap_or_default(),
         }
     }
 
@@ -79,7 +80,11 @@ impl Cancellation {
     }
 
     fn stopped(&self) -> bool {
-        self.stopped.load(Ordering::Relaxed) || self.deadline.is_some_and(|t| t <= Instant::now())
+        self.stopped.load(Ordering::Relaxed) || self.deadline().is_some_and(|t| t <= Instant::now())
+    }
+
+    fn deadline(&self) -> Option<Instant> {
+        self.deadline.get().copied()
     }
 
     fn enter(self: &Arc<Self>) -> CancelScope {
@@ -115,7 +120,7 @@ pub(crate) fn scan_deadline_near() -> bool {
     CURRENT.with(|slot| {
         slot.borrow()
             .as_ref()
-            .and_then(|flag| flag.deadline)
+            .and_then(|flag| flag.deadline())
             .is_some_and(|deadline| {
                 deadline.saturating_duration_since(Instant::now()) <= Duration::from_millis(150)
             })
@@ -157,6 +162,7 @@ struct Active {
     id: Value,
     tool: String,
     budget_ms: u64,
+    received_at: Instant,
     remember_fresh: Option<bool>,
     cancel: Arc<Cancellation>,
     answered: bool,
@@ -165,8 +171,21 @@ struct Active {
 }
 
 impl Active {
+    fn report_queue_wait(&self, payload: &mut Value) {
+        if self.tool == "code.run"
+            && let Some(deadline) = self.cancel.deadline()
+        {
+            let started = deadline - Duration::from_millis(self.budget_ms);
+            payload["queue_wait_ms"] = json!(
+                started
+                    .saturating_duration_since(self.received_at)
+                    .as_millis()
+            );
+        }
+    }
+
     fn expire(&mut self, now: Instant) -> Option<Value> {
-        if !self.answered && self.cancel.deadline.is_some_and(|d| d <= now) {
+        if !self.answered && self.cancel.deadline().is_some_and(|d| d <= now) {
             self.cancel.stop();
             self.answered = true;
             if self.keyword && !self.cheap {
@@ -191,18 +210,17 @@ impl Active {
                     ),
                 ));
             }
-            Some(tool_result(
-                &self.id,
-                &tool_error(
-                    &self.tool,
-                    "TIMEOUT",
-                    format!(
-                        "handler '{}' exceeded {}ms timeout",
-                        self.tool, self.budget_ms
-                    ),
-                    json!({"budget_ms": self.budget_ms, "hint":"narrow the query and retry"}),
+            let mut payload = tool_error(
+                &self.tool,
+                "TIMEOUT",
+                format!(
+                    "handler '{}' exceeded {}ms timeout",
+                    self.tool, self.budget_ms
                 ),
-            ))
+                json!({"budget_ms": self.budget_ms, "hint":"narrow the query and retry"}),
+            );
+            self.report_queue_wait(&mut payload);
+            Some(tool_result(&self.id, &payload))
         } else {
             None
         }
@@ -213,6 +231,7 @@ enum Event {
     Input(Instant, Vec<u8>),
     OversizedInput(Value),
     Done(Value, Option<JobReply>),
+    CodeStarted,
     NeedsHeavy(Job),
     Eof,
     Io(io::Error),
@@ -247,6 +266,7 @@ pub fn serve(
     let (events_tx, events_rx) = mpsc::sync_channel(MAX_CALLS * 3);
     let (output_tx, output_rx) = mpsc::channel::<Output>();
     let (jobs_tx, jobs_rx) = mpsc::sync_channel::<Job>(MAX_CALLS);
+    let (code_tx, code_rx) = mpsc::sync_channel::<Job>(CODE_WORKERS);
     let (cheap_tx, cheap_rx) = mpsc::sync_channel::<Job>(MAX_CALLS);
     let (keyword_tx, keyword_rx) = mpsc::sync_channel::<Job>(MAX_CALLS);
     let input_tx = events_tx.clone();
@@ -340,6 +360,15 @@ pub fn serve(
         thread::available_parallelism().map_or(2, |cores| cores.get().clamp(2, 4));
     for (cheap, count, jobs) in [
         (false, 2, jobs_rx),
+        (
+            false,
+            if profile == ToolProfile::Code {
+                CODE_WORKERS
+            } else {
+                0
+            },
+            code_rx,
+        ),
         (true, DISPATCH_CONCURRENCY - 2, cheap_rx),
         (false, keyword_workers, keyword_rx),
     ] {
@@ -358,6 +387,15 @@ pub fn serve(
                     else {
                         break;
                     };
+                    if job.tool == "code.run" && job.profile == ToolProfile::Code {
+                        let _ = job
+                            .cancel
+                            .deadline
+                            .set(Instant::now() + Duration::from_millis(code::REQUEST_MS));
+                        if events.send(Event::CodeStarted).is_err() {
+                            break;
+                        }
+                    }
                     let event = match run_job(&svc, &job) {
                         Some(JobReply::NeedsHeavy) => Event::NeedsHeavy(job),
                         response => Event::Done(job.id, response),
@@ -375,6 +413,7 @@ pub fn serve(
         service: &service,
         output: output_tx,
         jobs: jobs_tx,
+        code_jobs: code_tx,
         cheap_jobs: cheap_tx,
         keyword_jobs: keyword_tx,
         explicit_root,
@@ -421,6 +460,7 @@ struct Session<'a> {
     service: &'a Arc<CodeService>,
     output: mpsc::Sender<Output>,
     jobs: mpsc::SyncSender<Job>,
+    code_jobs: mpsc::SyncSender<Job>,
     cheap_jobs: mpsc::SyncSender<Job>,
     keyword_jobs: mpsc::SyncSender<Job>,
     explicit_root: Option<PathBuf>,
@@ -455,7 +495,7 @@ impl Session<'_> {
                 .active
                 .values()
                 .filter(|call| !call.answered)
-                .filter_map(|call| call.cancel.deadline)
+                .filter_map(|call| call.cancel.deadline())
                 .chain(self.roots_by)
                 .chain(eof_deadline)
                 .min();
@@ -502,13 +542,16 @@ impl Session<'_> {
                             self.send(reply);
                         } else if let Some(response) = response {
                             let output = match response {
-                                JobReply::Tool(payload, sources) => Output::Tool {
-                                    id,
-                                    tool: call.tool,
-                                    remember_fresh: call.remember_fresh,
-                                    payload,
-                                    sources,
-                                },
+                                JobReply::Tool(mut payload, sources) => {
+                                    call.report_queue_wait(&mut payload);
+                                    Output::Tool {
+                                        id,
+                                        tool: call.tool,
+                                        remember_fresh: call.remember_fresh,
+                                        payload,
+                                        sources,
+                                    }
+                                }
                                 JobReply::Rpc(reply) => Output::Wire(reply),
                                 JobReply::NeedsHeavy => unreachable!(),
                             };
@@ -519,6 +562,7 @@ impl Session<'_> {
                 Event::OversizedInput(id) => {
                     self.send(rpc_error(&id, -32700, "MCP request exceeds 8 MiB"))
                 }
+                Event::CodeStarted => {}
                 Event::Eof => {
                     eof_deadline = Some(Instant::now() + EOF_DRAIN);
                     if self.roots_by.is_some() {
@@ -659,13 +703,11 @@ impl Session<'_> {
             ));
             return;
         };
-        if self.profile == ToolProfile::Code
-            && !self
-                .profile
-                .tools()
-                .iter()
-                .any(|entry| entry["name"] == tool)
-        {
+        let code_tool =
+            self.profile == ToolProfile::Code && matches!(tool, "code.run" | "describe");
+        let direct_tool = (self.profile == ToolProfile::Code || args.get("reply_cursor").is_some())
+            && tool_definitions().iter().any(|entry| entry["name"] == tool);
+        if self.profile == ToolProfile::Code && !code_tool && !direct_tool {
             self.send(tool_result(
                 id,
                 &code::failed(
@@ -682,8 +724,7 @@ impl Session<'_> {
             return;
         }
         if let Some(cursor) = args.get("reply_cursor")
-            && self.profile == ToolProfile::Direct
-            && tool_definitions().iter().any(|entry| entry["name"] == tool)
+            && direct_tool
         {
             let _ = self.output.send(Output::Continuation {
                 id: id.clone(),
@@ -693,7 +734,15 @@ impl Session<'_> {
             return;
         }
         let cheap = cheap_call(tool, &args);
-        if self.active.len() >= MAX_CALLS
+        let code_run = code_tool && tool == "code.run";
+        if (code_run
+            && self
+                .active
+                .values()
+                .filter(|call| call.tool == "code.run")
+                .count()
+                >= CODE_WORKERS)
+            || self.active.len() >= MAX_CALLS
             || (!cheap && self.active.values().filter(|call| !call.cheap).count() >= MAX_CALLS - 1)
         {
             self.send(tool_result(
@@ -702,13 +751,13 @@ impl Session<'_> {
             ));
             return;
         }
-        let budget_ms = if self.profile == ToolProfile::Code && tool == "code.run" {
+        let budget_ms = if code_run {
             code::REQUEST_MS
         } else {
             budget(tool, &args)
         };
         let cancel = Arc::new(Cancellation::new(
-            (budget_ms > 0).then(|| at + Duration::from_millis(budget_ms)),
+            (!code_run && budget_ms > 0).then(|| at + Duration::from_millis(budget_ms)),
         ));
         self.active.insert(
             key,
@@ -716,6 +765,7 @@ impl Session<'_> {
                 id: id.clone(),
                 tool: tool.into(),
                 budget_ms,
+                received_at: at,
                 remember_fresh: (tool == "read" || (tool == "outline" && args["view"] == "file"))
                     .then(|| {
                         args["fresh"] == true
@@ -731,7 +781,11 @@ impl Session<'_> {
             },
         );
         let job = Job {
-            profile: self.profile,
+            profile: if code_tool {
+                ToolProfile::Code
+            } else {
+                ToolProfile::Direct
+            },
             id: id.clone(),
             tool: tool.into(),
             args,
@@ -748,7 +802,9 @@ impl Session<'_> {
     }
 
     fn enqueue(&self, job: Job, cheap: bool) {
-        let queue = if cheap {
+        let queue = if job.profile == ToolProfile::Code && job.tool == "code.run" {
+            &self.code_jobs
+        } else if cheap {
             &self.cheap_jobs
         } else if keyword_search(&job.tool, &job.args) {
             &self.keyword_jobs
@@ -952,11 +1008,12 @@ fn tool_result(id: &Value, payload: &Value) -> Value {
 
 fn tool_error(tool: &str, code: &str, message: String, mut detail: Value) -> Value {
     if tool == "code.run" {
-        return code::failed(
-            code,
-            &message,
-            "Retry with a smaller script or less work per tool call.",
-        );
+        let hint = if code == "BUSY" {
+            "Retry when a script slot is available."
+        } else {
+            "Retry with a smaller script or less work per tool call."
+        };
+        return code::failed(code, &message, hint);
     }
     detail["tool"] = json!(tool);
     json!({"ok":false,"error":{"category":if code == "HANDLER_PANIC" {"internal"} else {"transient"},"code":code,"message":message,"detail":detail}})

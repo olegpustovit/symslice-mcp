@@ -621,8 +621,8 @@ fn detached_analysis_has_no_hidden_deadline() {
     let (tx, rx) = std::sync::mpsc::channel();
     let worker = thread::spawn(move || {
         super::run_background_analysis(Box::new(move || {
-            let bounded =
-                super::CURRENT.with(|p| p.borrow().as_ref().is_some_and(|c| c.deadline.is_some()));
+            let bounded = super::CURRENT
+                .with(|p| p.borrow().as_ref().is_some_and(|c| c.deadline().is_some()));
             tx.send(bounded).unwrap();
         }))
     });

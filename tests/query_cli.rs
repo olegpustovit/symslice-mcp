@@ -426,15 +426,168 @@ fn exhausted_refresh_budget_lists_stale_files_in_both_formats() {
         "def delayed_marker():\n    return 17\n",
     )
     .unwrap();
+    for i in 0..6 {
+        std::fs::write(
+            fixture.workspace.join(format!("new{i}.py")),
+            "def new(): pass
+",
+        )
+        .unwrap();
+    }
     let answer = fixture.search("greeting");
     assert_eq!(answer["stale"], true, "{answer}");
-    assert_eq!(answer["stale_files"], json!(["code.py"]));
+    assert_eq!(
+        answer["stale_files"],
+        json!([
+            "code.py", "new0.py", "new1.py", "new2.py", "new3.py", "new4.py", "new5.py"
+        ])
+    );
     let output = fixture.query(&["search", "greeting"]);
-    assert!(String::from_utf8_lossy(&output.stdout).contains("index stale (code.py)"));
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.contains(
+            "index stale (7 files remaining, including code.py, new0.py, new1.py, new2.py, new3.py)"
+        ),
+        "{stdout}"
+    );
+    assert!(!stdout.contains("new5.py"), "{stdout}");
     assert_eq!(store.index_generation().unwrap(), old);
     drop(writer);
     assert_declaration(
         &fixture.search("delayed_marker"),
         "code.py::delayed_marker#function",
     );
+}
+
+#[test]
+fn shell_reports_missing_results_without_changing_the_json_envelope() {
+    let fixture = Fixture::new();
+    for args in [
+        ["read", "code.py::absent"],
+        ["outline", "missing.py"],
+        ["refs", "absent"],
+    ] {
+        let output = fixture
+            .command(&fixture.cli)
+            .arg("--json")
+            .args(args)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(1), "{args:?}: {output:?}");
+        let answer: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(answer["ok"], true, "{answer}");
+    }
+    fixture.query(&["read", "code.py::absent", "code.py::greeting"]);
+    fixture.query(&["refs", "greeting"]);
+    fixture.query(&["refs", "entry"]);
+    fixture.query(&["refs", "entry", "--scope", "nested/**"]);
+    std::fs::remove_file(fixture.workspace.join("code.py")).unwrap();
+    let output = fixture
+        .command(&fixture.cli)
+        .args(["read", "code.py::greeting"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.contains("NOT_FOUND: Could not read 'code.py'"),
+        "{stdout}"
+    );
+}
+
+#[test]
+fn shell_validates_options_and_omits_safe_confidence() {
+    let fixture = Fixture::new();
+    for (args, message) in [
+        (&["search", ""][..], "non-empty query"),
+        (&["search", "   "][..], "non-empty query"),
+        (
+            &["search", "greeting", "--limit", "-1"][..],
+            "--limit requires a positive integer",
+        ),
+    ] {
+        let output = fixture.command(&fixture.cli).args(args).output().unwrap();
+        assert_eq!(output.status.code(), Some(2), "{output:?}");
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains(message),
+            "{output:?}"
+        );
+    }
+    let output = fixture.query(&["--json", "--json", "search", "greeting"]);
+    let answer: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(answer["ok"], true);
+    let output = fixture.query(&["search", "greeting"]);
+    assert!(!String::from_utf8_lossy(&output.stdout).contains("confidence=safe"));
+}
+
+#[test]
+fn bulk_shell_refresh_converges_with_same_size_edits_and_restored_mtimes() {
+    let fixture = Fixture::new();
+    for i in 0..300 {
+        std::fs::write(
+            fixture.workspace.join(format!("bulk{i:03}.py")),
+            "def before(): pass
+",
+        )
+        .unwrap();
+    }
+    fixture.search("greeting");
+    let store = fixture.store();
+    let generation = store.index_generation().unwrap().0;
+    for i in 0..300 {
+        let path = fixture.workspace.join(format!("bulk{i:03}.py"));
+        let modified = path.metadata().unwrap().modified().unwrap();
+        std::fs::write(
+            &path,
+            "def edited(): pass
+",
+        )
+        .unwrap();
+        std::fs::File::open(&path)
+            .unwrap()
+            .set_times(std::fs::FileTimes::new().set_modified(modified))
+            .unwrap();
+    }
+    let mut previous = 300;
+    for _ in 0..300 {
+        let answer = fixture.search("greeting");
+        let pending = answer["stale_files"].as_array().map_or(0, Vec::len);
+        assert!(pending < previous, "{previous} -> {pending}");
+        assert_eq!(store.symbols_named("edited").unwrap().len(), 300 - pending);
+        if pending == 0 {
+            break;
+        }
+        previous = pending;
+    }
+    assert_eq!(store.symbols_named("edited").unwrap().len(), 300);
+    assert!(store.index_generation().unwrap().0 > generation + 1);
+}
+
+#[test]
+fn shell_refresh_publishes_topology_changes_in_one_generation() {
+    let fixture = Fixture::new();
+    let branch = fixture.workspace.join("branch");
+    let parked = fixture.root.path().join("parked");
+    std::fs::create_dir(&branch).unwrap();
+    for i in 0..20 {
+        std::fs::write(
+            branch.join(format!("module{i}.py")),
+            "def branch_symbol(): pass
+",
+        )
+        .unwrap();
+    }
+    fixture.search("greeting");
+    let store = fixture.store();
+    let generation = store.index_generation().unwrap().0;
+    std::fs::rename(&branch, &parked).unwrap();
+    let answer = fixture.search("branch_symbol");
+    assert!(answer.get("stale").is_none(), "{answer}");
+    assert!(store.symbols_named("branch_symbol").unwrap().is_empty());
+    assert_eq!(store.index_generation().unwrap().0, generation + 1);
+    std::fs::rename(&parked, &branch).unwrap();
+    let answer = fixture.search("branch_symbol");
+    assert!(answer.get("stale").is_none(), "{answer}");
+    assert_eq!(store.symbols_named("branch_symbol").unwrap().len(), 20);
+    assert_eq!(store.index_generation().unwrap().0, generation + 2);
 }

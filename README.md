@@ -163,7 +163,9 @@ symslice impact django/db/models/query.py::QuerySet --rename ResultSet
 symslice health hotspots
 ```
 
-Use `--json` for the MCP envelope. The first call builds the shared index. Subsequent calls give the edit check and shared index refresh a 250 ms budget. When the check or refresh cannot finish, the answer warns that its index may be stale and lists any paths found to have changed (`stale` and `stale_files` in JSON). A running MCP server also watches the checkout for edits. See the [agent snippet](docs/agent-snippet.md) for `AGENTS.md` or `CLAUDE.md`.
+Use `--json` for the MCP envelope. The first call builds the shared index. Subsequent calls start refresh batches within a 250 ms budget. A batch that starts can finish and commit, and changes that require rebuilding the import graph publish in one transaction. If files remain, the next call continues refreshing. Text output gives the remaining count, and JSON includes `stale` and `stale_files`. A running MCP server also watches the checkout for edits. See the [agent snippet](docs/agent-snippet.md) for `AGENTS.md` or `CLAUDE.md`.
+
+The CLI exits `1` when a requested ref cannot be found and the query returns no result. Invalid arguments, including an empty search query, exit `2`.
 
 ## Update or uninstall
 

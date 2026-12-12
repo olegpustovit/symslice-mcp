@@ -6,12 +6,16 @@ use serde_json::{Value, json};
 
 use super::tool_definitions;
 
+#[cfg(test)]
+#[path = "graph_tests.rs"]
+mod graph_tests;
+
 const GRAPH: &[(&str, &str, &str, &str)] = &[
     (
         "callers",
         "ref",
-        "{file: string; line: number; column: number | null; ref: string}",
-        "Resolved call sites with their enclosing symbol refs.",
+        "{file: string; line: number; column: number | null; ref: string; ambiguous: boolean}",
+        "Call sites with enclosing symbol refs and an ambiguity flag.",
     ),
     (
         "callees",
@@ -75,7 +79,7 @@ fn index() -> String {
     let mut text = String::from(concat!(
         "declare namespace symslice {\n",
         "  type ToolReply = {ok: true; data?: unknown};\n",
-        "  type GraphResult = {items: unknown[]; truncated: boolean; warnings: string[]};\n",
+        "  type GraphResult = {items: unknown[]; truncated: boolean; warnings: string[]; confidence?: string};\n",
     ));
     for tool in tool_definitions() {
         let name = tool["name"].as_str().unwrap_or_default();
@@ -93,9 +97,10 @@ fn index() -> String {
         );
     }
     for (name, arg, _, description) in GRAPH {
+        let (options, extra) = graph_details(name);
         let _ = writeln!(
             text,
-            "  function {name}({arg}: string): GraphResult; // {description}"
+            "  function {name}({arg}: string{options}): GraphResult{extra}; // {description}"
         );
     }
     text.push_str("  const refs: typeof references;\n  function call(name: string, args?: object): ToolReply; // Dispatch by name\n}\n");
@@ -125,18 +130,14 @@ fn declarations(names: &[&str]) -> String {
     }
     if GRAPH.iter().any(|g| names.contains(&g.0)) {
         text.push_str(
-            "  type GraphResult<T> = {items: T[]; truncated: boolean; warnings: string[]};\n",
+            "  type GraphResult<T> = {items: T[]; truncated: boolean; warnings: string[]; confidence?: string};\n",
         );
         for (name, arg, ty, description) in GRAPH {
             if names.contains(name) {
-                let extra = if *name == "callees" {
-                    " & {unresolved: number}"
-                } else {
-                    ""
-                };
+                let (options, extra) = graph_details(name);
                 let _ = writeln!(
                     text,
-                    "  // {description}\n  function {name}({arg}: string): GraphResult<{ty}>{extra};"
+                    "  // {description}\n  function {name}({arg}: string{options}): GraphResult<{ty}>{extra};"
                 );
             }
         }
@@ -146,6 +147,14 @@ fn declarations(names: &[&str]) -> String {
     }
     text.push_str("}\n");
     text
+}
+
+fn graph_details(name: &str) -> (&'static str, &'static str) {
+    match name {
+        "callers" => (", options?: {limit?: number; scope?: string}", ""),
+        "callees" => ("", " & {unresolved: number}"),
+        _ => ("", ""),
+    }
 }
 
 fn tool_declaration(text: &mut String, name: &str, tool: &Value) {
@@ -219,7 +228,7 @@ fn tool_details(name: &str) -> (&'static [&'static str], &'static str) {
         ),
         "references" => (
             &["limit?: number", "scope?: string", "include_weak?: boolean"],
-            "{identifier?: string; files?: Record<string, [line: number, column: number | null, kind: string, enclosing?: string][]>; imports?: Record<string, string[]>; importers?: Record<string, string[]>; truncated?: boolean}",
+            "{identifier?: string; files?: Record<string, [line: number, column: number | null, kind: string, enclosing?: string][]>; ambiguous?: Record<string, [line: number, column: number | null, kind: string, enclosing?: string][]>; imports?: Record<string, string[]>; importers?: Record<string, string[]>; truncated?: boolean}",
         ),
         "impact" => (
             &["limit?: number", "scope?: string", "max_tokens?: number"],

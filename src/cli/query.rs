@@ -33,7 +33,10 @@ pub(super) fn run() -> i32 {
 
 fn run_query() -> anyhow::Result<bool> {
     let mut args: Vec<OsString> = std::env::args_os().skip(1).collect();
-    let envelope = take_flag(&mut args, "--json");
+    let mut envelope = false;
+    while take_flag(&mut args, "--json") {
+        envelope = true;
+    }
     if matches!(
         args.first().and_then(|arg| arg.to_str()),
         Some("--version" | "-V")
@@ -60,7 +63,31 @@ fn run_query() -> anyhow::Result<bool> {
         stdout.write_all(rendered.as_bytes())?;
     }
     stdout.flush()?;
-    Ok(answer["ok"] == true)
+    Ok(answer["ok"] == true && !no_result(tool, &arguments, &answer))
+}
+
+fn no_result(tool: &str, args: &Value, answer: &Value) -> bool {
+    let data = &answer["data"];
+    match tool {
+        "read" => {
+            data["missing"].is_string()
+                && !data["items"]
+                    .as_array()
+                    .is_some_and(|items| items.iter().any(|item| item["code"].is_null()))
+        }
+        "references" if args["scope"].is_null() => ["files", "ambiguous", "weak"]
+            .iter()
+            .all(|key| data[key].as_object().is_none_or(serde_json::Map::is_empty)),
+        "outline" => {
+            !data["error"].is_null()
+                || answer["warnings"].as_array().is_some_and(|warnings| {
+                    warnings
+                        .iter()
+                        .any(|w| w == "NOT_INDEXED_PATH" || w["code"] == "NOT_INDEXED_PATH")
+                })
+        }
+        _ => false,
+    }
 }
 
 fn parse(command: &str, mut args: Vec<OsString>) -> anyhow::Result<(&str, Value)> {
@@ -74,7 +101,22 @@ fn parse(command: &str, mut args: Vec<OsString>) -> anyhow::Result<(&str, Value)
         _ => anyhow::bail!("unknown command {command:?}. Use --help for usage."),
     };
     for key in options {
-        if let Some(value) = option_string(&mut args, &format!("--{key}"))? {
+        let name = format!("--{key}");
+        if matches!(*key, "limit" | "top-n")
+            && args
+                .iter()
+                .take_while(|arg| *arg != "--")
+                .zip(args.iter().skip(1))
+                .any(|(arg, value)| {
+                    arg == name.as_str()
+                        && value
+                            .to_str()
+                            .is_some_and(|s| s.starts_with('-') && s.parse::<i128>().is_ok())
+                })
+        {
+            anyhow::bail!("{name} requires a positive integer");
+        }
+        if let Some(value) = option_string(&mut args, &name)? {
             match *key {
                 "limit" | "top-n" => {
                     let n = value.parse::<usize>().ok().filter(|n| *n > 0);
@@ -105,7 +147,13 @@ fn parse(command: &str, mut args: Vec<OsString>) -> anyhow::Result<(&str, Value)
         positionals.push(arg);
     }
     match (command, positionals.as_slice()) {
-        ("search", [query]) => arguments["query"] = json!(query),
+        ("search", [query]) => {
+            anyhow::ensure!(
+                !query.trim().is_empty(),
+                "search requires a non-empty query"
+            );
+            arguments["query"] = json!(query);
+        }
         ("outline", []) if repo => arguments["view"] = json!("repo"),
         ("outline", [path]) if !repo => arguments["path"] = json!(path),
         ("read", [_, ..]) => arguments["refs"] = json!(positionals),

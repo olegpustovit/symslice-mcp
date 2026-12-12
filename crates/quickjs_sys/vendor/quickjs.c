@@ -370,6 +370,8 @@ struct JSRuntime {
     uintptr_t stack_limit; /* lower stack limit */
 
     JSValue current_exception;
+    /* Symslice: distinguish an allocation-free OOM exception from user-thrown null. */
+    bool symslice_oom;
     /* true if inside an out of memory error, to avoid recursing */
     bool in_out_of_memory;
     /* true if inside build_backtrace, to avoid recursing */
@@ -8004,7 +8006,14 @@ JSValue JS_Throw(JSContext *ctx, JSValue obj)
     JSRuntime *rt = ctx->rt;
     JS_FreeValue(ctx, rt->current_exception);
     rt->current_exception = obj;
+    rt->symslice_oom = false;
     return JS_EXCEPTION;
+}
+
+/* Symslice: the allocation-free fallback for an error that could not be allocated. */
+bool symslice_qjs_is_oom(JSContext *ctx)
+{
+    return ctx->rt->symslice_oom;
 }
 
 /* return the pending exception (cannot be called twice). */
@@ -8014,6 +8023,7 @@ JSValue JS_GetException(JSContext *ctx)
     JSRuntime *rt = ctx->rt;
     val = rt->current_exception;
     rt->current_exception = JS_UNINITIALIZED;
+    rt->symslice_oom = false;
     return val;
 }
 
@@ -8451,7 +8461,9 @@ JS_ThrowError2(JSContext *ctx, JSErrorEnum error_num, bool add_backtrace,
     obj = JS_MakeError(ctx, error_num, add_backtrace, fmt, ap);
     if (unlikely(JS_IsException(obj))) {
         /* out of memory: throw JS_NULL to avoid recursing */
-        obj = JS_NULL;
+        JS_Throw(ctx, JS_NULL);
+        ctx->rt->symslice_oom = true;
+        return JS_EXCEPTION;
     }
     return JS_Throw(ctx, obj);
 }
@@ -49198,7 +49210,11 @@ static const JSCFunctionListEntry js_math_obj[] = {
 /* OS dependent. d = argv[0] is in ms from 1970. Return the difference
    between UTC time and local time 'd' in minutes */
 static int getTimezoneOffset(int64_t time) {
-#if defined(_WIN32)
+#if defined(SYMSLICE_QUICKJS_UTC)
+    /* Sandbox local dates use UTC regardless of the host or process environment. */
+    (void)time;
+    return 0;
+#elif defined(_WIN32)
     DWORD r;
     TIME_ZONE_INFORMATION t;
     r = GetTimeZoneInformation(&t);

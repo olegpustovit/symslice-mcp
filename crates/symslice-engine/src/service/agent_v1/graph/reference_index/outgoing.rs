@@ -60,5 +60,12 @@ pub(crate) fn callees(store: &IndexStore, symbol: &SymbolRecord) -> anyhow::Resu
     .into_iter()
     .filter_map(|(included, warning)| included.then_some(warning))
     .collect();
-    Ok(json!({"items":items,"truncated":truncated,"warnings":warnings,"unresolved":unresolved}))
+    let confidence = if warnings.is_empty() {
+        "safe"
+    } else {
+        "partial"
+    };
+    Ok(
+        json!({"items":items,"truncated":truncated,"warnings":warnings,"confidence":confidence,"unresolved":unresolved}),
+    )
 }

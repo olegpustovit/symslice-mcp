@@ -41,6 +41,8 @@ pub enum Kind {
     Memory,
     /// The stack limit was reached.
     Stack,
+    /// The script returned a promise or scheduled an asynchronous job.
+    Async,
     /// The host-call budget ran out.
     Calls,
     /// The source exceeds its limit.
@@ -81,6 +83,7 @@ pub struct Outcome {
 const BUILTINS: &str = r#"(() => {
   const g = globalThis, log = g.__log, D = g.Date, T = 1767225600000;
   delete g.__log;
+  Object.defineProperty(Error, "prepareStackTrace", { value: undefined, writable: false, configurable: false });
   const show = (v) => {
     if (typeof v === "string") return v;
     if (v instanceof Error) return String(v);
@@ -252,8 +255,10 @@ pub fn run(
         Kind::Timeout
     } else if state.calls_exceeded && message.contains("call limit") {
         Kind::Calls
-    } else if message.contains("out of memory") {
+    } else if code == 3 || message.contains("out of memory") {
         Kind::Memory
+    } else if code == 4 {
+        Kind::Async
     } else if message.contains("call stack size exceeded") || message.contains("stack overflow") {
         Kind::Stack
     } else {
