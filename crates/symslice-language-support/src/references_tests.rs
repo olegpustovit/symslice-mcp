@@ -190,8 +190,8 @@ fn go_receivers_take_their_declared_types() {
             (7, "Other"),
             (9, "Value"),
             (11, "List"),
-            (13, "Set"),
-            (15, "NewTree()"),
+            (13, "make()"),
+            (15, ""),
         ]
     );
 }

@@ -98,6 +98,8 @@ pub mod ref_flags {
     pub const RUST_SCOPED_CALL: u32 = 2048;
     /// A receiver constructed with `Type::new` or an impl record proving its return type.
     pub const RUST_CONSTRUCTED: u32 = 4096;
+    /// A Go selector with receiver type evidence or an unresolved value operand.
+    pub const GO_RECEIVER: u32 = 8192;
     /// Internal evidence records identifying the owner of indexed impl functions.
     pub const RUST_IMPL_PREFIX: &str = "@rust-impl:";
     /// Internal evidence records for explicit Rust public use bindings.

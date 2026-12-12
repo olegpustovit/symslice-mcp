@@ -27,6 +27,7 @@ pub(crate) fn callees(store: &IndexStore, symbol: &SymbolRecord) -> anyhow::Resu
             targets: &targets,
             cache: FxHashMap::default(),
             python: super::python::PythonClasses::default(),
+            go: super::go::GoFacts::default(),
             reach: definitions
                 .iter()
                 .map(|def| std::iter::once(def.file_path.clone()).collect())

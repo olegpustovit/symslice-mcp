@@ -12,7 +12,7 @@ impl Resolver<'_> {
         let Some(owner) = row
             .qualifier
             .as_deref()
-            .and_then(|path| owner_key(file, path))
+            .and_then(|path| receiver_key(file, path))
         else {
             return Ok(ambiguous);
         };
@@ -33,20 +33,37 @@ impl Resolver<'_> {
     }
 
     fn rust_target(&self, owner: &str, mode: u32) -> anyhow::Result<Option<String>> {
-        let Some(owner) = self.rust_reexport_owner(owner)? else {
+        let mut parts = owner.split('|');
+        let Some(mut owner) = self.rust_reexport_owner(parts.next().unwrap_or(""))? else {
             return Ok(None);
         };
-        if mode == ref_flags::RUST_CONSTRUCTED {
-            let constructors = self.rust_impls(&owner, "new")?;
+        if mode & ref_flags::RUST_CONSTRUCTED != 0 {
+            let constructors = self.rust_impls(&owner, "new", None)?;
             if !matches!(constructors.as_slice(), [new] if new.flags & ref_flags::RUST_CONSTRUCTED != 0)
             {
                 return Ok(None);
             }
         }
-        let implementations = self.rust_impls(&owner, self.name)?;
+        let mut explicit_trait = None;
+        for part in parts {
+            if let Some(path) = part.strip_prefix('@') {
+                explicit_trait = self.rust_reexport_owner(path)?;
+                if explicit_trait.is_none() {
+                    return Ok(None);
+                }
+            } else {
+                let Some(field_type) = self.rust_field_type(&owner, part)? else {
+                    return Ok(None);
+                };
+                owner = field_type;
+            }
+        }
+        let implementations = self.rust_impls(&owner, self.name, explicit_trait.as_deref())?;
         match implementations.as_slice() {
             [only] => return Ok(only.enclosing.clone()),
-            [] if mode == ref_flags::RUST_SCOPED_CALL => {}
+            [] if mode == ref_flags::RUST_SCOPED_CALL
+                && explicit_trait.is_none()
+                && !owner.starts_with('@') => {}
             _ => return Ok(None),
         }
         let mut functions = self.definitions.iter().filter(|def| {
@@ -70,42 +87,116 @@ impl Resolver<'_> {
         }
     }
 
+    fn rust_field_type(&self, owner: &str, name: &str) -> anyhow::Result<Option<String>> {
+        let rows = self
+            .store
+            .references_named(&format!("@rust-field:{name}"))?;
+        let mut fields = rows.iter().filter(|(file, row)| {
+            row.qualifier
+                .as_deref()
+                .and_then(|path| owner_key(file, path))
+                .as_deref()
+                == Some(owner)
+        });
+        let (Some((file, row)), None) = (fields.next(), fields.next()) else {
+            return Ok(None);
+        };
+        let Some(path) = row
+            .specifier
+            .as_deref()
+            .and_then(|path| receiver_key(file, path))
+        else {
+            return Ok(None);
+        };
+        self.rust_reexport_owner(&path)
+    }
+
     fn rust_reexport_owner(&self, initial: &str) -> anyhow::Result<Option<String>> {
+        let (marker, initial) = initial
+            .strip_prefix('@')
+            .map_or(("", initial), |path| ("@", path));
         let mut owner = initial.to_owned();
         for _ in 0..8 {
-            let name = owner.rsplit([':', '/']).next().unwrap_or("");
-            let rows = self
-                .store
-                .references_named(&format!("{}{name}", ref_flags::RUST_REEXPORT_PREFIX))?;
-            let mut destinations = rows.iter().filter_map(|(file, row)| {
-                (owner_key(file, row.specifier.as_deref()?).as_deref() == Some(owner.as_str()))
-                    .then(|| owner_key(file, row.qualifier.as_deref()?))
-                    .flatten()
-            });
-            let Some(destination) = destinations.next() else {
-                return Ok(Some(owner));
-            };
-            if destinations.any(|other| other != destination) || destination == owner {
-                return Ok(None);
+            let mut prefix = owner.as_str();
+            loop {
+                let name = prefix.rsplit([':', '/']).next().unwrap_or("");
+                let rows = self
+                    .store
+                    .references_named(&format!("{}{name}", ref_flags::RUST_REEXPORT_PREFIX))?;
+                let mut destinations = rows.iter().filter_map(|(file, row)| {
+                    (owner_key(file, row.specifier.as_deref()?).as_deref() == Some(prefix))
+                        .then(|| owner_key(file, row.qualifier.as_deref()?))
+                        .flatten()
+                });
+                if let Some(destination) = destinations.next() {
+                    if destinations.any(|other| other != destination) || destination == prefix {
+                        return Ok(None);
+                    }
+                    owner = format!("{destination}{}", &owner[prefix.len()..]);
+                    break;
+                }
+                let Some((parent, _)) = prefix.rsplit_once("::") else {
+                    return Ok(Some(format!("{marker}{owner}")));
+                };
+                prefix = parent;
             }
-            owner = destination;
         }
         Ok(None)
     }
 
-    fn rust_impls(&self, owner: &str, name: &str) -> anyhow::Result<Vec<StoredReference>> {
+    fn rust_impls(
+        &self,
+        owner: &str,
+        name: &str,
+        trait_path: Option<&str>,
+    ) -> anyhow::Result<Vec<StoredReference>> {
         let rows = self
             .store
             .references_named(&format!("{}{name}", ref_flags::RUST_IMPL_PREFIX))?;
-        Ok(rows
-            .into_iter()
-            .filter_map(|(file, row)| {
-                (row.enclosing.is_some()
-                    && owner_key(&file, row.qualifier.as_deref()?).as_deref() == Some(owner))
-                .then_some(row)
-            })
-            .collect())
+        let mut matches = Vec::new();
+        for (file, row) in rows {
+            if row.enclosing.is_none()
+                || row
+                    .qualifier
+                    .as_deref()
+                    .and_then(|path| receiver_key(&file, path))
+                    .as_deref()
+                    != Some(owner)
+            {
+                continue;
+            }
+            if let Some(trait_path) = trait_path {
+                let Some(candidate) = row.specifier.as_deref().and_then(|ty| owner_key(&file, ty))
+                else {
+                    continue;
+                };
+                if self.rust_reexport_owner(&candidate)?.as_deref() != Some(trait_path) {
+                    continue;
+                }
+            }
+            matches.push(row);
+        }
+        Ok(matches)
     }
+}
+
+fn receiver_key(file: &str, path: &str) -> Option<String> {
+    let (marker, path) = path
+        .strip_prefix('@')
+        .map_or(("", path), |path| ("@", path));
+    let mut parts = path.split('|');
+    let owner = owner_key(file, parts.next()?)?;
+    let mut key = format!("{marker}{owner}");
+    for part in parts {
+        key.push('|');
+        if let Some(trait_path) = part.strip_prefix('@') {
+            key.push('@');
+            key.push_str(&owner_key(file, trait_path)?);
+        } else {
+            key.push_str(part);
+        }
+    }
+    Some(key)
 }
 
 // Rust source modules use either foo.rs or foo/mod.rs. Keep the source root

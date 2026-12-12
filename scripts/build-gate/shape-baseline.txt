@@ -1,4 +1,7 @@
 fn apply_vendor_penalty<F>(
+fn bound<T: Left>(value: &T) { value.adjust(); }
+fn clause<T>(value: &T) where T: Left { value.adjust(); }
+fn competing<T: Left + Right>(value: &T) { value.adjust(); }
 fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error>
 fn iter_string_literal_identifiers(source: &str) -> impl Iterator<Item = &str>
 fn ledger_success_meta<T: serde::Serialize>(
@@ -33,6 +36,7 @@ pub fn register<F>(&mut self, factory: F)
 pub fn resolve_specifier<L: Language + ?Sized>(
 pub fn rrf<I, J>(lexical: I, dense: J) -> Vec<(String, f64)>
 pub fn scopes(&self) -> impl Iterator<Item = &'a str>
+pub fn select<T>() {}
 pub fn stale_paths<F>(
 pub fn success<T: serde::Serialize>(
 pub fn walk_files(dir: &Path) -> impl Iterator<Item = PathBuf>

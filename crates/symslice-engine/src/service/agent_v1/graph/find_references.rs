@@ -139,6 +139,56 @@ fn group(
     Ok(grouped)
 }
 
+fn truncate_resolved_by_file(rows: &mut Vec<Value>, limit: usize) {
+    let mut files = std::collections::HashSet::new();
+    let mut first = Vec::new();
+    let mut repeated = Vec::new();
+    for (index, row) in rows.iter().enumerate() {
+        // A definition should not displace a reference in the same file.
+        let key = (row["file"].as_str(), row["kind"] == "definition");
+        if files.insert(key) {
+            first.push(index);
+            if first.len() == limit {
+                break;
+            }
+        } else if repeated.len() < limit {
+            repeated.push(index);
+        }
+    }
+    first.extend(repeated.into_iter().take(limit - first.len()));
+    first.sort_unstable();
+    let mut keep = first.into_iter().peekable();
+    let mut index = 0;
+    rows.retain(|_| {
+        let selected = keep.next_if_eq(&index).is_some();
+        index += 1;
+        selected
+    });
+}
+
+#[cfg(test)]
+mod truncation_tests {
+    use super::*;
+
+    #[test]
+    fn default_reference_limit_preserves_definition_and_file_coverage() {
+        let rows = vec![
+            json!({"file": "a.go", "line": 1, "kind": "definition"}),
+            json!({"file": "a.go", "line": 2, "kind": "reference"}),
+            json!({"file": "a.go", "line": 3, "kind": "reference"}),
+            json!({"file": "z.go", "line": 4, "kind": "reference"}),
+            json!({"file": "z.go", "line": 5, "kind": "reference"}),
+        ];
+        let mut capped = rows.clone();
+        truncate_resolved_by_file(&mut capped, 3);
+        assert_eq!(capped, [rows[0].clone(), rows[1].clone(), rows[3].clone()]);
+
+        let mut capped = rows.clone();
+        truncate_resolved_by_file(&mut capped, 4);
+        assert_eq!(capped, rows[..4]);
+    }
+}
+
 /// Calling symbols per file, from resolved records' enclosing symbols.
 fn callers(resolution: &Resolution, filter: &RefFilter<'_>) -> anyhow::Result<Value> {
     let mut per_file: std::collections::BTreeMap<&str, Vec<&str>> = Default::default();
@@ -322,8 +372,13 @@ impl CodeService {
         } = group(&resolution, &filter, true)?;
         let totals = (resolved.len(), ambiguous.len(), lexical.len());
         let limit = args.limit.unwrap_or(50).clamp(1, 500);
+        let diversify =
+            resolution.targets.len() == 1 && args.limit.is_none() && resolved.len() > limit;
+        if diversify {
+            truncate_resolved_by_file(&mut resolved, limit);
+        }
         let mut remaining = limit;
-        let mut truncated = false;
+        let mut truncated = diversify;
         for rows in [&mut resolved, &mut ambiguous, &mut lexical] {
             if rows.len() > remaining {
                 rows.truncate(remaining);

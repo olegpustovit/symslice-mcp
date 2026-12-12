@@ -8,6 +8,7 @@ use tree_sitter::Node;
 
 use crate::ImportEdge;
 use crate::traits::Language;
+mod go;
 mod python;
 mod rust;
 
@@ -197,7 +198,11 @@ fn records(
         symbols: ordered,
         next_symbol: 0,
         open: Vec::new(),
-        bindings: import_bindings(language, imports),
+        bindings: if language.id() == crate::GO {
+            FxHashMap::default()
+        } else {
+            import_bindings(language, imports)
+        },
         rust: language.id() == crate::RUST,
         go: language.id() == crate::GO,
         locals: FxHashSet::default(),
@@ -217,6 +222,9 @@ fn records(
         }
         walk.alias(node);
         walk.wildcard(node);
+        if walk.go {
+            walk.go_facts(node, &up);
+        }
         if walk.rust && node.kind() == "use_declaration" {
             for row in rust::reexports(&walk, node, &up) {
                 walk.rows.push((row, None));
@@ -366,7 +374,13 @@ impl<'a> Walk<'a> {
         let short = text.len() < 2 && !self.bindings.contains_key(text);
         let binding = is_binding(node, up);
         if binding {
-            // Before the definition check: Go parameters are declarations too.
+            if self.go {
+                self.go_binding(node, up);
+                if let Some(scope) = scope {
+                    self.locals.insert((scope, text.to_owned()));
+                }
+                return;
+            }
             let key = (scope.unwrap_or(usize::MAX), text.to_owned());
             match self.assigned_type(node, up) {
                 Some(name) => self.types.insert(
@@ -385,7 +399,7 @@ impl<'a> Walk<'a> {
                 ),
                 None => self.types.remove(&key),
             };
-            if (self.go || short || !self.is_definition(node, parent, text))
+            if (short || !self.is_definition(node, parent, text))
                 && let Some(scope) = scope
             {
                 self.locals.insert((scope, text.to_owned()));
@@ -506,12 +520,13 @@ impl<'a> Walk<'a> {
         if self.rust {
             rust::call(self, node, up, &mut row);
         }
+        if self.go && row.flags & ref_flags::MEMBER != 0 {
+            self.go_member(node, up, &mut row);
+        }
         self.rows.push((row, scope));
     }
 
-    /// The type a binding gets: `t = Template(...)`, `let t = Template::new(..)`,
-    /// `const t = new Template()`; Go `func (f *FlagSet)`, `g(f *FlagSet)`,
-    /// `var x T`, `x := &T{}`, `x := NewT(..)`.
+    /// The type inferred from a constructor or declared by a Python parameter.
     fn assigned_type(&self, node: Node<'_>, up: &[Node<'_>]) -> Option<String> {
         let parent = *up.last()?;
         let (target, value) = match parent.kind() {
@@ -521,19 +536,6 @@ impl<'a> Walk<'a> {
             "typed_parameter" | "typed_default_parameter" => {
                 let ty = self.text(parent.child_by_field_name("type")?);
                 return python::plain_path(ty).then(|| ty.to_owned());
-            }
-            "parameter_declaration" | "var_spec" => {
-                if let Some(ty) = parent.child_by_field_name("type") {
-                    return type_name(self.text(ty)).map(str::to_owned);
-                }
-                return self.listed_type(node, parent, parent, "value");
-            }
-            "expression_list" => {
-                let declaration = *up.get(up.len().checked_sub(2)?)?;
-                if declaration.kind() != "short_var_declaration" {
-                    return None;
-                }
-                return self.listed_type(node, parent, declaration, "right");
             }
             _ => return None,
         };
@@ -545,42 +547,6 @@ impl<'a> Walk<'a> {
             return self.python_constructor(value).map(str::to_owned);
         }
         constructor_type(self.text(value)).map(str::to_owned)
-    }
-
-    /// Go `x, y := a, b` and `var x, y = a, b`: the type of the value at the
-    /// name's position.
-    fn listed_type(
-        &self,
-        node: Node<'_>,
-        names: Node<'_>,
-        declaration: Node<'_>,
-        field: &str,
-    ) -> Option<String> {
-        let position = names
-            .named_children(&mut names.walk())
-            .filter(|name| name.kind() == node.kind())
-            .position(|name| name.id() == node.id())?;
-        let mut value = declaration
-            .child_by_field_name(field)?
-            .named_child(u32::try_from(position).ok()?)?;
-        if value.kind() == "unary_expression" {
-            value = value.child_by_field_name("operand")?;
-        }
-        match value.kind() {
-            "composite_literal" => {
-                type_name(self.text(value.child_by_field_name("type")?)).map(str::to_owned)
-            }
-            "call_expression" => {
-                let callee = last_segment(self.text(value.child_by_field_name("function")?));
-                // A callee in this file gives its result type now; one elsewhere
-                // is looked up at query time (`NewT()`).
-                match self.symbols.iter().find(|(_, _, s)| s.name == callee) {
-                    Some((_, _, symbol)) => result_type(&symbol.signature).map(str::to_owned),
-                    None => Some(format!("{callee}()")),
-                }
-            }
-            _ => None,
-        }
     }
 
     /// `from m import *` (Python) and `export * from "m"` (JS/TS) re-export
@@ -633,6 +599,7 @@ impl<'a> Walk<'a> {
         named
             || kind == "function_declarator" && is_field("declarator")
             || (is_field("name") || is_field("pattern"))
+                && !(self.rust && matches!(kind, "scoped_identifier" | "field_expression"))
                 && self.open.iter().any(|&index| {
                     let (start, end, symbol) = self.symbols[index];
                     symbol.name == text && start <= node.start_byte() && node.end_byte() <= end

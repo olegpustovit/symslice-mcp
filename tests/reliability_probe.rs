@@ -21,6 +21,8 @@ use serde_json::{Value, json};
 use symslice_engine::config::AppConfig;
 use symslice_engine::service::CodeService;
 use tempfile::tempdir;
+#[path = "reliability_probe/go_references.rs"]
+mod go_references;
 #[path = "reliability_probe/rust_references.rs"]
 mod rust_references;
 

@@ -26,7 +26,7 @@ pub fn measure() {}
             ),
             (
                 "src/re_exports.rs",
-                "pub use crate::{shape::{Size as PublicSize}};",
+                "pub use crate::{other::Size as OtherSize, shape::{Size as PublicSize}};",
             ),
             (
                 "src/callers.rs",
@@ -63,6 +63,7 @@ pub fn measure() {}
                     "    crate::re_exports::PublicSize::measure(&Alias::new());\n",
                     "}
 ",
+                    "fn measure(value: &Alias) { value.measure(); }\n",
                 ),
             ),
         ],
@@ -82,6 +83,7 @@ pub fn measure() {}
             ("src/callers.rs", 9),
             ("src/callers.rs", 11),
             ("src/callers.rs", 16),
+            ("src/callers.rs", 18),
         ]),
         "{shape}"
     );
@@ -152,4 +154,114 @@ fn rust_competing_traits_and_constructors_with_other_return_types_stay_weak() {
         assert!(reference_rows(&response, "files").is_empty(), "{response}");
         assert_eq!(response["data"]["ambiguous_count"], 1, "{response}");
     }
+}
+
+#[test]
+fn rust_fields_bounds_and_qualified_paths_resolve_with_owner_evidence() {
+    let env = build_env_from(
+        false,
+        &[
+            (
+                "src/shape.rs",
+                r#"pub struct Size {}
+impl Size { pub fn measure(&self) {} fn reuse(&self) { Self::measure(self); } }
+pub trait Left { fn adjust(&self) {} }
+pub trait Right { fn adjust(&self) {} }
+impl Left for Size {}
+impl Right for Size {}
+pub trait Convert { fn convert(&self); }
+impl Convert for Size { fn convert(&self) {} }
+pub fn select<T>() {}
+"#,
+            ),
+            (
+                "src/wrapper.rs",
+                r#"use crate::shape::Size;
+pub struct Inner { pub value: Size }
+pub struct Outer { pub inner: Inner }
+impl Outer { fn inspect(&self) { self.inner.value.measure(); } }
+"#,
+            ),
+            ("src/exports.rs", "pub use crate::shape as alias;\n"),
+            (
+                "src/caller.rs",
+                r#"use crate::shape::{Convert, Left, Right, Size};
+use crate::wrapper::Outer;
+fn fields(value: &Outer) { value.inner.value.measure(); }
+fn bound<T: Left>(value: &T) { value.adjust(); }
+fn clause<T>(value: &T) where T: Left { value.adjust(); }
+fn competing<T: Left + Right>(value: &T) { value.adjust(); }
+fn qualified(value: &Size) { <Size as Convert>::convert(value); }
+fn exported() { crate::exports::alias::select::<u8>(); }
+fn unknown(value: &Missing) { value.inner.value.measure(); }
+"#,
+            ),
+        ],
+    );
+    for (reference, expected) in [
+        (
+            "src/shape.rs::Size.measure#function",
+            owned(&[
+                ("src/caller.rs", 3),
+                ("src/shape.rs", 2),
+                ("src/wrapper.rs", 4),
+            ]),
+        ),
+        (
+            "src/shape.rs::Left.adjust#function",
+            owned(&[("src/caller.rs", 4), ("src/caller.rs", 5)]),
+        ),
+        (
+            "src/shape.rs::Size.convert#function",
+            owned(&[("src/caller.rs", 7)]),
+        ),
+        (
+            "src/shape.rs::select#function",
+            owned(&[("src/caller.rs", 8)]),
+        ),
+    ] {
+        let response = env
+            .call("references", json!({"kind":"symbol", "ref":reference}))
+            .unwrap();
+        assert_eq!(reference_rows(&response, "files"), expected, "{response}");
+    }
+}
+
+#[test]
+fn rust_integer_receivers_preserve_primitive_owner_identity() {
+    let env = build_env_from(
+        false,
+        &[
+            (
+                "src/size.rs",
+                "pub trait Width { fn bit_width(self) -> u32; }\n\
+                 impl Width for usize { fn bit_width(self) -> u32 { self as u32 } }\n",
+            ),
+            (
+                "src/byte.rs",
+                "use crate::size::Width;\n\
+                 impl Width for u8 { fn bit_width(self) -> u32 { self as u32 } }\n",
+            ),
+            (
+                "src/caller.rs",
+                "use crate::size::Width;\n\
+                 fn measure(n: usize, byte: u8) {\n\
+                     if n > 0 { n.bit_width(); }\n\
+                     usize::MAX.bit_width();\n\
+                     byte.bit_width();\n\
+                 }\n",
+            ),
+        ],
+    );
+    let response = env
+        .call(
+            "references",
+            json!({"kind":"symbol", "ref":"src/size.rs::bit_width#function"}),
+        )
+        .unwrap();
+    assert_eq!(
+        reference_rows(&response, "files"),
+        owned(&[("src/caller.rs", 3), ("src/caller.rs", 4)]),
+        "{response}"
+    );
 }

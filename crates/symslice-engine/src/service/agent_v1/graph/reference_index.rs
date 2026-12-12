@@ -6,6 +6,7 @@
 use rustc_hash::{FxHashMap, FxHashSet};
 use symslice_core::{StoredReference, ref_flags};
 use symslice_storage::storage::{IndexStore, NamedSymbol};
+mod go;
 mod outgoing;
 mod python;
 mod rust;
@@ -68,6 +69,7 @@ pub(crate) fn resolve(
         targets: &targets,
         cache: FxHashMap::default(),
         python: python::PythonClasses::default(),
+        go: go::GoFacts::default(),
         reach: targets
             .iter()
             .map(|&t| std::iter::once(definitions[t].file_path.clone()).collect())
@@ -100,6 +102,7 @@ struct Resolver<'a> {
     targets: &'a [usize],
     cache: FxHashMap<(String, String), Option<String>>,
     python: python::PythonClasses,
+    go: go::GoFacts,
     /// Per target: files through which its name can be imported.
     reach: Vec<FxHashSet<String>>,
 }
@@ -240,6 +243,9 @@ impl Resolver<'_> {
     }
 
     fn classify_member(&mut self, file: &str, row: &StoredReference) -> anyhow::Result<Verdict> {
+        if row.flags & ref_flags::GO_RECEIVER != 0 {
+            return self.classify_go(file, row);
+        }
         if row.flags & ref_flags::RUST_CALL != 0 {
             return self.classify_rust_call(file, row);
         }

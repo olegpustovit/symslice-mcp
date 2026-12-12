@@ -6,7 +6,14 @@ pub(super) fn call(walk: &Walk<'_>, node: Node<'_>, up: &[Node<'_>], row: &mut S
     let Some(parent) = up.last().copied() else {
         return;
     };
-    if !matches!(parent.kind(), "field_expression" | "scoped_identifier") || !is_callee(node, up) {
+    let direct = is_callee(node, up);
+    let generic = matches!(up, [.., call, wrapper, member]
+        if wrapper.kind() == "generic_function"
+            && wrapper.child_by_field_name("function") == Some(*member)
+            && call.kind() == "call_expression"
+            && call.child_by_field_name("function") == Some(*wrapper)
+            && parent.child_by_field_name(if parent.kind() == "field_expression" { "field" } else { "name" }) == Some(node));
+    if !matches!(parent.kind(), "field_expression" | "scoped_identifier") || !(direct || generic) {
         return;
     }
     let instance = parent.kind() == "field_expression";
@@ -14,12 +21,10 @@ pub(super) fn call(walk: &Walk<'_>, node: Node<'_>, up: &[Node<'_>], row: &mut S
     let Some(receiver) = parent.child_by_field_name(field) else {
         return;
     };
-    let owner = if instance && receiver.kind() == "identifier" {
-        local_type(walk, receiver, up)
-    } else if instance {
-        value_type(walk, receiver, up)
+    let owner = if instance {
+        receiver_value(walk, receiver, up)
     } else {
-        type_path(walk, receiver, up).map(|path| (path, false))
+        scoped_owner(walk, receiver, up).map(|path| (path, false))
     };
     // The existing self rule can identify the enclosing generic impl block.
     if owner.is_none() && row.flags & ref_flags::SELF_RECEIVER != 0 {
@@ -48,22 +53,31 @@ pub(super) fn implementation(
     up: &[Node<'_>],
     enclosing: Option<&symslice_core::StoredSymbol>,
 ) -> Option<StoredReference> {
-    let [.., implementation, list, function] = up else {
+    let [.., owner_node, list, function] = up else {
         return None;
     };
+    if function.kind() == "field_declaration" {
+        return field_record(walk, node, up);
+    }
     if function.kind() != "function_item"
         || list.kind() != "declaration_list"
-        || implementation.kind() != "impl_item"
+        || !matches!(owner_node.kind(), "impl_item" | "trait_item")
         || function.child_by_field_name("name")? != node
     {
         return None;
     }
     let symbol = enclosing.filter(|symbol| symbol.name == walk.text(node))?;
-    let owner = type_path(
-        walk,
-        implementation.child_by_field_name("type")?,
-        &up[..up.len() - 3],
-    )?;
+    let outer = &up[..up.len() - 3];
+    let (owner, trait_path) = if owner_node.kind() == "trait_item" {
+        let name = walk.text(owner_node.child_by_field_name("name")?);
+        (format!("@{}", local_prefix(walk, outer, name)), None)
+    } else {
+        let owner = type_path(walk, owner_node.child_by_field_name("type")?, outer)?;
+        let trait_path = owner_node
+            .child_by_field_name("trait")
+            .and_then(|ty| type_path(walk, ty, outer));
+        (owner, trait_path)
+    };
     let mut flags = 0;
     if walk.text(node) == "new"
         && function
@@ -82,7 +96,7 @@ pub(super) fn implementation(
         column: point.column as u32 + 1,
         enclosing: Some(symbol.id.clone()),
         qualifier: Some(owner),
-        specifier: None,
+        specifier: trait_path,
         flags,
     })
 }
@@ -114,7 +128,8 @@ fn local_type(walk: &Walk<'_>, receiver: Node<'_>, up: &[Node<'_>]) -> Option<(S
             "for_expression" | "match_arm" if binds(walk, scope, name) => return None,
             "if_expression" | "while_expression"
                 if scope.child_by_field_name("condition").is_some_and(|cond| {
-                    cond.kind() != "identifier" && contains_name(walk, cond, name)
+                    matches!(cond.kind(), "let_condition" | "let_chain")
+                        && contains_name(walk, cond, name)
                 }) =>
             {
                 return None;
@@ -128,7 +143,7 @@ fn local_type(walk: &Walk<'_>, receiver: Node<'_>, up: &[Node<'_>]) -> Option<(S
             }
             let visible = &up[..=index];
             if let Some(ty) = binding.child_by_field_name("type") {
-                return type_path(walk, ty, visible).map(|path| (path, false));
+                return receiver_type(walk, ty, visible).map(|path| (path, false));
             }
             return value_type(walk, binding.child_by_field_name("value")?, visible);
         }
@@ -153,6 +168,143 @@ fn contains_name(walk: &Walk<'_>, node: Node<'_>, name: &str) -> bool {
         .any(|child| contains_name(walk, child, name))
 }
 
+fn field_record(walk: &Walk<'_>, node: Node<'_>, up: &[Node<'_>]) -> Option<StoredReference> {
+    let [modules @ .., structure, fields, field] = up else {
+        return None;
+    };
+    if structure.kind() != "struct_item"
+        || fields.kind() != "field_declaration_list"
+        || modules.iter().any(|scope| scope.kind() == "block")
+        || field.child_by_field_name("name")? != node
+    {
+        return None;
+    }
+    let owner = local_prefix(
+        walk,
+        modules,
+        walk.text(structure.child_by_field_name("name")?),
+    );
+    let point = node.start_position();
+    Some(StoredReference {
+        name: format!("@rust-field:{}", walk.text(node)),
+        line: point.row as u32 + 1,
+        column: point.column as u32 + 1,
+        enclosing: None,
+        qualifier: Some(owner),
+        specifier: receiver_type(walk, field.child_by_field_name("type")?, up),
+        flags: 0,
+    })
+}
+
+fn receiver_value(walk: &Walk<'_>, mut value: Node<'_>, up: &[Node<'_>]) -> Option<(String, bool)> {
+    let mut fields = Vec::new();
+    loop {
+        match value.kind() {
+            "field_expression" => {
+                let field = value.child_by_field_name("field")?;
+                if field.kind() != "field_identifier" {
+                    return None;
+                }
+                fields.push(walk.text(field));
+                value = value.child_by_field_name("value")?;
+            }
+            "reference_expression" | "parenthesized_expression" => {
+                value = value
+                    .child_by_field_name("value")
+                    .or_else(|| value.named_child(0))?;
+            }
+            _ => break,
+        }
+    }
+    let (mut owner, constructor) = if value.kind() == "identifier" {
+        local_type(walk, value, up)?
+    } else {
+        value_type(walk, value, up)?
+    };
+    for field in fields.into_iter().rev() {
+        owner.push('|');
+        owner.push_str(field);
+    }
+    Some((owner, constructor))
+}
+
+fn scoped_owner(walk: &Walk<'_>, path: Node<'_>, up: &[Node<'_>]) -> Option<String> {
+    if path.kind() == "bracketed_type" {
+        let ty = path.named_child(0)?;
+        if ty.kind() == "qualified_type" {
+            let receiver = type_path(walk, ty.child_by_field_name("type")?, up)?;
+            let trait_path = type_path(walk, ty.child_by_field_name("alias")?, up)?;
+            return Some(format!("{receiver}|@{trait_path}"));
+        }
+        return type_path(walk, ty, up);
+    }
+    if path.kind() == "self" {
+        return Some(local_prefix(walk, up, "self"));
+    }
+    receiver_type(walk, path, up)
+}
+
+fn receiver_type(walk: &Walk<'_>, mut ty: Node<'_>, up: &[Node<'_>]) -> Option<String> {
+    while ty.kind() == "reference_type" {
+        ty = ty.child_by_field_name("type")?;
+    }
+    if ty.kind() == "dynamic_type" {
+        return type_path(walk, ty.child_by_field_name("trait")?, up)
+            .map(|path| format!("@{path}"));
+    }
+    if matches!(ty.kind(), "type_identifier" | "identifier") {
+        let name = walk.text(ty);
+        let mut bounds = Vec::new();
+        for (index, scope) in up.iter().copied().enumerate().rev() {
+            match scope.kind() {
+                "function_item" | "impl_item" | "trait_item" | "struct_item" => {}
+                "mod_item" => break,
+                _ => continue,
+            }
+            if let Some(clause) = scope
+                .named_children(&mut scope.walk())
+                .find(|n| n.kind() == "where_clause")
+            {
+                for predicate in clause.named_children(&mut clause.walk()) {
+                    if predicate
+                        .child_by_field_name("left")
+                        .is_some_and(|left| walk.text(left) == name)
+                    {
+                        bounds.push(predicate.child_by_field_name("bounds")?);
+                    }
+                }
+            }
+            if let Some(param) = scope
+                .child_by_field_name("type_parameters")
+                .and_then(|params| {
+                    params.named_children(&mut params.walk()).find(|param| {
+                        param.kind() == "type_parameter"
+                            && param
+                                .child_by_field_name("name")
+                                .is_some_and(|n| walk.text(n) == name)
+                    })
+                })
+            {
+                bounds.extend(param.child_by_field_name("bounds"));
+                // A method's where clause may constrain a parameter declared by its impl.
+                let [bound] = bounds.as_slice() else {
+                    return None;
+                };
+                let mut cursor = bound.walk();
+                let mut traits = bound
+                    .named_children(&mut cursor)
+                    .filter(|n| n.kind() != "lifetime");
+                let trait_node = traits.next()?;
+                if traits.next().is_some() {
+                    return None;
+                }
+                return type_path(walk, trait_node, &up[..=index]).map(|path| format!("@{path}"));
+            }
+        }
+    }
+    type_path(walk, ty, up)
+}
+
 fn value_type(walk: &Walk<'_>, mut value: Node<'_>, up: &[Node<'_>]) -> Option<(String, bool)> {
     while matches!(
         value.kind(),
@@ -165,6 +317,15 @@ fn value_type(walk: &Walk<'_>, mut value: Node<'_>, up: &[Node<'_>]) -> Option<(
     let (path, constructor) = match value.kind() {
         "struct_expression" => (value.child_by_field_name("name")?, false),
         "self" => (value, false),
+        "scoped_identifier" => {
+            let path = value.child_by_field_name("path")?;
+            let constant = walk.text(value.child_by_field_name("name")?);
+            let primitive = walk.text(path);
+            if !matches!(constant, "MIN" | "MAX") || !integer_primitive(primitive) {
+                return None;
+            }
+            return primitive_path(walk, primitive, up).map(|path| (path, false));
+        }
         "call_expression" => {
             let function = value.child_by_field_name("function")?;
             if function.kind() != "scoped_identifier"
@@ -184,6 +345,9 @@ fn type_path(walk: &Walk<'_>, mut node: Node<'_>, up: &[Node<'_>]) -> Option<Str
         node = node.child_by_field_name("type")?;
     }
     let path = walk.text(node);
+    if node.kind() == "primitive_type" && integer_primitive(path) {
+        return primitive_path(walk, path, up);
+    }
     if matches!(path, "self" | "Self") {
         let index = up.iter().rposition(|scope| scope.kind() == "impl_item")?;
         return type_path(walk, up[index].child_by_field_name("type")?, &up[..index]);
@@ -209,11 +373,56 @@ fn type_path(walk: &Walk<'_>, mut node: Node<'_>, up: &[Node<'_>]) -> Option<Str
     if up.iter().rev().any(|scope| {
         scope
             .child_by_field_name("type_parameters")
-            .is_some_and(|params| contains_name(walk, params, first))
+            .is_some_and(|params| {
+                params.named_children(&mut params.walk()).any(|param| {
+                    param
+                        .child_by_field_name("name")
+                        .is_some_and(|name| walk.text(name) == first)
+                })
+            })
     }) {
         return None;
     }
     qualify(walk, &parts, up)
+}
+
+fn integer_primitive(name: &str) -> bool {
+    matches!(
+        name,
+        "usize"
+            | "isize"
+            | "u8"
+            | "u16"
+            | "u32"
+            | "u64"
+            | "u128"
+            | "i8"
+            | "i16"
+            | "i32"
+            | "i64"
+            | "i128"
+    )
+}
+
+fn primitive_path(walk: &Walk<'_>, name: &str, up: &[Node<'_>]) -> Option<String> {
+    for scope in up.iter().rev().copied() {
+        if scoped_import(walk, scope, name)?.is_some() {
+            return None;
+        }
+        if matches!(scope.kind(), "source_file" | "declaration_list" | "block")
+            && scope.named_children(&mut scope.walk()).any(|child| {
+                child
+                    .child_by_field_name("name")
+                    .is_some_and(|node| walk.text(node) == name)
+            })
+        {
+            return None;
+        }
+        if scope.kind() == "mod_item" {
+            break;
+        }
+    }
+    Some(format!("crate::@primitive::{name}"))
 }
 
 fn qualify(walk: &Walk<'_>, parts: &[&str], up: &[Node<'_>]) -> Option<String> {
@@ -278,11 +487,11 @@ fn scoped_import(walk: &Walk<'_>, scope: Node<'_>, name: &str) -> Option<Option<
             collect_import(walk, argument, "", Some(name), &mut matches);
         }
     }
-    matches.sort_unstable();
-    matches.dedup();
+    matches.sort_unstable_by(|a, b| a.1.cmp(&b.1));
+    matches.dedup_by(|a, b| a.1 == b.1);
     match matches.len() {
         0 => Some(None),
-        1 => Some(matches.pop().map(|(_, path)| path)),
+        1 => Some(matches.pop().map(|(_, path, _)| path)),
         _ => None,
     }
 }
@@ -306,12 +515,12 @@ pub(super) fn reexports(walk: &Walk<'_>, node: Node<'_>, up: &[Node<'_>]) -> Vec
     }
     let mut bindings = Vec::new();
     collect_import(walk, argument, "", None, &mut bindings);
-    let point = argument.start_position();
-    for (name, path) in bindings {
+    for (name, path, point) in bindings {
         exported.push(StoredReference {
             name: format!("{}{name}", ref_flags::RUST_REEXPORT_PREFIX),
             line: point.row as u32 + 1,
-            column: point.column as u32 + 1,
+            // Evidence rows share a position-keyed table with source references.
+            column: (point.column as u32 + 1) | (1 << 31),
             enclosing: None,
             qualifier: Some(local_prefix(walk, up, &path)),
             specifier: Some(local_prefix(walk, up, &name)),
@@ -326,7 +535,7 @@ fn collect_import(
     node: Node<'_>,
     prefix: &str,
     name: Option<&str>,
-    matches: &mut Vec<(String, String)>,
+    matches: &mut Vec<(String, String, tree_sitter::Point)>,
 ) {
     let (binding, target) = match node.kind() {
         "scoped_use_list" => {
@@ -375,6 +584,7 @@ fn collect_import(
                 .map(str::trim)
                 .collect::<Vec<_>>()
                 .join("::"),
+            node.start_position(),
         ));
     }
 }
