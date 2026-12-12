@@ -108,6 +108,10 @@ pub mod ref_flags {
     pub const GO_PARAM: u32 = 65536;
     /// Go selector operand bound by a local declaration.
     pub const GO_LOCAL: u32 = 131072;
+    /// Go selector whose operand is an imported package binding.
+    pub const GO_PACKAGE_MEMBER: u32 = 262144;
+    /// Python receiver can be any of the listed classes in a literal loop.
+    pub const PYTHON_UNION: u32 = 524288;
     /// Internal evidence records identifying the owner of indexed impl functions.
     pub const RUST_IMPL_PREFIX: &str = "@rust-impl:";
     /// Internal evidence records for explicit Rust public use bindings.

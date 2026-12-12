@@ -168,8 +168,13 @@ pub(super) fn implementation(
         (format!("@{}", local_prefix(walk, outer, name)), None)
     } else {
         let ty = owner_node.child_by_field_name("type")?;
-        let owner = type_path(walk, ty, outer)
-            .or_else(|| nominal_impl_owner(walk, ty, &up[..up.len() - 2]))?;
+        let owner = type_path(walk, ty, outer).or_else(|| {
+            owner_node
+                .child_by_field_name("trait")
+                .is_none()
+                .then(|| nominal_impl_owner(walk, ty, &up[..up.len() - 2]))
+                .flatten()
+        })?;
         let trait_path = owner_node
             .child_by_field_name("trait")
             .and_then(|ty| type_path(walk, ty, outer));
@@ -235,10 +240,28 @@ fn local_type(walk: &Walk<'_>, receiver: Node<'_>, up: &[Node<'_>]) -> Option<(S
         };
         if let Some(binding) = binding {
             let pattern = binding.child_by_field_name("pattern")?;
+            let visible = &up[..=index];
+            if pattern.kind() == "tuple_pattern" {
+                let element = pattern
+                    .named_children(&mut pattern.walk())
+                    .position(|part| {
+                        walk.text(part)
+                            .strip_prefix("mut ")
+                            .unwrap_or_else(|| walk.text(part))
+                            == name
+                    })?;
+                if let Some(ty) = binding.child_by_field_name("type") {
+                    let ty = ty.named_child(u32::try_from(element).ok()?)?;
+                    return receiver_type(walk, ty, visible).map(|path| (path, false));
+                }
+                let (owner, constructor) =
+                    value_type(walk, binding.child_by_field_name("value")?, visible)?;
+                return (owner.rsplit('|').next()?.starts_with('!') && !constructor)
+                    .then(|| (format!("{owner}#{element}"), false));
+            }
             if walk.text(pattern) != name {
                 return None;
             }
-            let visible = &up[..=index];
             if let Some(ty) = binding.child_by_field_name("type") {
                 return receiver_type(walk, ty, visible).map(|path| (path, false));
             }
@@ -250,6 +273,64 @@ fn local_type(walk: &Walk<'_>, receiver: Node<'_>, up: &[Node<'_>]) -> Option<(S
         child = scope;
     }
     None
+}
+
+pub(super) fn declared_result(
+    walk: &Walk<'_>,
+    node: Node<'_>,
+    up: &[Node<'_>],
+    enclosing: Option<&symslice_core::StoredSymbol>,
+) -> Option<StoredReference> {
+    let [outer @ .., function] = up else {
+        return None;
+    };
+    let symbol = enclosing?;
+    if function.kind() != "function_item"
+        || function.child_by_field_name("name")? != node
+        || symbol.name != walk.text(node)
+    {
+        return None;
+    }
+    let ty = function.child_by_field_name("return_type")?;
+    let result = if ty.kind() == "tuple_type" {
+        let types: Vec<_> = ty
+            .named_children(&mut ty.walk())
+            .filter(|node| !node.is_extra())
+            .map(|child| receiver_type(walk, child, up).unwrap_or_else(|| "?".to_owned()))
+            .collect();
+        format!(";{}", types.join(";"))
+    } else {
+        receiver_type(walk, ty, up)?
+    };
+    let owner = match outer {
+        [modules @ .., implementation, list]
+            if implementation.kind() == "impl_item" && list.kind() == "declaration_list" =>
+        {
+            if implementation.child_by_field_name("trait").is_some() {
+                return None;
+            }
+            let ty = implementation.child_by_field_name("type")?;
+            type_path(walk, ty, modules)
+                .or_else(|| nominal_impl_owner(walk, ty, &outer[..outer.len() - 1]))?
+        }
+        _ if outer
+            .iter()
+            .all(|node| matches!(node.kind(), "source_file" | "mod_item" | "declaration_list")) =>
+        {
+            local_prefix(walk, outer, "self")
+        }
+        _ => return None,
+    };
+    let point = node.start_position();
+    Some(StoredReference {
+        name: format!("@rust-result:{}", symbol.name),
+        line: point.row as u32 + 1,
+        column: (point.column as u32 + 1) | (1 << 30),
+        enclosing: Some(symbol.id.clone()),
+        qualifier: Some(owner),
+        specifier: Some(result),
+        flags: 0,
+    })
 }
 
 fn binds(walk: &Walk<'_>, node: Node<'_>, name: &str) -> bool {
@@ -315,6 +396,13 @@ fn receiver_value(walk: &Walk<'_>, mut value: Node<'_>, up: &[Node<'_>]) -> Opti
     }
     let (mut owner, constructor) = if value.kind() == "identifier" {
         local_type(walk, value, up)?
+    } else if value.kind() == "self" && !fields.is_empty() {
+        // A field belongs to the inherent struct even inside a trait impl.
+        let index = up.iter().rposition(|scope| scope.kind() == "impl_item")?;
+        let ty = up[index].child_by_field_name("type")?;
+        let owner = type_path(walk, ty, &up[..index])
+            .or_else(|| nominal_impl_owner(walk, ty, &up[..=index]))?;
+        (owner, false)
     } else {
         value_type(walk, value, up)?
     };
@@ -348,6 +436,9 @@ fn receiver_type(walk: &Walk<'_>, mut ty: Node<'_>, up: &[Node<'_>]) -> Option<S
     if ty.kind() == "dynamic_type" {
         return type_path(walk, ty.child_by_field_name("trait")?, up)
             .map(|path| format!("@{path}"));
+    }
+    if ty.kind() == "generic_type" {
+        ty = ty.child_by_field_name("type")?;
     }
     if matches!(ty.kind(), "type_identifier" | "identifier") {
         let name = walk.text(ty);
@@ -405,8 +496,11 @@ fn receiver_type(walk: &Walk<'_>, mut ty: Node<'_>, up: &[Node<'_>]) -> Option<S
 fn value_type(walk: &Walk<'_>, mut value: Node<'_>, up: &[Node<'_>]) -> Option<(String, bool)> {
     while matches!(
         value.kind(),
-        "reference_expression" | "parenthesized_expression"
+        "reference_expression" | "parenthesized_expression" | "unsafe_block" | "block"
     ) {
+        if value.kind() == "block" && value.named_child_count() != 1 {
+            return None;
+        }
         value = value
             .child_by_field_name("value")
             .or_else(|| value.named_child(0))?;
@@ -424,13 +518,26 @@ fn value_type(walk: &Walk<'_>, mut value: Node<'_>, up: &[Node<'_>]) -> Option<(
             return primitive_path(walk, primitive, up).map(|path| (path, false));
         }
         "call_expression" => {
-            let function = value.child_by_field_name("function")?;
-            if function.kind() != "scoped_identifier"
-                || walk.text(function.child_by_field_name("name")?) != "new"
-            {
-                return None;
+            let mut function = value.child_by_field_name("function")?;
+            if function.kind() == "generic_function" {
+                function = function.child_by_field_name("function")?;
             }
-            (function.child_by_field_name("path")?, true)
+            if function.kind() == "scoped_identifier" {
+                let name = walk.text(function.child_by_field_name("name")?);
+                let path = function.child_by_field_name("path")?;
+                if name == "new" {
+                    return receiver_type(walk, path, up).map(|path| (path, true));
+                }
+                return scoped_owner(walk, path, up)
+                    .map(|owner| (format!("{owner}|!{name}"), false));
+            }
+            if function.kind() == "field_expression" {
+                let name = walk.text(function.child_by_field_name("field")?);
+                let (owner, constructor) =
+                    receiver_value(walk, function.child_by_field_name("value")?, up)?;
+                return Some((format!("{owner}|!{name}"), constructor));
+            }
+            return None;
         }
         _ => return None,
     };
@@ -447,7 +554,14 @@ fn type_path(walk: &Walk<'_>, mut node: Node<'_>, up: &[Node<'_>]) -> Option<Str
     }
     if matches!(path, "self" | "Self") {
         let index = up.iter().rposition(|scope| scope.kind() == "impl_item")?;
-        return type_path(walk, up[index].child_by_field_name("type")?, &up[..index]);
+        let ty = up[index].child_by_field_name("type")?;
+        return type_path(walk, ty, &up[..index]).or_else(|| {
+            up[index]
+                .child_by_field_name("trait")
+                .is_none()
+                .then(|| nominal_impl_owner(walk, ty, &up[..=index]))
+                .flatten()
+        });
     }
     if !matches!(
         node.kind(),
@@ -617,6 +731,25 @@ pub(super) fn reexports(walk: &Walk<'_>, node: Node<'_>, up: &[Node<'_>]) -> Vec
     let private = !node
         .named_children(&mut node.walk())
         .any(|child| child.kind() == "visibility_modifier");
+    if !private {
+        let mut globs = Vec::new();
+        collect_globs(walk, argument, "", &mut globs);
+        let point = argument.start_position();
+        for (index, path) in globs.into_iter().enumerate() {
+            if !matches!(path.split("::").next(), Some("crate" | "self" | "super")) {
+                continue;
+            }
+            exported.push(StoredReference {
+                name: "@rust-glob".to_owned(),
+                line: point.row as u32 + 1,
+                column: (point.column as u32 + 1 + index as u32) | (1 << 31),
+                enclosing: None,
+                qualifier: Some(local_prefix(walk, up, &path)),
+                specifier: Some(local_prefix(walk, up, "self")),
+                flags: 0,
+            });
+        }
+    }
     for (name, path, point) in bindings {
         if private && !path.starts_with("self::") {
             continue;
@@ -693,14 +826,16 @@ fn collect_import(
                 .map(str::trim)
                 .collect::<Vec<_>>()
                 .join("::"),
-            node.start_position(),
+            node.child_by_field_name("name")
+                .unwrap_or(node)
+                .start_position(),
         ));
     }
 }
 
 fn nominal_impl_owner(walk: &Walk<'_>, ty: Node<'_>, up: &[Node<'_>]) -> Option<String> {
     let owner = *up.last()?;
-    if ty.kind() != "generic_type" || owner.child_by_field_name("trait").is_some() {
+    if ty.kind() != "generic_type" {
         return None;
     }
     let params = owner.child_by_field_name("type_parameters")?;

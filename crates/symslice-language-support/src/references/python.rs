@@ -89,6 +89,83 @@ impl<'a> Walk<'a> {
         Some((name, module, false))
     }
 
+    pub(super) fn python_loop_classes(
+        &self,
+        receiver: Node<'_>,
+        up: &[Node<'_>],
+    ) -> Option<String> {
+        if receiver.kind() != "identifier" {
+            return None;
+        }
+        let name = self.text(receiver);
+        for &node in up.iter().rev() {
+            if matches!(
+                node.kind(),
+                "function_definition" | "class_definition" | "lambda"
+            ) {
+                return None;
+            }
+            if node.kind() != "for_statement" {
+                continue;
+            }
+            let pattern = node.child_by_field_name("left")?;
+            let index = pattern
+                .named_children(&mut pattern.walk())
+                .position(|part| part.kind() == "identifier" && self.text(part) == name)?;
+            let body = node.child_by_field_name("body")?;
+            if !body.byte_range().contains(&receiver.start_byte()) {
+                return None;
+            }
+            let mut pending = vec![body];
+            while let Some(part) = pending.pop() {
+                if matches!(
+                    part.kind(),
+                    "for_statement"
+                        | "named_expression"
+                        | "as_pattern"
+                        | "import_statement"
+                        | "import_from_statement"
+                        | "delete_statement"
+                        | "function_definition"
+                        | "class_definition"
+                ) {
+                    return None;
+                }
+                if matches!(part.kind(), "assignment" | "augmented_assignment")
+                    && part.child_by_field_name("left").is_some_and(|left| {
+                        self.text(left)
+                            .split(|c: char| !c.is_alphanumeric() && c != '_')
+                            .any(|part| part == name)
+                    })
+                {
+                    return None;
+                }
+                pending.extend(part.named_children(&mut part.walk()));
+            }
+            let values = node.child_by_field_name("right")?;
+            if !matches!(values.kind(), "tuple" | "list") {
+                return None;
+            }
+            let mut classes = Vec::new();
+            for value in values.named_children(&mut values.walk()) {
+                if !matches!(value.kind(), "tuple" | "list") {
+                    return None;
+                }
+                let constructor =
+                    self.python_constructor(value.named_child(u32::try_from(index).ok()?)?)?;
+                let (class, module) = self.python_class_path(constructor);
+                let entry = format!("{class}|{}", module.as_deref().unwrap_or(""));
+                if !classes.contains(&entry) {
+                    classes.push(entry);
+                }
+            }
+            let encoded = classes.join(";");
+            return (classes.len() > 1 && encoded.len() <= 4 * super::MAX_QUALIFIER)
+                .then_some(encoded);
+        }
+        None
+    }
+
     pub(super) fn python_bases(&mut self, node: Node<'_>) {
         let Some(name) = node.child_by_field_name("name") else {
             return;

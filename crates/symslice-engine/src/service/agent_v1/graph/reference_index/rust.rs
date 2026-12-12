@@ -1,8 +1,80 @@
 //! Bind Rust calls by their indexed impl owner, independently of query target selection.
-use super::{Quality, Resolver, Verdict, container};
+use super::{Hit, Quality, Resolver, Verdict, container};
 use symslice_core::{StoredReference, ref_flags};
 
 impl Resolver<'_> {
+    pub(super) fn rust_reexport_hits(&self, hits: &mut Vec<Hit>) -> anyhow::Result<()> {
+        if !self.targets.iter().any(|&i| {
+            self.definitions[i].kind == "function"
+                && symslice_language_support::language_id_for_path(&self.definitions[i].file_path)
+                    .as_str()
+                    == "rust"
+        }) {
+            return Ok(());
+        }
+        let rows = self.store.references_named(&format!(
+            "{}{name}",
+            ref_flags::RUST_REEXPORT_PREFIX,
+            name = self.name
+        ))?;
+        for (file, mut row) in rows {
+            crate::rpc::check_cancelled()?;
+            let Some((owner, name)) = row
+                .qualifier
+                .as_deref()
+                .and_then(|path| path.rsplit_once("::"))
+            else {
+                continue;
+            };
+            if row.flags & ref_flags::RUST_PRIVATE_ALIAS != 0 || name != self.name {
+                continue;
+            }
+            let Some(owner) = owner_key(&file, owner) else {
+                continue;
+            };
+            let Some(path) = self.rust_reexport_owner(&file, &member_key(&owner, self.name))?
+            else {
+                continue;
+            };
+            let mut matching = self
+                .definitions
+                .iter()
+                .enumerate()
+                .filter(|(_, definition)| {
+                    definition.kind == "function"
+                        && owner_key(
+                            &definition.file_path,
+                            &format!("self::{}", definition.qualified_name.replace('.', "::")),
+                        )
+                        .as_deref()
+                            == Some(path.as_str())
+                });
+            let (Some((target, _)), None) = (matching.next(), matching.next()) else {
+                continue;
+            };
+            if !self.targets.contains(&target) {
+                continue;
+            }
+            row.column &= !(1 << 31);
+            if hits.iter().any(|hit| {
+                hit.file == file && hit.row.line == row.line && hit.quality == Quality::Resolved
+            }) {
+                continue;
+            }
+            hits.retain(|hit| {
+                hit.file != file || hit.row.line != row.line || hit.row.column != row.column
+            });
+            row.name = self.name.to_owned();
+            row.flags = ref_flags::IMPORT;
+            hits.push(Hit {
+                file,
+                row,
+                quality: Quality::Resolved,
+                target: Some(target),
+            });
+        }
+        Ok(())
+    }
     pub(super) fn classify_rust_trait_link(
         &mut self,
         file: &str,
@@ -114,6 +186,11 @@ impl Resolver<'_> {
                 if explicit_trait.is_none() {
                     return Ok(None);
                 }
+            } else if let Some(method) = part.strip_prefix('!') {
+                let Some(result) = self.rust_result_type(file, &owner, method)? else {
+                    return Ok(None);
+                };
+                owner = result;
             } else {
                 let Some(field_type) = self.rust_field_type(&owner, part)? else {
                     return Ok(None);
@@ -129,6 +206,17 @@ impl Resolver<'_> {
                 && !owner.starts_with('@') => {}
             _ => return Ok(None),
         }
+        let Some(function_path) = self.rust_reexport_owner(file, &member_key(&owner, self.name))?
+        else {
+            return Ok(None);
+        };
+        let Some((owner, name)) = split_member_key(&function_path) else {
+            return Ok(None);
+        };
+        // A renamed free function is indexed under its declaration name.
+        if name != self.name {
+            return Ok(None);
+        }
         let mut functions = self.definitions.iter().filter(|def| {
             std::path::Path::new(&def.file_path)
                 .extension()
@@ -142,10 +230,48 @@ impl Resolver<'_> {
                     ),
                 )
                 .as_deref()
-                    == Some(owner.as_str())
+                    == Some(owner)
         });
         match (functions.next(), functions.next()) {
             (Some(only), None) => Ok(Some(only.id.clone())),
+            _ => Ok(None),
+        }
+    }
+
+    fn rust_result_type(
+        &self,
+        caller: &str,
+        owner: &str,
+        method: &str,
+    ) -> anyhow::Result<Option<String>> {
+        let (method, element) = method
+            .split_once('#')
+            .map_or((method, None), |(name, index)| {
+                (name, index.parse::<usize>().ok())
+            });
+        let path = self.rust_reexport_owner(caller, &member_key(owner, method))?;
+        let Some((owner, method)) = path.as_deref().and_then(split_member_key) else {
+            return Ok(None);
+        };
+        let rows = self
+            .store
+            .references_named(&format!("@rust-result:{method}"))?;
+        let mut types = rows.iter().filter_map(|(file, row)| {
+            (receiver_key(file, row.qualifier.as_deref()?).as_deref() == Some(owner))
+                .then(|| {
+                    let ty = row.specifier.as_deref()?;
+                    let ty = if let Some(index) = element {
+                        ty.strip_prefix(';')?.split(';').nth(index)?
+                    } else {
+                        ty
+                    };
+                    receiver_key(file, ty)
+                })
+                .flatten()
+                .map(|ty| (file, ty))
+        });
+        match (types.next(), types.next()) {
+            (Some((file, ty)), None) => self.rust_reexport_owner(file, &ty),
             _ => Ok(None),
         }
     }
@@ -178,10 +304,15 @@ impl Resolver<'_> {
         let (marker, initial) = initial
             .strip_prefix('@')
             .map_or(("", initial), |path| ("@", path));
-        let mut owner = initial.to_owned();
+        let mut owner = self
+            .rust_external_owner(caller, initial)?
+            .unwrap_or_else(|| initial.to_owned());
         for _ in 0..8 {
             let mut prefix = owner.as_str();
             loop {
+                if prefix != owner && self.rust_indexed_module(prefix)? {
+                    return Ok(Some(format!("{marker}{owner}")));
+                }
                 let name = prefix.rsplit([':', '/']).next().unwrap_or("");
                 let rows = self
                     .store
@@ -200,6 +331,10 @@ impl Resolver<'_> {
                     owner = format!("{destination}{}", &owner[prefix.len()..]);
                     break;
                 }
+                if let Some(destination) = self.rust_glob_owner(prefix)? {
+                    owner = format!("{destination}{}", &owner[prefix.len()..]);
+                    break;
+                }
                 let Some((parent, _)) = prefix.rsplit_once("::") else {
                     return Ok(Some(format!("{marker}{owner}")));
                 };
@@ -207,6 +342,121 @@ impl Resolver<'_> {
             }
         }
         Ok(None)
+    }
+
+    fn rust_glob_owner(&self, key: &str) -> anyhow::Result<Option<String>> {
+        let Some((module, name)) = split_member_key(key) else {
+            return Ok(None);
+        };
+        let exports: Vec<_> = self
+            .rust_globs
+            .iter()
+            .filter_map(|(file, row)| {
+                (owner_key(file, row.specifier.as_deref()?).as_deref() == Some(module))
+                    .then(|| owner_key(file, row.qualifier.as_deref()?))
+                    .flatten()
+            })
+            .collect();
+        let [export] = exports.as_slice() else {
+            return Ok(None);
+        };
+        let candidate = member_key(export, name);
+        if candidate == key {
+            return Ok(None);
+        }
+        let mut found = false;
+        for definition in self.store.symbols_named(name)? {
+            if !matches!(definition.kind.as_str(), "class" | "type" | "function") {
+                continue;
+            }
+            let path = owner_key(
+                &definition.file_path,
+                &format!("self::{}", definition.qualified_name.replace('.', "::")),
+            );
+            if path.as_deref() == Some(key) {
+                return Ok(None);
+            }
+            if path.as_deref() == Some(candidate.as_str()) && std::mem::replace(&mut found, true) {
+                return Ok(None);
+            }
+        }
+        Ok(found.then_some(candidate))
+    }
+
+    fn rust_indexed_module(&self, key: &str) -> anyhow::Result<bool> {
+        let Some((package, module)) = key.rsplit_once('/') else {
+            return Ok(false);
+        };
+        if module.is_empty() {
+            return Ok(false);
+        }
+        let package = if package.is_empty() {
+            String::new()
+        } else {
+            format!("{package}/")
+        };
+        let module = module.replace("::", "/");
+        Ok(self
+            .store
+            .file_exists(&format!("{package}src/{module}.rs"))?
+            || self
+                .store
+                .file_exists(&format!("{package}src/{module}/mod.rs"))?)
+    }
+
+    fn rust_external_owner(&self, file: &str, owner: &str) -> anyhow::Result<Option<String>> {
+        use std::path::Path;
+        use symslice_language_support::languages::rust::{
+            local_library_dependency, package_library_name,
+        };
+
+        let Some((folder, _)) = file.rsplit_once('/') else {
+            return Ok(None);
+        };
+        let (parent, kind) = folder.rsplit_once('/').unwrap_or(("", folder));
+        let integration = matches!(kind, "tests" | "examples" | "benches");
+        let package = if integration {
+            parent
+        } else if let Some((package, _)) = file.rsplit_once("/src/") {
+            package
+        } else if file.starts_with("src/") {
+            ""
+        } else {
+            return Ok(None);
+        };
+        let Some(module) = owner_key(file, "self") else {
+            return Ok(None);
+        };
+        let prefix = member_key(&module, "");
+        let Some((crate_name, path)) = owner
+            .strip_prefix(&prefix)
+            .and_then(|path| path.split_once("::"))
+        else {
+            return Ok(None);
+        };
+        if self.rust_indexed_module(&member_key(&module, crate_name))? {
+            return Ok(None);
+        }
+        let root = self.store.root_path()?;
+        let package = Path::new(package);
+        let target = if integration
+            && package_library_name(&root.join(package)).as_deref() == Some(crate_name)
+        {
+            package.to_path_buf()
+        } else {
+            let Some(target) = local_library_dependency(&root, package, crate_name, integration)
+            else {
+                return Ok(None);
+            };
+            target
+        };
+        if !self
+            .store
+            .file_exists(&target.join("src/lib.rs").to_string_lossy())?
+        {
+            return Ok(None);
+        }
+        Ok(Some(format!("{}/{path}", target.display())))
     }
 
     fn rust_impls(
@@ -243,6 +493,18 @@ impl Resolver<'_> {
         }
         Ok(matches)
     }
+}
+
+fn member_key(owner: &str, member: &str) -> String {
+    let separator = if owner.ends_with('/') { "" } else { "::" };
+    format!("{owner}{separator}{member}")
+}
+
+fn split_member_key(key: &str) -> Option<(&str, &str)> {
+    key.rsplit_once("::").or_else(|| {
+        let (owner, name) = key.rsplit_once('/')?;
+        Some((&key[..owner.len() + 1], name))
+    })
 }
 
 fn rust_private_visible(caller: &str, binding: &str) -> bool {

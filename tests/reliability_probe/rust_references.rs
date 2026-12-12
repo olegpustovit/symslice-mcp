@@ -2,6 +2,38 @@ use super::{build_env_from, owned, reference_rows};
 use serde_json::json;
 
 #[test]
+fn rust_cfg_definitions_reexports_and_nominal_receivers_are_bound() {
+    let env = build_env_from(
+        false,
+        &[
+            (
+                "src/lib.rs",
+                "mod values;\npub use self::values::*;\npub fn use_values() { crate::open().read(); }\n",
+            ),
+            (
+                "src/values.rs",
+                "cfg_values! {\n    pub struct Reader;\n    impl Reader {\n        pub fn read(&self) {}\n    }\n    pub fn open() -> Reader { Reader }\n    struct Wrapper { inner: Reader }\n    impl Wrapper {\n        fn test(&self) { self.inner.read(); }\n    }\n}\n",
+            ),
+        ],
+    );
+    let free = env
+        .call("references", json!({"ref":"src/values.rs:6"}))
+        .unwrap();
+    assert!(
+        reference_rows(&free, "files").contains(&("src/lib.rs".to_owned(), 3)),
+        "{free}"
+    );
+    let method = env
+        .call("references", json!({"ref":"src/values.rs:4"}))
+        .unwrap();
+    assert_eq!(
+        reference_rows(&method, "files"),
+        owned(&[("src/lib.rs", 3), ("src/values.rs", 9)]),
+        "{method}"
+    );
+}
+
+#[test]
 fn rust_children_can_refer_to_a_private_parent_alias() {
     let env = build_env_from(
         false,

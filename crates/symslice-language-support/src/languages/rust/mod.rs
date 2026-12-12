@@ -10,7 +10,7 @@ mod reachability;
 
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use symslice_core::symbols::FactQuality;
 use tree_sitter::Language as TsLanguage;
@@ -49,6 +49,136 @@ pub static GRAMMAR: GrammarSpec = GrammarSpec {
     tags_scm: include_str!("queries/tags.scm"),
     injections_scm: Some(include_str!("queries/injections.scm")),
 };
+
+/// Expose declarations in cfg item wrappers while preserving byte and line coordinates.
+pub(crate) fn cfg_item_source(
+    source: &str,
+    tree: &tree_sitter::Tree,
+    assertions: bool,
+) -> Option<String> {
+    let mut masked = None;
+    let mut pending = vec![tree.root_node()];
+    while let Some(scope) = pending.pop() {
+        for node in scope.named_children(&mut scope.walk()) {
+            if node.kind() != "macro_invocation" {
+                if assertions || matches!(node.kind(), "mod_item" | "declaration_list") {
+                    pending.push(node);
+                }
+                continue;
+            }
+            let Some(name) = node
+                .child_by_field_name("macro")
+                .filter(|name| name.kind() == "identifier")
+            else {
+                continue;
+            };
+            let Some(tokens) = node
+                .named_child(1)
+                .filter(|tokens| tokens.kind() == "token_tree")
+            else {
+                continue;
+            };
+            let name = &source[name.byte_range()];
+            let tokens_text = &source[tokens.byte_range()];
+            let item = matches!(scope.kind(), "source_file" | "declaration_list")
+                && name.starts_with("cfg_")
+                && tokens_text.starts_with('{');
+            let assertion = assertions && name == "assert" && tokens_text.starts_with('(');
+            if !item && !assertion {
+                continue;
+            }
+            let bytes = masked.get_or_insert_with(|| source.as_bytes().to_vec());
+            let end = tokens.start_byte() + usize::from(item);
+            for byte in &mut bytes[node.start_byte()..end] {
+                if !matches!(*byte, b'\n' | b'\r') {
+                    *byte = b' ';
+                }
+            }
+            if item {
+                bytes[tokens.end_byte() - 1] = b' ';
+            }
+        }
+    }
+    masked.and_then(|bytes| String::from_utf8(bytes).ok())
+}
+
+/// Library crate exposed to integration targets of this Cargo package.
+pub fn package_library_name(dir: &Path) -> Option<String> {
+    let text = fs::read_to_string(dir.join("Cargo.toml")).ok()?;
+    let manifest = text.parse::<toml::Value>().ok()?;
+    let name = manifest
+        .get("lib")
+        .and_then(|lib| lib.get("name"))
+        .or_else(|| manifest.get("package")?.get("name"))?
+        .as_str()?;
+    Some(name.replace('-', "_"))
+}
+
+/// A Cargo dependency backed by an explicit local path or workspace patch.
+pub fn local_library_dependency(
+    root: &Path,
+    package: &Path,
+    name: &str,
+    integration: bool,
+) -> Option<PathBuf> {
+    let read = |dir: &Path| {
+        fs::read_to_string(dir.join("Cargo.toml"))
+            .ok()?
+            .parse::<toml::Value>()
+            .ok()
+    };
+    let manifest = read(&root.join(package))?;
+    let dependency = [
+        "dependencies",
+        if integration {
+            "dev-dependencies"
+        } else {
+            "dependencies"
+        },
+    ]
+    .into_iter()
+    .find_map(|section| {
+        manifest
+            .get(section)?
+            .as_table()?
+            .iter()
+            .find(|(key, _)| key.replace('-', "_") == name)
+    })?;
+    let (key, mut entry) = dependency;
+    let workspace = package.ancestors().find_map(|dir| {
+        let manifest = read(&root.join(dir))?;
+        manifest.get("workspace")?;
+        Some((dir, manifest))
+    });
+    let mut origin = package;
+    if entry.get("workspace").and_then(toml::Value::as_bool) == Some(true) {
+        let (dir, manifest) = workspace.as_ref()?;
+        origin = dir;
+        entry = manifest.get("workspace")?.get("dependencies")?.get(key)?;
+    }
+    let package_name = entry
+        .get("package")
+        .and_then(toml::Value::as_str)
+        .unwrap_or(key);
+    let target = if let Some(path) = entry.get("path").and_then(toml::Value::as_str) {
+        root.join(origin).join(path)
+    } else {
+        if entry.get("registry").is_some() || entry.get("git").is_some() {
+            return None;
+        }
+        let (dir, manifest) = workspace.as_ref()?;
+        let patch = manifest
+            .get("patch")?
+            .get("crates-io")?
+            .get(package_name)?
+            .get("path")?
+            .as_str()?;
+        root.join(dir).join(patch)
+    };
+    let target = target.canonicalize().ok()?;
+    let root = root.canonicalize().ok()?;
+    target.strip_prefix(root).ok().map(Path::to_path_buf)
+}
 
 impl Language for Rust {
     fn id(&self) -> LanguageId {

@@ -181,11 +181,24 @@ fn records(
     if !language.is_reference_target() {
         return lexical(source);
     }
-    let Some(tree) = language
+    let Some(mut tree) = language
         .grammar()
         .and_then(|grammar| crate::extract_tree_sitter::parse_tree(grammar, source).ok())
     else {
         return lexical(source);
+    };
+    let wrapped = (language.id() == crate::RUST)
+        .then(|| crate::languages::rust::cfg_item_source(source, &tree, true))
+        .flatten();
+    let source = if let Some(expanded) = wrapped.as_deref()
+        && let Some(parsed) = language
+            .grammar()
+            .and_then(|grammar| crate::extract_tree_sitter::parse_tree(grammar, expanded).ok())
+    {
+        tree = parsed;
+        expanded
+    } else {
+        source
     };
     let mut ordered: Vec<_> = symbols
         .iter()
@@ -364,6 +377,9 @@ impl<'a> Walk<'a> {
         }
         let (enclosing, scope) = self.enclosing(node.start_byte());
         if self.rust {
+            if let Some(row) = rust::declared_result(self, node, up, enclosing) {
+                self.rows.push((row, None));
+            }
             let link = rust::trait_link(self, node, up, enclosing);
             let has_link = link.is_some();
             if let Some(row) = link {
@@ -471,6 +487,11 @@ impl<'a> Walk<'a> {
                 }
                 qualifier = Some(class);
                 specifier = module;
+            } else if self.python
+                && let Some(classes) = self.python_loop_classes(receiver_node, up)
+            {
+                flags |= ref_flags::PYTHON_RECEIVER | ref_flags::PYTHON_UNION;
+                qualifier = Some(classes);
             } else if let Some(ty) = local_type.filter(|ty| ty.annotation) {
                 if let Some(binding) = self
                     .bindings

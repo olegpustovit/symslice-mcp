@@ -63,7 +63,16 @@ pub(super) fn extract_symbols(
         );
     };
     diagnostic("scm_parse_start", 0);
-    let tree = parse_host_tree(ext, source)?;
+    let mut tree = parse_host_tree(ext, source)?;
+    let wrapped = (ext.language_name() == "rust")
+        .then(|| crate::languages::rust::cfg_item_source(source, &tree, false))
+        .flatten();
+    let source = if let Some(expanded) = wrapped.as_deref() {
+        tree = parse_host_tree(ext, expanded)?;
+        expanded
+    } else {
+        source
+    };
     diagnostic("scm_parse_end", 0);
 
     diagnostic("scm_capture_start", 0);

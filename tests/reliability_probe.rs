@@ -1241,6 +1241,23 @@ fn references_follow_python_c3_and_stop_at_unknown_bases() {
     );
 }
 
+#[test]
+fn references_bind_python_loop_only_when_all_classes_inherit_one_method() {
+    let env = build_env_from(
+        false,
+        &[(
+            "app.py",
+            "class Base:\n    def run(self):\n        pass\nclass A(Base):\n    pass\nclass B(Base):\n    pass\nclass C(Base):\n    def run(self):\n        pass\ndef example():\n    for value, expected in ((A(), 1), (B(), 2)):\n        value.run()\n    for value, expected in ((A(), 1), (C(), 2)):\n        value.run()\n",
+        )],
+    );
+    let response = env.call("references", json!({"ref":"app.py:2"})).unwrap();
+    assert_eq!(
+        reference_rows(&response, "files"),
+        owned(&[("app.py", 13)]),
+        "{response}"
+    );
+}
+
 /// (file, line) of grouped reference rows, definitions excluded.
 fn reference_rows(r: &Value, key: &str) -> Vec<(String, u64)> {
     let mut rows = Vec::new();

@@ -351,6 +351,13 @@ pub(super) fn normalize_ref(
         .find_map(|prefix| reference.strip_prefix(prefix).map(|rest| (prefix, rest)))
         .unwrap_or(("", reference));
     if prefix.is_empty()
+        && let Some((path, line)) = agent_v1::cutplan::declaration_location(rest)
+    {
+        let path = normalize_path(root, path)?;
+        *value = json!(format!("{path}:{line}"));
+        return Ok(());
+    }
+    if prefix.is_empty()
         && let Some((path, name)) = agent_v1::cutplan::single_colon_symbol(rest)
     {
         let path = normalize_path(root, path)?;

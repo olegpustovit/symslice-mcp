@@ -31,10 +31,13 @@ fn callers_validates_refs_and_preserves_ambiguous_evidence() {
           try { symslice.callers(ref); } catch (error) { return error.code; }
         });
         const calls = symslice.callers('local.py::target');
+        const byLine = symslice.callers('local.py:1');
+        const badLine = (() => { try { symslice.callers('local.py:2'); } catch (e) { return e.code; } })();
+        const impact = symslice.impact('local.py:1').data;
         const limited = symslice.callers('local.py::target', {limit: 1});
         const refs = symslice.references('local.py::target').data;
         const expanded = symslice.references(refs.follow_up.args).data;
-        return {failures, calls, refs, expanded, confidence: calls.confidence, truncated: limited.truncated,
+        return {failures, calls, byLine, badLine, impact, refs, expanded, confidence: calls.confidence, truncated: limited.truncated,
                 scoped: symslice.callers('local.py::target', {scope: 'other.py'})};
     "#}),
     );
@@ -46,6 +49,9 @@ fn callers_validates_refs_and_preserves_ambiguous_evidence() {
         "{reply}"
     );
     assert_eq!(result["confidence"], "partial", "{reply}");
+    assert_eq!(result["byLine"], result["calls"], "{reply}");
+    assert_eq!(result["badLine"], "NOT_FOUND", "{reply}");
+    assert_eq!(result["impact"]["identifier"], "target", "{reply}");
     assert_eq!(
         result["calls"][0]["ref"], "local.py::local#function",
         "{reply}"

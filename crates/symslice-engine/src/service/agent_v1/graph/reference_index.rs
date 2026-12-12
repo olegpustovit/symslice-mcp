@@ -123,6 +123,15 @@ pub(crate) fn resolve(
         None => (0..definitions.len()).collect(),
     };
     let rows = store.references_named(name)?;
+    let rust_globs = if definitions.iter().any(|def| {
+        std::path::Path::new(&def.file_path)
+            .extension()
+            .is_some_and(|ext| ext == "rs")
+    }) {
+        store.references_named("@rust-glob")?
+    } else {
+        Vec::new()
+    };
     let mut resolver = Resolver {
         store,
         name,
@@ -131,6 +140,7 @@ pub(crate) fn resolve(
         cache: FxHashMap::default(),
         python: python::PythonClasses::default(),
         go: go::GoFacts::default(),
+        rust_globs: &rust_globs,
         reach: targets
             .iter()
             .map(|&t| std::iter::once(definitions[t].file_path.clone()).collect())
@@ -149,6 +159,7 @@ pub(crate) fn resolve(
             });
         }
     }
+    resolver.rust_reexport_hits(&mut hits)?;
     let overrides = resolver.python_overrides()?;
     Ok(Resolution {
         definitions,
@@ -166,6 +177,7 @@ struct Resolver<'a> {
     cache: FxHashMap<(String, String), Option<String>>,
     python: python::PythonClasses,
     go: go::GoFacts,
+    rust_globs: &'a [(String, StoredReference)],
     /// Per target: files through which its name can be imported.
     reach: Vec<FxHashSet<String>>,
 }
@@ -309,6 +321,12 @@ impl Resolver<'_> {
     }
 
     fn classify_member(&mut self, file: &str, row: &StoredReference) -> anyhow::Result<Verdict> {
+        if row.flags & ref_flags::GO_PACKAGE_MEMBER != 0
+            && let Some(specifier) = row.specifier.as_deref()
+            && let Some(verdict) = self.go_package_member(file, specifier)?
+        {
+            return Ok(verdict);
+        }
         if row.flags & ref_flags::GO_RECEIVER != 0 {
             return self.classify_go(file, row);
         }

@@ -16,6 +16,14 @@ pub(crate) fn callees(store: &IndexStore, symbol: &SymbolRecord) -> anyhow::Resu
     }
     let mut items = Vec::new();
     let mut unresolved = 0;
+    let rust_globs = if std::path::Path::new(&symbol.file_path)
+        .extension()
+        .is_some_and(|ext| ext == "rs")
+    {
+        store.references_named("@rust-glob")?
+    } else {
+        Vec::new()
+    };
     for (name, rows) in by_name {
         crate::rpc::check_cancelled()?;
         let definitions = store.symbols_named(name)?;
@@ -28,6 +36,7 @@ pub(crate) fn callees(store: &IndexStore, symbol: &SymbolRecord) -> anyhow::Resu
             cache: FxHashMap::default(),
             python: super::python::PythonClasses::default(),
             go: super::go::GoFacts::default(),
+            rust_globs: &rust_globs,
             reach: definitions
                 .iter()
                 .map(|def| std::iter::once(def.file_path.clone()).collect())

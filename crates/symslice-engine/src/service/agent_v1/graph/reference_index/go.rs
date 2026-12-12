@@ -20,6 +20,29 @@ enum GoMember {
 }
 
 impl Resolver<'_> {
+    pub(super) fn go_package_member(
+        &mut self,
+        file: &str,
+        specifier: &str,
+    ) -> anyhow::Result<Option<Verdict>> {
+        let Some(package) = self.go_import_file(file, specifier)? else {
+            return Ok(None);
+        };
+        let mut found = None;
+        for (index, definition) in self.definitions.iter().enumerate() {
+            if container_last(definition).is_empty()
+                && self.same_go_package(&package, &definition.file_path)?
+                && found.replace(index).is_some()
+            {
+                return Ok(Some(Some((Quality::Ambiguous, None))));
+            }
+        }
+        Ok(Some(
+            found
+                .and_then(|index| self.targets.iter().position(|&target| target == index))
+                .map(|target| (Quality::Resolved, Some(target))),
+        ))
+    }
     pub(super) fn classify_go(
         &mut self,
         file: &str,
@@ -60,17 +83,25 @@ impl Resolver<'_> {
                 return Ok(None);
             };
             let mut candidates = Vec::new();
-            for function in self.go_definitions(&name)? {
+            let definitions = self.go_definitions(&name)?;
+            for function in &definitions {
                 if function.kind == "function"
                     && self.same_go_package(&package, &function.file_path)?
                 {
                     candidates.push(function);
                 }
             }
-            let [function] = candidates.as_slice() else {
-                return Ok(None);
+            let function = match candidates.as_slice() {
+                [function] => (*function).clone(),
+                [] => return Ok(None),
+                _ => {
+                    let Some(default) = self.go_default_variant(&candidates)? else {
+                        return Ok(None);
+                    };
+                    default
+                }
             };
-            let Some(result) = self.go_return(function, &name)? else {
+            let Some(result) = self.go_return(&function, &name)? else {
                 return Ok(None);
             };
             ty = result;
@@ -168,7 +199,11 @@ impl Resolver<'_> {
         match methods.as_slice() {
             [method] => return Ok(GoMember::Method((*method).clone())),
             [] => {}
-            _ => return Ok(GoMember::Unknown),
+            _ => {
+                return Ok(self
+                    .go_default_variant(&methods)?
+                    .map_or(GoMember::Unknown, GoMember::Method));
+            }
         }
         let facts = self.go_type_facts(file, owner)?;
         let declarations = facts
@@ -190,6 +225,41 @@ impl Resolver<'_> {
             }
         }
         Ok(GoMember::Missing)
+    }
+
+    fn go_default_variant(&self, methods: &[&NamedSymbol]) -> anyhow::Result<Option<NamedSymbol>> {
+        let root = self.store.root_path()?;
+        let mut candidates = Vec::new();
+        for method in methods {
+            let Ok(source) = std::fs::read_to_string(root.join(&method.file_path)) else {
+                return Ok(None);
+            };
+            let Some(expression) = source
+                .lines()
+                .take_while(|line| !line.starts_with("package "))
+                .find_map(|line| line.strip_prefix("//go:build "))
+            else {
+                return Ok(None);
+            };
+            candidates.push((*method, expression.to_owned()));
+        }
+        for (method, expression) in &candidates {
+            let excluded: Vec<_> = expression
+                .split("&&")
+                .filter_map(|term| term.trim().strip_prefix('!'))
+                .collect();
+            if excluded.len() == expression.split("&&").count()
+                && candidates
+                    .iter()
+                    .filter(|(candidate, _)| candidate.id != method.id)
+                    .all(|(candidate, tag)| {
+                        excluded.contains(&tag.as_str()) && custom_go_tag(&candidate.file_path, tag)
+                    })
+            {
+                return Ok(Some((*method).clone()));
+            }
+        }
+        Ok(None)
     }
 
     fn go_type_facts(&mut self, file: &str, owner: &str) -> anyhow::Result<Vec<GoType>> {
@@ -347,4 +417,47 @@ impl Resolver<'_> {
         let package = self.go_package(a)?;
         Ok(package.is_some() && package == self.go_package(b)?)
     }
+}
+
+fn custom_go_tag(file: &str, tag: &str) -> bool {
+    // Platform, toolchain and experiment tags are not disabled by default.
+    file.strip_suffix(".go")
+        .and_then(|path| path.rsplit_once('_'))
+        .is_some_and(|(_, suffix)| suffix == tag)
+        && tag.bytes().all(|byte| byte.is_ascii_lowercase())
+        && !matches!(
+            tag,
+            "aix"
+                | "android"
+                | "darwin"
+                | "dragonfly"
+                | "freebsd"
+                | "illumos"
+                | "ios"
+                | "js"
+                | "linux"
+                | "netbsd"
+                | "openbsd"
+                | "plan"
+                | "solaris"
+                | "wasip"
+                | "windows"
+                | "unix"
+                | "arm"
+                | "loong"
+                | "mips"
+                | "mipsle"
+                | "ppc"
+                | "riscv"
+                | "s"
+                | "wasm"
+                | "cgo"
+                | "gc"
+                | "gccgo"
+                | "race"
+                | "msan"
+                | "asan"
+                | "boringcrypto"
+                | "purego"
+        )
 }

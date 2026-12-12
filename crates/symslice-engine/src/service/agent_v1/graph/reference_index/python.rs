@@ -80,6 +80,9 @@ impl Resolver<'_> {
         let Some(name) = row.qualifier.as_deref() else {
             return Ok(ambiguous);
         };
+        if row.flags & ref_flags::PYTHON_UNION != 0 {
+            return self.classify_python_union(file, name);
+        }
         let Some(class) = self.python_class(file, name, row.specifier.as_deref())? else {
             return Ok(ambiguous);
         };
@@ -101,6 +104,47 @@ impl Resolver<'_> {
             }
         }
         Ok((!order.complete).then_some((Quality::Ambiguous, None)))
+    }
+
+    fn classify_python_union(&mut self, file: &str, classes: &str) -> anyhow::Result<Verdict> {
+        let ambiguous = Some((Quality::Ambiguous, None));
+        let mut common = None;
+        for encoded in classes.split(';') {
+            let Some((name, module)) = encoded.split_once('|') else {
+                return Ok(ambiguous);
+            };
+            let Some(class) =
+                self.python_class(file, name, (!module.is_empty()).then_some(module))?
+            else {
+                return Ok(ambiguous);
+            };
+            let order = self.python_order(&class, &mut Vec::new())?;
+            let mut found = None;
+            for (depth, base) in order.classes.iter().enumerate() {
+                let mut candidates = self.definitions.iter().enumerate().filter(|(_, def)| {
+                    def.file_path == base.file && container(&def.qualified_name) == base.name
+                });
+                if let Some((index, _)) = candidates.next() {
+                    if depth == 0 || candidates.next().is_some() {
+                        return Ok(ambiguous);
+                    }
+                    found = Some(index);
+                    break;
+                }
+            }
+            let Some(index) = found else {
+                return Ok(ambiguous);
+            };
+            if common
+                .replace(index)
+                .is_some_and(|previous| previous != index)
+            {
+                return Ok(ambiguous);
+            }
+        }
+        Ok(common
+            .and_then(|index| self.targets.iter().position(|&target| target == index))
+            .map(|target| (Quality::Resolved, Some(target))))
     }
 
     fn python_class(

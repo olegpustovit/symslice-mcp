@@ -1,4 +1,43 @@
 use super::{build_env_from, owned, reference_rows};
+
+#[test]
+fn go_package_calls_and_default_build_variant_are_resolved() {
+    let env = build_env_from(
+        false,
+        &[
+            ("go.mod", "module example.test/local\n"),
+            (
+                "pkg/a.go",
+                "package pkg\nfunc Open() Value { return Value{} }\n",
+            ),
+            ("pkg/object.go", "package pkg\ntype Value struct{}\n"),
+            (
+                "pkg/method_default.go",
+                "//go:build !alternate\n\npackage pkg\nfunc (Value) Run() {}\n",
+            ),
+            (
+                "pkg/method_alternate.go",
+                "//go:build alternate\n\npackage pkg\nfunc (Value) Run() {}\n",
+            ),
+            (
+                "client/app.go",
+                "package client\nimport \"example.test/local/pkg\"\nfunc call() { pkg.Open().Run() }\n",
+            ),
+        ],
+    );
+    for (reference, expected) in [
+        ("pkg/a.go:2", true),
+        ("pkg/method_default.go:4", true),
+        ("pkg/method_alternate.go:4", false),
+    ] {
+        let response = env.call("references", json!({"ref":reference})).unwrap();
+        assert_eq!(
+            reference_rows(&response, "files").contains(&("client/app.go".to_owned(), 3)),
+            expected,
+            "{response}"
+        );
+    }
+}
 use serde_json::json;
 
 #[test]

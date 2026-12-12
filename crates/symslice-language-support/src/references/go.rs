@@ -65,6 +65,7 @@ impl Walk<'_> {
                 self.go_expression(node.child_by_field_name("operand")?, up, next)
             }
             "composite_literal" => self.go_type(node.child_by_field_name("type")?, up),
+            "type_assertion_expression" => self.go_type(node.child_by_field_name("type")?, up),
             "index_expression" => {
                 let base = self.go_expression(node.child_by_field_name("operand")?, up, next)?;
                 Some(format!("{base};[]"))
@@ -202,7 +203,12 @@ impl Walk<'_> {
         let Some(operand) = selector.child_by_field_name("operand") else {
             return;
         };
-        if operand.kind() == "identifier" && self.go_import(operand, up).is_some() {
+        if operand.kind() == "identifier"
+            && let Some(path) = self.go_import(operand, up)
+        {
+            row.flags |= ref_flags::GO_PACKAGE_MEMBER;
+            row.specifier = Some(path.to_owned());
+            row.qualifier = Some(self.text(operand).to_owned());
             return;
         }
         row.flags |= ref_flags::GO_RECEIVER;

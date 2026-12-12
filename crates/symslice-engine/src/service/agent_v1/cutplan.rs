@@ -530,7 +530,7 @@ impl CodeService {
     // ── references adapter ─────────────────────────────────────────────────
 
     pub(in crate::service) fn cutplan_references(&self, v: Value) -> anyhow::Result<Value> {
-        let args: ReferencesArgs = match serde_json::from_value(v) {
+        let mut args: ReferencesArgs = match serde_json::from_value(v) {
             Ok(a) => a,
             Err(e) => {
                 return self.error_response(
@@ -550,6 +550,12 @@ impl CodeService {
             Err(e) => return self.error_response(&MetaBuilder::new(0), e),
         };
 
+        if args.kind == "symbol"
+            && let Some(reference) = args.r#ref.as_mut()
+            && let Err(error) = self.resolve_declaration_location(&sid, reference)
+        {
+            return self.error_response(&MetaBuilder::new(0), error);
+        }
         let translated = match args.kind.as_str() {
             "symbol" => {
                 let Some(ref_str) = args.r#ref.as_deref() else {
@@ -633,7 +639,7 @@ impl CodeService {
     // ── impact adapter ─────────────────────────────────────────────────────
 
     pub(in crate::service) fn cutplan_impact(&self, v: Value) -> anyhow::Result<Value> {
-        let args: ImpactArgs = match serde_json::from_value(v) {
+        let mut args: ImpactArgs = match serde_json::from_value(v) {
             Ok(a) => a,
             Err(e) => {
                 return self.error_response(
@@ -653,6 +659,9 @@ impl CodeService {
             Err(e) => return self.error_response(&MetaBuilder::new(0), e),
         };
 
+        if let Err(error) = self.resolve_declaration_location(&sid, &mut args.r#ref) {
+            return self.error_response(&MetaBuilder::new(0), error);
+        }
         match args.analysis.as_str() {
             // P2.2: blast_radius is symbol-scoped — bypass the legacy
             // file-importer path entirely. Walk symbol references, dedupe
@@ -670,6 +679,52 @@ impl CodeService {
                 ),
             ),
         }
+    }
+
+    fn resolve_declaration_location(
+        &self,
+        sid: &str,
+        reference: &mut String,
+    ) -> Result<(), ToolError> {
+        let Some((path, line)) = declaration_location(reference) else {
+            return Ok(());
+        };
+        let error = |code, reason: &str| {
+            ToolError::new(
+                if code == "NOT_FOUND" {
+                    ToolErrorCategory::NotFound
+                } else {
+                    ToolErrorCategory::InvalidArgument
+                },
+                code,
+                format!("Declaration at '{reference}': {reason}"),
+                json!({"ref":reference}),
+            )
+        };
+        let outline = self
+            .open_repo_store(sid)?
+            .file_outline(path)
+            .map_err(|_| error("NOT_FOUND", "could not read indexed declarations"))?;
+        let mut matching = outline
+            .iter()
+            .filter(|row| row["line"].as_u64() == Some(u64::from(line)))
+            .filter_map(|row| row["id"].as_str());
+        *reference = match (matching.next(), matching.next()) {
+            (Some(id), None) => id.to_owned(),
+            (None, _) => {
+                return Err(error(
+                    "NOT_FOUND",
+                    "no indexed declaration starts on this line",
+                ));
+            }
+            _ => {
+                return Err(error(
+                    "INVALID_ARGUMENT",
+                    "multiple declarations start here; pass a symbol ref",
+                ));
+            }
+        };
+        Ok(())
     }
 
     /// Strict-ref check. A structured ref (`path::Name#kind` or
@@ -1081,6 +1136,18 @@ fn parse_ref_string(s: &str) -> Value {
     json!({ "kind": "file", "path": trimmed })
 }
 
+pub(in crate::service) fn declaration_location(reference: &str) -> Option<(&str, u32)> {
+    let (path, line) = reference.rsplit_once(':')?;
+    if path.is_empty()
+        || path.contains("::")
+        || line.is_empty()
+        || !line.bytes().all(|b| b.is_ascii_digit())
+    {
+        return None;
+    }
+    Some((path, line.parse().unwrap_or(0)))
+}
+
 pub(in crate::service) fn single_colon_symbol(reference: &str) -> Option<(&str, &str)> {
     let start = match reference.as_bytes() {
         [letter, b':', b'/' | b'\\', ..] if letter.is_ascii_alphabetic() => 2,
@@ -1137,7 +1204,12 @@ pub(super) fn extract_identifier_from_ref(s: &str) -> Option<String> {
         None
     } else {
         // Last segment of the qualified name (e.g. `Foo.bar` → "bar").
-        Some(bare.rsplit(['.', ':']).next().unwrap_or(bare).to_string())
+        let name = bare.rsplit(['.', ':']).next().unwrap_or(bare);
+        Some(
+            name.split_once('~')
+                .map_or(name, |(name, _)| name)
+                .to_string(),
+        )
     }
 }
 
