@@ -214,7 +214,8 @@ fn extract_warning_codes(body: &str) -> Vec<String> {
             .take_while(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || *c == '_')
             .collect();
         // Environment variables and documented per-ref errors are not warnings.
-        let is_env_var = token.starts_with("SYMSLICE_") || token == "RUST_LOG";
+        let is_env_var = token.starts_with("SYMSLICE_")
+            || matches!(token.as_str(), "RUST_LOG" | "RIPGREP_CONFIG_PATH");
         if token.len() >= 5
             && token.contains('_')
             && !is_env_var
@@ -241,9 +242,13 @@ mod self_tests {
     #[test]
     fn extract_warning_codes_picks_codes_only() {
         let codes = extract_warning_codes(
-            "expect `OUTLINE_FIRST` and `TOKEN_HEAVY_READ` warnings; `STALE_ID` is a per-ref error",
+            "expect `OUTLINE_FIRST` and `TOKEN_HEAVY_READ` warnings; `STALE_ID` is a per-ref error and `RIPGREP_CONFIG_PATH` is an environment variable",
         );
-        assert!(!codes.iter().any(|c| c == "STALE_ID"));
+        assert!(
+            !codes
+                .iter()
+                .any(|c| c == "STALE_ID" || c == "RIPGREP_CONFIG_PATH")
+        );
         assert!(codes.iter().any(|c| c == "OUTLINE_FIRST"));
         assert!(codes.iter().any(|c| c == "TOKEN_HEAVY_READ"));
     }

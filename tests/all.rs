@@ -58,9 +58,6 @@ mod fuzzy_two_lane;
 #[cfg(unix)]
 #[path = "grep_show_cli.rs"]
 mod grep_show_cli;
-#[cfg(target_os = "linux")]
-#[path = "shim_cli.rs"]
-mod shim_cli;
 #[path = "hooks_cli.rs"]
 mod hooks_cli;
 #[path = "hotspots.rs"]
@@ -110,6 +107,9 @@ mod search_scope_exclusion;
 mod self_dogfood;
 #[path = "session_stats.rs"]
 mod session_stats;
+#[cfg(target_os = "linux")]
+#[path = "shim_cli.rs"]
+mod shim_cli;
 #[path = "stdio_pipeline.rs"]
 mod stdio_pipeline;
 #[path = "symbol_body_in_search.rs"]
