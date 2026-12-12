@@ -100,13 +100,75 @@
       signature: item.signature ?? item.text?.split('\n', 1)[0], body: item.text,
     })));
   };
+  const refRows = (files, ambiguous) => Object.entries(files ?? {}).flatMap(([path, rows]) =>
+    rows.map(([line, column, kind, name]) => ({path, line, column, kind, name, ambiguous})));
   api.refs = (a, b) => {
     const reply = references(a, b);
-    return list(reply, Object.entries(reply.data?.files ?? {}).flatMap(([path, rows]) =>
-      rows.map(([line, column, kind, name]) => ({path, line, column, kind, name}))));
+    const data = reply.data;
+    return list(reply, [...refRows(data?.files, false), ...refRows(data?.ambiguous, true),
+      ...refRows(data?.weak, true)]);
   };
-  api.compact = rows => rows.map(({path, file, line, signature, name}) =>
-    [`${path ?? file}:${line}`, signature ?? name ?? ''].join(' ').trimEnd()).join('\n');
+  const formatRow = (row, compact) => {
+    if (!isPlain(row)) return typeof row === 'string' ? row : stringify(row) ?? '';
+    const path = row.path ?? row.file;
+    const line = row.line ?? row.lines?.[0];
+    if (typeof row.body === 'string' && path && line != null) {
+      const lines = row.body.split('\n');
+      const numbered = (s, i) => row.lines && !row.truncated
+        ? String(line + i).padStart(6) + '\t' + s : s;
+      const omit = compact && !row.truncated && lines.length > 32;
+      const body = omit ? [...lines.slice(0, 20).map(numbered),
+        '… lines ' + (line + 20) + '-' + (line + lines.length - 9) + ' omitted …',
+        ...lines.slice(-8).map((s, i) => numbered(s, lines.length - 8 + i))]
+        : (row.body ? lines.map(numbered) : []);
+      return [row.header ?? '## ' + path + ':' + (row.lines?.join('-') ?? line), ...body,
+        ...(row.more ? ['## more: symslice show ' + row.more] : row.hint ? [row.hint] : [])].join('\n');
+    }
+    if (path && line != null) {
+      const sep = row.matched === false ? '-' : ':';
+      const loc = path + sep + line;
+      if (typeof row.text === 'string') return loc + sep + row.text;
+      if (!compact && (row.ref || row.kind)) {
+        const name = (row.name ?? row.ref?.split('::')[1])?.split('#')[0];
+        return loc + ': ' + (name ?? (row.kind === 'def' ? '(definition)' : '(top level)')) +
+          (row.signature ? ': ' + row.signature : '');
+      }
+      return [loc, row.signature ?? row.name ?? ''].join(' ').trimEnd();
+    }
+    return row.message ?? stringify(row);
+  };
+  api.compact = rows => rows.map(row => formatRow(row, true)).join('\n');
+  api.text = value => {
+    if (Array.isArray(value)) {
+      let previous;
+      return value.map(row => {
+        const key = row?.symbol && row.path + ':' + row.symbol.lines.join('-');
+        const header = key && key !== previous && row.line !== row.symbol.lines[0]
+          ? '## ' + row.path + ' > ' + row.symbol.name + ' L' + row.symbol.lines.join('-') + '\n' : '';
+        previous = key;
+        return header + formatRow(row, false);
+      }).join('\n');
+    }
+    if (Array.isArray(value?.items)) return api.text(value.items);
+    const data = value?.data;
+    if (data?.symbols) return api.text(data.symbols.map(([line, , name, signature]) =>
+      ({path: data.path, line, name, signature})));
+    if (Array.isArray(data?.items)) return api.text(data.items);
+    if (isPlain(data?.files) && typeof data.identifier === 'string') {
+      const section = (label, rows) => rows.length ? [label, api.text(rows)] : [];
+      return [api.text(refRows(data.files, false)),
+        ...section('## possible references', refRows(data.ambiguous, true)),
+        ...section('## name-only matches', refRows(data.weak, true)),
+        ...(data.follow_up ? ['## ' + data.name_only_count + ' name-only matches. ' +
+          data.follow_up.tool + '(' + stringify(data.follow_up.args) + ')'] : []),
+      ].filter(Boolean).join('\n');
+    }
+    for (const kind of ['imports', 'importers']) {
+      if (data?.[kind]) return api.text(Object.entries(data[kind]).flatMap(([dir, names]) =>
+        names.map(name => dir ? dir + '/' + name : name)));
+    }
+    return formatRow(data ?? value, false);
+  };
   const graph = (reply, items) => ({
     items,
     truncated: reply.data?.truncated === true || (reply.warnings ?? []).includes('TRUNCATED'),
@@ -148,8 +210,8 @@
         : null;
     if (!a) argError('symbols', '(path: string, options?) or {path: string, ...}');
     const reply = api.outline(a);
-    return graph(reply, (reply.data?.symbols ?? []).map(([start, end, name, signature]) =>
-      ({ref: reply.data.path + '::' + name, start, end, signature})));
+    return graph(reply, (reply.data?.symbols ?? []).map(([line, end, name, signature]) =>
+      ({path: reply.data.path, ref: reply.data.path + '::' + name, line, end, name, signature})));
   };
   api.callees = (ref, options) => {
     const args = typeof ref === 'string'

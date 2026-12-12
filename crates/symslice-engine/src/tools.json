@@ -61,7 +61,7 @@
     "name": "references",
     "capabilities_version": "v3",
     "description": "Find bound uses and their callers.",
-    "outputSchema": {"type":"object","required":["ok"],"properties":{"ok":{"type":"boolean"},"data":{"type":"object","properties":{"files":{"type":"object"},"ambiguous_count":{"type":"integer"},"follow_up":{"type":"object"}}}}},
+    "outputSchema": {"type":"object","required":["ok"],"properties":{"ok":{"type":"boolean"},"data":{"type":"object","properties":{"files":{"type":"object"},"ambiguous_count":{"type":"integer"},"name_only_count":{"type":"integer"},"ambiguous":{"type":"object"},"weak":{"type":"object"},"follow_up":{"type":"object"}}}}},
     "inputSchema": {
       "type": "object",
       "properties": {

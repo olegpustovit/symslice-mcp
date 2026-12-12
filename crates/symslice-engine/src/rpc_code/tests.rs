@@ -318,7 +318,7 @@ fn code_declarations_are_progressive_and_match_the_golden() {
     let subset = subset["text"].as_str().unwrap();
     assert!(subset.contains("interface searchArgs") && subset.contains("function read("));
     assert!(!subset.contains("function outline(") && !subset.contains("type GraphResult"));
-    client.call(3, "describe", json!({"query":"search,outline,read,references,impact,health,callers,callees,imports,importers,symbols,refs,compact,call"}));
+    client.call(3, "describe", json!({"query":"search,outline,read,references,impact,health,callers,callees,imports,importers,symbols,refs,compact,text,call"}));
     assert_eq!(client.payload(3)["text"], include_str!("symslice.d.ts"));
     client.close().unwrap();
 }
@@ -512,6 +512,54 @@ fn workspace_exploration_matches_shell_flags_and_show_targets() {
         wire["result"]["structuredContent"],
         json!({"result":"just the answer"})
     );
+    client.close().unwrap();
+}
+
+#[test]
+fn code_text_preserves_numbered_bodies_and_bare_show_keeps_distinct_blocks() {
+    let mut client = start_with_profile(None, "a", ToolProfile::Code);
+    fixture(&client);
+    std::fs::write(
+        client.root().join("a/src/dupes.py"),
+        "def twice():\n    return 'first'\n\ndef twice():\n    return 'second'\n",
+    )
+    .unwrap();
+    let long = (1..=40).map(|i| format!("line {i}\n")).collect::<String>();
+    std::fs::write(client.root().join("a/long.txt"), long).unwrap();
+    client.init(json!({}));
+    client.call(
+        1,
+        "code.run",
+        json!({"code":r#"
+        const s = symslice;
+        const two = s.show('twice');
+        const symbol = s.symbols('src/dupes.py').items[0];
+        const range = s.show('long.txt:1-40');
+        return {two: two.map(x => x.line), symbol, shown: s.text(two),
+                compact: s.compact(range), full: s.text(range),
+                grep: s.text(s.grep('second', {glob:'src/dupes.py'})),
+                compactGrep: s.compact(s.grep('second', {glob:'src/dupes.py'}))};
+    "#}),
+    );
+    let reply = client.payload(1);
+    let result = &reply["result"];
+    assert_eq!(result["two"], json!([1, 4]), "{reply}");
+    assert_eq!(result["symbol"]["line"], 1, "{reply}");
+    assert!(result["symbol"].get("start").is_none());
+    let shown = result["shown"].as_str().unwrap();
+    assert!(shown.contains("     2\t    return 'first'"), "{shown}");
+    assert!(shown.contains("     5\t    return 'second'"), "{shown}");
+    let compact = result["compact"].as_str().unwrap();
+    assert!(
+        compact.contains("lines 21-32 omitted") && compact.contains("    40\tline 40"),
+        "{compact}"
+    );
+    assert!(result["full"].as_str().unwrap().contains("    25\tline 25"));
+    assert_eq!(
+        result["grep"],
+        "## src/dupes.py > twice L4-5\nsrc/dupes.py:5:    return 'second'"
+    );
+    assert_eq!(result["compactGrep"], "src/dupes.py:5:    return 'second'");
     client.close().unwrap();
 }
 

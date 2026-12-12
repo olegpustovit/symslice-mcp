@@ -669,9 +669,11 @@ fn references(data: &mut Value, args: &Value) {
         .filter(|n| n.as_u64().unwrap_or(0) > 0)
     {
         out.insert("ambiguous_count".into(), count.clone());
-        if args["include_weak"] == true {
-            out.insert("ambiguous".into(), group_rows(obj.get("ambiguous")));
-        } else {
+        out.insert("ambiguous".into(), group_rows(obj.get("ambiguous")));
+    }
+    if let Some(count) = obj.get("name_only_count") {
+        out.insert("name_only_count".into(), count.clone());
+        if args["include_weak"] != true {
             let mut next = args.clone();
             next["include_weak"] = json!(true);
             out.insert("follow_up".into(), json!({"tool":"references","args":next}));

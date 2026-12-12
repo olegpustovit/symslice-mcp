@@ -569,6 +569,7 @@ impl CodeService {
                 let mut t = json!({
                     "source_id": sid,
                     "graph": "find_references",
+                    "separate_name_only": true,
                     "identifier": identifier,
                     "target_id": self.resolve_structured_ref(&sid, ref_str, &identifier).ok().flatten(),
                 });
@@ -1204,7 +1205,10 @@ fn reshape_references_symbol(value: &mut Value, ref_str: Option<&str>, include_w
     data.remove("definition_count");
     data.remove("graph");
     data.remove("identifier_reference_count");
-    data.remove("candidate_text_hit_count");
+    let name_only_count = data.remove("candidate_text_hit_count");
+    if let Some(count) = name_only_count.filter(|v| v.as_u64().unwrap_or_default() > 0) {
+        data.insert("name_only_count".into(), count);
+    }
 }
 
 // P2.2/P2.3 implementations live inline in `cutplan_impact_blast_radius` and
@@ -1234,7 +1238,6 @@ impl CodeService {
         if args.get("limit").is_none() {
             args["limit"] = json!(200);
         }
-        args["include_weak"] = json!(true);
         self.dispatch("references", args)
     }
 

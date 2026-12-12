@@ -111,6 +111,7 @@ fn group(
     resolution: &Resolution,
     filter: &RefFilter<'_>,
     definitions: bool,
+    separate_name_only: bool,
 ) -> anyhow::Result<Grouped> {
     let mut grouped = Grouped {
         resolved: Vec::new(),
@@ -131,12 +132,29 @@ fn group(
         }
         let rows = match hit.quality {
             Quality::Resolved => &mut grouped.resolved,
+            Quality::Ambiguous if separate_name_only && !has_context(resolution, hit) => {
+                &mut grouped.lexical
+            }
             Quality::Ambiguous => &mut grouped.ambiguous,
             Quality::Lexical => &mut grouped.lexical,
         };
         rows.push(hit_json(resolution, hit));
     }
     Ok(grouped)
+}
+
+fn has_context(resolution: &Resolution, hit: &Hit) -> bool {
+    let row = &hit.row;
+    if row.specifier.is_some() {
+        return true;
+    }
+    row.flags & ref_flags::CALL != 0
+        && row.enclosing.is_some()
+        && (row.qualifier.is_some()
+            || resolution.targets.iter().any(|&i| {
+                std::path::Path::new(&hit.file).parent()
+                    == std::path::Path::new(&resolution.definitions[i].file_path).parent()
+            }))
 }
 
 fn truncate_resolved_by_file(rows: &mut Vec<Value>, limit: usize) {
@@ -330,7 +348,7 @@ impl CodeService {
         let (mut total_resolved, mut total_ambiguous, mut total_lexical) = (0, 0, 0);
         for ident in identifiers {
             let resolution = reference_index::resolve(store, ident, None)?;
-            let grouped = group(&resolution, &filter, false)?;
+            let grouped = group(&resolution, &filter, false, false)?;
             total_resolved += grouped.resolved.len();
             total_ambiguous += grouped.ambiguous.len();
             total_lexical += grouped.lexical.len();
@@ -369,7 +387,7 @@ impl CodeService {
             mut resolved,
             mut ambiguous,
             mut lexical,
-        } = group(&resolution, &filter, true)?;
+        } = group(&resolution, &filter, true, args.separate_name_only)?;
         let totals = (resolved.len(), ambiguous.len(), lexical.len());
         let limit = args.limit.unwrap_or(50).clamp(1, 500);
         let diversify =

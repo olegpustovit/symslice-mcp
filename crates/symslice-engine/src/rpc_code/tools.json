@@ -1,7 +1,7 @@
 [
   {
     "name": "code.run",
-    "description": "Chain JS lookups. grep(pattern,opts), show(targets), files(glob), callers(ref). Return only what you need, at most a few hundred lines. Example: const s=symslice,h=s.grep('invalid port',{F:true})[0]; if(!h?.symbol)return []; return [...s.show(h.path+':'+h.line).map(x=>x.body),s.compact(s.callers(h.path+'::'+h.symbol.name))];",
+    "description": "Replaces rg/grep + sed/cat + reference hunting in one script. grep(pattern,opts), show(targets), callers(ref), text(result). Return only what you need, at most a few hundred lines. Example: const s=symslice,h=s.grep('invalid port',{F:true})[0]; if(!h?.symbol)return []; return [s.text(s.show(h.path+':'+h.line)),s.compact(s.callers(h.path+'::'+h.symbol.name))];",
     "outputSchema": {"type":"object","properties":{"result":{},"logs":{"type":"array"},"calls":{"type":"array"},"error":{"type":"object"}}},
     "inputSchema": {"type":"object","properties":{"code":{"type":"string"}},"required":["code"],"additionalProperties":false}
   },

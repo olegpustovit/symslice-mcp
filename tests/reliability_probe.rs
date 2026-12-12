@@ -1293,14 +1293,10 @@ fn references_label_unresolved_receivers_ambiguous() {
         "{r}"
     );
     assert_eq!(r["data"]["ambiguous_count"], 1, "{r}");
-    assert!(r["data"].get("ambiguous").is_none(), "{r}");
-    let expanded = env
-        .call("references", r["data"]["follow_up"]["args"].clone())
-        .unwrap();
     assert_eq!(
-        reference_rows(&expanded, "ambiguous"),
+        reference_rows(&r, "ambiguous"),
         owned(&[("refs/shapes.py", 12)]),
-        "{expanded}"
+        "{r}"
     );
     let square = env
         .call(

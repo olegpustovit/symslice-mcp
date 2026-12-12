@@ -46,9 +46,9 @@ declare namespace symslice {
     scope?: string;
     include_weak?: boolean;
   }
-  function references(ref: string, options?: Omit<referencesArgs, "ref">): ToolReply<{identifier?: string; files?: Record<string, [line: number, column: number | null, kind: string, enclosing?: string][]>; ambiguous?: Record<string, [line: number, column: number | null, kind: string, enclosing?: string][]>; imports?: Record<string, string[]>; importers?: Record<string, string[]>; truncated?: boolean}>;
-  function references(args?: referencesArgs): ToolReply<{identifier?: string; files?: Record<string, [line: number, column: number | null, kind: string, enclosing?: string][]>; ambiguous?: Record<string, [line: number, column: number | null, kind: string, enclosing?: string][]>; imports?: Record<string, string[]>; importers?: Record<string, string[]>; truncated?: boolean}>;
-  function refs(ref: string | referencesArgs, options?: Omit<referencesArgs, "ref">): {path: string; line: number; column: number | null; kind: string; name?: string}[];
+  function references(ref: string, options?: Omit<referencesArgs, "ref">): ToolReply<{identifier?: string; files?: Record<string, [line: number, column: number | null, kind: string, enclosing?: string][]>; ambiguous?: Record<string, [line: number, column: number | null, kind: string, enclosing?: string][]>; name_only_count?: number; imports?: Record<string, string[]>; importers?: Record<string, string[]>; truncated?: boolean}>;
+  function references(args?: referencesArgs): ToolReply<{identifier?: string; files?: Record<string, [line: number, column: number | null, kind: string, enclosing?: string][]>; ambiguous?: Record<string, [line: number, column: number | null, kind: string, enclosing?: string][]>; name_only_count?: number; imports?: Record<string, string[]>; importers?: Record<string, string[]>; truncated?: boolean}>;
+  function refs(ref: string | referencesArgs, options?: Omit<referencesArgs, "ref">): {path: string; line: number; column: number | null; kind: string; name?: string; ambiguous: boolean}[];
   // Check affected files or rename collisions.
   interface impactArgs {
     analysis?: "blast_radius" | "rename_safety";
@@ -73,16 +73,17 @@ declare namespace symslice {
   function health(analysis: string, options?: Omit<healthArgs, "analysis">): ToolReply<Record<string, unknown>>;
   function health(args: healthArgs): ToolReply<Record<string, unknown>>;
   type GraphResult<T> = {items: T[]; truncated: boolean; warnings: string[]; confidence?: string};
-  // Call sites with enclosing symbol refs and an ambiguity flag.
+  // Call sites with enclosing refs and ambiguity.
   function callers(ref: string, options?: {limit?: number; scope?: string}): GraphResult<{file: string; line: number; column: number | null; ref: string; ambiguous: boolean}>;
-  // Resolved outgoing call sites for an indexed path::Name ref.
+  // Resolved outgoing calls.
   function callees(ref: string): GraphResult<{line: number; column: number; ref: string; signature: string}> & {unresolved: number};
-  // Paths with resolved imports from this file.
+  // Files importing this file.
   function importers(path: string): GraphResult<string>;
-  // Resolved outgoing import paths.
+  // Files imported by this file.
   function imports(path: string): GraphResult<string>;
-  // File outline rows with symbol refs and signatures.
-  function symbols(path: string): GraphResult<{ref: string; start: number; end: number; signature: string}>;
-  function compact(rows: {path?: string; file?: string; line?: number; signature?: string; name?: string}[]): string;
+  // Symbols and signatures.
+  function symbols(path: string): GraphResult<{path: string; ref: string; line: number; end: number; name: string; signature: string}>;
+  function compact(rows: {path?: string; file?: string; line?: number; signature?: string; name?: string; body?: string; text?: string}[]): string;
+  function text(result: unknown): string;
   function call(name: "search" | "outline" | "read" | "references" | "impact" | "health", args?: Record<string, unknown>): ToolReply<unknown>;
 }

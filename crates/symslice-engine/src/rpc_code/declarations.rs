@@ -17,7 +17,7 @@ const EXPLORATION: &[(&str, &str)] = &[
     ),
     (
         "show",
-        "function show(targets: string | string[]): {path: string; line: number; lines: [number, number]; body: string; more: string | null}[];",
+        "function show(targets: string | string[]): {path: string; line: number; lines: [number, number]; body: string; header: string; more: string | null}[];",
     ),
     (
         "files",
@@ -30,31 +30,21 @@ const GRAPH: &[(&str, &str, &str, &str)] = &[
         "callers",
         "ref",
         "{file: string; line: number; column: number | null; ref: string; ambiguous: boolean}",
-        "Call sites with enclosing symbol refs and an ambiguity flag.",
+        "Call sites with enclosing refs and ambiguity.",
     ),
     (
         "callees",
         "ref",
         "{line: number; column: number; ref: string; signature: string}",
-        "Resolved outgoing call sites for an indexed path::Name ref.",
+        "Resolved outgoing calls.",
     ),
-    (
-        "importers",
-        "path",
-        "string",
-        "Paths with resolved imports from this file.",
-    ),
-    (
-        "imports",
-        "path",
-        "string",
-        "Resolved outgoing import paths.",
-    ),
+    ("importers", "path", "string", "Files importing this file."),
+    ("imports", "path", "string", "Files imported by this file."),
     (
         "symbols",
         "path",
-        "{ref: string; start: number; end: number; signature: string}",
-        "File outline rows with symbol refs and signatures.",
+        "{path: string; ref: string; line: number; end: number; name: string; signature: string}",
+        "Symbols and signatures.",
     ),
 ];
 
@@ -85,7 +75,7 @@ pub(super) fn describe(query: &str) -> Value {
 }
 
 fn known(name: &str) -> bool {
-    matches!(name, "call" | "refs" | "compact")
+    matches!(name, "call" | "refs" | "compact" | "text")
         || EXPLORATION.iter().any(|(helper, _)| *helper == name)
         || GRAPH.iter().any(|g| g.0 == name)
         || tool_definitions().iter().any(|tool| tool["name"] == name)
@@ -149,7 +139,7 @@ fn index() -> String {
         );
     }
     text.push_str("  function grep(pattern: string, opts?: object): object[];\n  function show(targets: string | string[]): object[];\n  function files(glob?: string | string[]): string[];\n");
-    text.push_str("  function refs(ref: string | object, options?: object): object[];\n  function compact(rows: object[]): string;\n  function call(name: string, args?: object): ToolReply; // Dispatch by name\n}\n");
+    text.push_str("  function refs(ref: string | object, options?: object): object[];\n  function compact(rows: object[]): string;\n  function text(result: unknown): string;\n  function call(name: string, args?: object): ToolReply; // Dispatch by name\n}\n");
     text
 }
 
@@ -170,7 +160,7 @@ fn declarations(names: &[&str]) -> String {
         if names.contains(&name) || (refs && name == "references") {
             tool_declaration(&mut text, name, tool);
             if refs && name == "references" {
-                text.push_str("  function refs(ref: string | referencesArgs, options?: Omit<referencesArgs, \"ref\">): {path: string; line: number; column: number | null; kind: string; name?: string}[];\n");
+                text.push_str("  function refs(ref: string | referencesArgs, options?: Omit<referencesArgs, \"ref\">): {path: string; line: number; column: number | null; kind: string; name?: string; ambiguous: boolean}[];\n");
             }
         }
     }
@@ -194,7 +184,10 @@ fn declarations(names: &[&str]) -> String {
         }
     }
     if names.contains(&"compact") {
-        text.push_str("  function compact(rows: {path?: string; file?: string; line?: number; signature?: string; name?: string}[]): string;\n");
+        text.push_str("  function compact(rows: {path?: string; file?: string; line?: number; signature?: string; name?: string; body?: string; text?: string}[]): string;\n");
+    }
+    if names.contains(&"text") {
+        text.push_str("  function text(result: unknown): string;\n");
     }
     if call {
         text.push_str("  function call(name: \"search\" | \"outline\" | \"read\" | \"references\" | \"impact\" | \"health\", args?: Record<string, unknown>): ToolReply<unknown>;\n");
@@ -301,7 +294,7 @@ fn tool_details(name: &str) -> (&'static [&'static str], &'static str) {
         ),
         "references" => (
             &["limit?: number", "scope?: string", "include_weak?: boolean"],
-            "{identifier?: string; files?: Record<string, [line: number, column: number | null, kind: string, enclosing?: string][]>; ambiguous?: Record<string, [line: number, column: number | null, kind: string, enclosing?: string][]>; imports?: Record<string, string[]>; importers?: Record<string, string[]>; truncated?: boolean}",
+            "{identifier?: string; files?: Record<string, [line: number, column: number | null, kind: string, enclosing?: string][]>; ambiguous?: Record<string, [line: number, column: number | null, kind: string, enclosing?: string][]>; name_only_count?: number; imports?: Record<string, string[]>; importers?: Record<string, string[]>; truncated?: boolean}",
         ),
         "impact" => (
             &["limit?: number", "scope?: string", "max_tokens?: number"],

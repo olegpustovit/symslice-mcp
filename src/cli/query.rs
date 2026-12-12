@@ -13,6 +13,8 @@ use super::{LogFormat, arg_string, init_tracing, option_string, take_flag};
 mod output;
 
 const HELP: &str = "Usage: symslice [--json] COMMAND
+  grep [OPTIONS] PATTERN [PATH...]  Search text with enclosing symbols
+  show TARGET...  Print numbered symbol bodies or line ranges
   search QUERY [--mode keyword|nl|regex] [--scope GLOB] [--limit N] [--cursor CURSOR]
   outline PATH | --repo
   read REF... [--full]     path::Name, path:Name, path:line or path:start-end
@@ -59,7 +61,7 @@ fn run_query() -> anyhow::Result<bool> {
     let command = arg_string(args.remove(0))?;
     let all = command == "refs" && take_flag(&mut args, "--all");
     let (tool, mut arguments) = parse(&command, args)?;
-    if tool == "references" && (!envelope || all) {
+    if tool == "references" && all {
         arguments["include_weak"] = json!(true);
     }
     init_tracing(LogFormat::Pretty);
@@ -77,7 +79,7 @@ fn run_query() -> anyhow::Result<bool> {
     }
     let (mut rendered, mut errors) = output::render(tool, &arguments, &answer, root.as_deref());
     if tool == "impact" && answer["ok"] == true {
-        let refs_args = json!({"ref": arguments["ref"], "include_weak": true});
+        let refs_args = json!({"ref": arguments["ref"]});
         // The impact call above already refreshed the index.
         let refs = service.dispatch("references", refs_args.clone())?;
         let (rows, _) = output::render("references", &refs_args, &refs, root.as_deref());
@@ -108,9 +110,12 @@ fn no_result(tool: &str, args: &Value, answer: &Value) -> bool {
                     .as_array()
                     .is_some_and(|items| items.iter().any(|item| item["code"].is_null()))
         }
-        "references" if args["scope"].is_null() => ["files", "ambiguous", "weak"]
-            .iter()
-            .all(|key| data[key].as_object().is_none_or(serde_json::Map::is_empty)),
+        "references" if args["scope"].is_null() => {
+            data["name_only_count"].is_null()
+                && ["files", "ambiguous", "weak"]
+                    .iter()
+                    .all(|key| data[key].as_object().is_none_or(serde_json::Map::is_empty))
+        }
         "outline" => {
             !data["error"].is_null()
                 || answer["warnings"].as_array().is_some_and(|warnings| {

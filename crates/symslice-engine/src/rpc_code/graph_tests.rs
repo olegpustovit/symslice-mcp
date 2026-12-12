@@ -13,6 +13,12 @@ fn callers_validates_refs_and_preserves_ambiguous_evidence() {
     )
     .unwrap();
     std::fs::write(root.join("other.py"), "def other():\n    target()\n").unwrap();
+    std::fs::create_dir(root.join("unrelated")).unwrap();
+    std::fs::write(
+        root.join("unrelated/orphan.py"),
+        "def orphan():\n    target()\n",
+    )
+    .unwrap();
     let service = CodeService::new(AppConfig::new(dir.path().join("index"))).unwrap();
     service.set_workspace(Some(root));
     service.warm_selected_workspace();
@@ -26,7 +32,9 @@ fn callers_validates_refs_and_preserves_ambiguous_evidence() {
         });
         const calls = symslice.callers('local.py::target');
         const limited = symslice.callers('local.py::target', {limit: 1});
-        return {failures, calls, confidence: calls.confidence, truncated: limited.truncated,
+        const refs = symslice.references('local.py::target').data;
+        const expanded = symslice.references(refs.follow_up.args).data;
+        return {failures, calls, refs, expanded, confidence: calls.confidence, truncated: limited.truncated,
                 scoped: symslice.callers('local.py::target', {scope: 'other.py'})};
     "#}),
     );
@@ -48,6 +56,17 @@ fn callers_validates_refs_and_preserves_ambiguous_evidence() {
     );
     assert_eq!(result["calls"][0]["ambiguous"], false, "{reply}");
     assert_eq!(result["calls"][1]["ambiguous"], true, "{reply}");
+    assert_eq!(result["calls"].as_array().unwrap().len(), 2, "{reply}");
+    assert_eq!(result["refs"]["name_only_count"], 1, "{reply}");
+    assert!(
+        result["refs"]["ambiguous"]["other.py"].is_array(),
+        "{reply}"
+    );
+    assert!(result["refs"].get("weak").is_none(), "{reply}");
+    assert!(
+        result["expanded"]["weak"]["unrelated/orphan.py"].is_array(),
+        "{reply}"
+    );
     assert_eq!(result["truncated"], true, "{reply}");
     assert_eq!(result["scoped"][0]["file"], "other.py", "{reply}");
 }

@@ -212,9 +212,10 @@ pub(crate) fn script_show(
                 bytes <= super::EXPLORATION_BYTES,
                 "Show is too broad. Request smaller ranges."
             );
+            let header = block.label(&index, &content, lines.len() as u32, end);
             let path = index.relative(&block.path).unwrap_or(block.display);
             let more = (shown_end < end).then(|| format!("{path}:{}-{end}", shown_end + 1));
-            items.push(json!({"path":path,"line":block.start,"lines":[block.start,shown_end],"body":body,"more":more}));
+            items.push(json!({"path":path,"line":block.start,"lines":[block.start,shown_end],"body":body,"more":more,"header":header}));
         }
     }
     Ok(json!(items))
@@ -394,10 +395,14 @@ fn anywhere(name: &str, service: &CodeService, root: Option<&Path>) -> Result<Ve
     let data = &answer["data"];
     let files = data["files"].as_array().cloned().unwrap_or_default();
     let rows = data["rows"].as_array().cloned().unwrap_or_default();
-    let located = |row: &Value| -> Option<(String, u32, String, String)> {
+    let located = |row: &Value| -> Option<(String, u32, String, String, String)> {
         let id = row[5].as_str()?;
         let (rel, tail) = id.split_once("::")?;
         let qualified = tail.rsplit_once('#').map_or(tail, |(q, _)| q);
+        let qualified = qualified
+            .rsplit_once('~')
+            .filter(|(_, suffix)| suffix.parse::<u32>().is_ok())
+            .map_or(qualified, |(name, _)| name);
         let path = files
             .get(usize::try_from(row[0].as_u64()?).ok()?)?
             .as_str()
@@ -407,18 +412,20 @@ fn anywhere(name: &str, service: &CodeService, root: Option<&Path>) -> Result<Ve
             u32::try_from(row[1].as_u64()?).ok()?,
             row[2].as_str().unwrap_or("").to_owned(),
             qualified.to_owned(),
+            id.to_owned(),
         ))
     };
     let all: Vec<_> = rows.iter().filter_map(located).collect();
+    let mut seen = std::collections::HashSet::new();
     let found: Vec<_> = all
         .iter()
-        .filter(|(_, _, _, q)| matches_name(q, &wanted))
+        .filter(|(path, line, _, q, _)| matches_name(q, &wanted) && seen.insert((path, line)))
         .collect();
     if found.is_empty() {
         let near: Vec<String> = all
             .iter()
             .take(5)
-            .map(|(p, l, k, q)| format!("{p}:{l}  {k} {q}"))
+            .map(|(p, l, k, q, _)| format!("{p}:{l}  {k} {q}"))
             .collect();
         return Err(if near.is_empty() {
             format!("no symbol named {name}. Try symslice grep -n '{wanted}'.")
@@ -429,7 +436,7 @@ fn anywhere(name: &str, service: &CodeService, root: Option<&Path>) -> Result<Ve
     if found.len() > MAX_BODIES {
         let list: Vec<String> = found
             .iter()
-            .map(|(p, l, k, q)| format!("{p}:{l}  {k} {q}"))
+            .map(|(p, l, k, q, _)| format!("{p}:{l}  {k} {q}"))
             .collect();
         return Err(format!(
             "{name} names {} symbols; show one with symslice show path:Name:\n{}",
@@ -437,15 +444,14 @@ fn anywhere(name: &str, service: &CodeService, root: Option<&Path>) -> Result<Ve
             list.join("\n")
         ));
     }
-    let refs: Vec<String> = found
-        .iter()
-        .map(|(p, _, _, q)| format!("{p}::{q}"))
-        .collect();
+    let refs: Vec<String> = found.iter().map(|(_, _, _, _, id)| id.clone()).collect();
     // The search above already refreshed the index.
     let answer = service
         .dispatch("read", json!({"refs": refs}))
         .map_err(|err| format!("{err:#}"))?;
-    let blocks = engine_blocks(&answer, root);
+    let mut blocks = engine_blocks(&answer, root);
+    let mut seen = std::collections::HashSet::new();
+    blocks.retain(|b| seen.insert((b.path.clone(), b.start, b.end)));
     if blocks.is_empty() {
         return Err(format!("could not read {name}"));
     }
@@ -460,6 +466,32 @@ impl Block {
             .map_or(end, |cap| end.min(self.start.saturating_add(cap - 1)));
         (end, shown_end)
     }
+
+    fn label(&self, index: &Spans, content: &[u8], total: u32, end: u32) -> String {
+        let block = self;
+        let spans = index.file(&block.path, Some(content));
+        let chain = spans::enclosing(&spans, block.start);
+        let symbol = chain
+            .iter()
+            .rposition(|s| s.start == block.start)
+            .map(|i| &chain[..=i])
+            .filter(|_| block.cap == Some(SYMBOL_CAP));
+        match symbol.and_then(spans::describe) {
+            Some(described) => format!("## {}  {described}", block.display),
+            None if block.end.is_none() && block.start == 1 => {
+                format!("## {}  ({total} lines)", block.display)
+            }
+            None => {
+                match spans::describe(&chain).filter(|_| chain.last().is_some_and(|s| end <= s.end))
+                {
+                    Some(described) => {
+                        format!("## {}:{}-{end}  in {described}", block.display, block.start)
+                    }
+                    None => format!("## {}:{}-{end}", block.display, block.start),
+                }
+            }
+        }
+    }
 }
 
 fn print_block(index: &Spans, block: &Block, out: &mut dyn Write) -> anyhow::Result<()> {
@@ -468,28 +500,7 @@ fn print_block(index: &Spans, block: &Block, out: &mut dyn Write) -> anyhow::Res
     let lines: Vec<&str> = text.lines().collect();
     let total = lines.len() as u32;
     let (end, shown_end) = block.ends(total);
-    let spans = index.file(&block.path, Some(&content));
-    let chain = spans::enclosing(&spans, block.start);
-    let symbol = chain
-        .iter()
-        .rposition(|s| s.start == block.start)
-        .map(|i| &chain[..=i])
-        .filter(|_| block.cap == Some(SYMBOL_CAP));
-    let label = match symbol.and_then(spans::describe) {
-        Some(described) => format!("## {}  {described}", block.display),
-        None if block.end.is_none() && block.start == 1 => {
-            format!("## {}  ({total} lines)", block.display)
-        }
-        None => {
-            match spans::describe(&chain).filter(|_| chain.last().is_some_and(|s| end <= s.end)) {
-                Some(described) => {
-                    format!("## {}:{}-{end}  in {described}", block.display, block.start)
-                }
-                None => format!("## {}:{}-{end}", block.display, block.start),
-            }
-        }
-    };
-    writeln!(out, "{label}")?;
+    writeln!(out, "{}", block.label(index, &content, total, end))?;
     if block.start > total {
         writeln!(out, "## {} has {total} lines", block.display)?;
         return Ok(());

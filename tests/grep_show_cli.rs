@@ -77,6 +77,19 @@ impl Fixture {
 }
 
 #[test]
+fn help_lists_grep_and_show() {
+    let help = Fixture::new().stdout(&["--help"], 0);
+    assert!(
+        help.lines()
+            .any(|line| line.trim_start().starts_with("grep "))
+    );
+    assert!(
+        help.lines()
+            .any(|line| line.trim_start().starts_with("show "))
+    );
+}
+
+#[test]
 fn grep_prints_rg_lines_under_enclosing_symbol_headers() {
     let fixture = Fixture::new();
     let expected = "## code.py > Foo.bar L2-3\n\
@@ -379,12 +392,18 @@ fn show_resolves_bare_names_and_reports_misses_on_stderr() {
 #[test]
 fn refs_and_impact_print_path_line_enclosing_text_with_name_only_collapsed() {
     let fixture = Fixture::new();
+    std::fs::write(
+        fixture.workspace.join("pkg/orphan.py"),
+        "def orphan():\n    helper()\n",
+    )
+    .unwrap();
     let output = fixture.run(&["refs", "a.py::helper"]);
     assert_eq!(output.status.code(), Some(0), "{output:?}");
     assert_eq!(
         String::from_utf8_lossy(&output.stdout),
         "a.py:1: (definition): def helper():\nc.py:4: use: a.helper()\n\
-         ## 1 more name-only match in 1 file: symslice refs --all -- 'a.py::helper'\n"
+         ## possible references\nc.py:5: use: return x.helper()\n\
+         ## 1 name-only match: symslice refs --all -- 'a.py::helper'\n"
     );
     // Confidence notes go to stderr so pipes see only rows.
     assert!(
@@ -392,7 +411,10 @@ fn refs_and_impact_print_path_line_enclosing_text_with_name_only_collapsed() {
         "{output:?}"
     );
     let all = fixture.stdout(&["refs", "--all", "a.py::helper"], 0);
-    assert!(all.ends_with("## name-only matches (same name, not resolved to this symbol)\nc.py:5: use: return x.helper()\n"), "{all}");
+    assert!(
+        all.ends_with("## name-only matches\npkg/orphan.py:2: orphan: helper()\n"),
+        "{all}"
+    );
     let impact = fixture.stdout(&["impact", "a.py::helper"], 0);
     let mut lines = impact.lines();
     assert!(
@@ -420,6 +442,6 @@ fn commands_chain_in_one_shell_line() {
     assert!(output.status.success(), "{output:?}");
     assert_eq!(
         String::from_utf8_lossy(&output.stdout),
-        "./a.py:1:def helper():\n./b.py:1:def helper():\n3\n## 1 more name-only match in 1 file\n"
+        "./a.py:1:def helper():\n./b.py:1:def helper():\n3\na.py\n"
     );
 }

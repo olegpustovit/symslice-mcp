@@ -228,6 +228,9 @@ pub struct InspectGraphArgs {
     /// For `find_references` mode: include calling symbol chain info.
     #[serde(default)]
     pub include_call_chain: Option<bool>,
+    /// Keep reference presentation separate from resolution and impact.
+    #[serde(default)]
+    pub separate_name_only: bool,
     /// Enable cross-repo analysis.
     #[serde(default)]
     pub cross_repo: Option<bool>,

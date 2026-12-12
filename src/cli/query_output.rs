@@ -3,9 +3,6 @@ use std::path::Path;
 
 use serde_json::Value;
 
-/// Name-only reference rows listed when nothing resolved to the symbol itself.
-const NAME_ONLY_SHOWN: usize = 10;
-
 /// Renders an answer as (stdout, stderr): results on stdout, errors and warnings on stderr.
 pub(super) fn render(
     tool: &str,
@@ -82,61 +79,33 @@ pub(super) fn render(
 
 /// `path:line: enclosing: text`, resolved rows first; name-only rows collapse into a count.
 fn references(out: &mut String, data: &Value, args: &Value, root: Option<&Path>) {
-    let resolved = reference_rows(out, &data["files"], root, usize::MAX);
-    let mut name_only = 0;
-    let mut files = 0;
-    for key in ["ambiguous", "weak"] {
-        if let Some(group) = data[key].as_object() {
-            files += group.len();
-            name_only += group
-                .values()
-                .filter_map(Value::as_array)
-                .map(Vec::len)
-                .sum::<usize>();
-        }
+    reference_rows(out, &data["files"], root);
+    if data["ambiguous"]
+        .as_object()
+        .is_some_and(|rows| !rows.is_empty())
+    {
+        let _ = writeln!(out, "## possible references");
+        reference_rows(out, &data["ambiguous"], root);
     }
-    if name_only == 0 {
-        return;
-    }
-    let all = args["_all"] == true;
-    let shown = if all {
-        usize::MAX
-    } else if resolved == 0 {
-        NAME_ONLY_SHOWN
-    } else {
-        0
-    };
-    if shown > 0 {
+    let count = data["name_only_count"].as_u64().unwrap_or_default();
+    if count > 0 && args["_all"] != true {
         let _ = writeln!(
             out,
-            "## name-only matches (same name, not resolved to this symbol)"
-        );
-    }
-    let mut listed = 0;
-    for key in ["ambiguous", "weak"] {
-        listed += reference_rows(out, &data[key], root, shown.saturating_sub(listed));
-    }
-    if listed < name_only {
-        let more = name_only - listed;
-        let _ = writeln!(
-            out,
-            "## {more} more name-only {} in {files} {}: symslice refs --all -- {}",
-            if more == 1 { "match" } else { "matches" },
-            if files == 1 { "file" } else { "files" },
+            "## {count} name-only {}: symslice refs --all -- {}",
+            if count == 1 { "match" } else { "matches" },
             quote(text(&args["ref"]))
         );
+    } else if count > 0 {
+        let _ = writeln!(out, "## name-only matches");
+        reference_rows(out, &data["weak"], root);
     }
 }
 
-fn reference_rows(out: &mut String, group: &Value, root: Option<&Path>, max: usize) -> usize {
-    let mut written = 0;
+fn reference_rows(out: &mut String, group: &Value, root: Option<&Path>) {
     for (path, rows) in group.as_object().into_iter().flatten() {
         let Some(rows) = rows.as_array() else {
             continue;
         };
-        if written >= max {
-            break;
-        }
         let source = root
             .and_then(|root| std::fs::read(root.join(path)).ok())
             .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
@@ -144,7 +113,7 @@ fn reference_rows(out: &mut String, group: &Value, root: Option<&Path>, max: usi
         let lines: Vec<&str> = source.lines().collect();
         let mut rows: Vec<&Value> = rows.iter().collect();
         rows.sort_by_key(|row| row[0].as_u64());
-        for row in rows.into_iter().take(max - written) {
+        for row in rows {
             let line = row[0].as_u64().unwrap_or(0);
             let label = match (row[3].as_str(), text(&row[2])) {
                 (Some(enclosing), _) => enclosing
@@ -159,10 +128,8 @@ fn reference_rows(out: &mut String, group: &Value, root: Option<&Path>, max: usi
                 .map_or("", |l| l.trim());
             let code = &code[..code.floor_char_boundary(code.len().min(200))];
             let _ = writeln!(out, "{path}:{line}: {label}: {code}");
-            written += 1;
         }
     }
-    written
 }
 
 /// One summary line; the CLI appends the reference rows for the same symbol.

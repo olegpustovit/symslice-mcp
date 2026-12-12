@@ -13,15 +13,16 @@ declare namespace symslice {
   function impact(ref: string, options?: object): ToolReply;
   function health(args: object): ToolReply; // Find hotspots, dead code and test gaps.
   function health(analysis: string, options?: object): ToolReply;
-  function callers(ref: string, options?: {limit?: number; scope?: string}): GraphResult; // Call sites with enclosing symbol refs and an ambiguity flag.
-  function callees(ref: string): GraphResult & {unresolved: number}; // Resolved outgoing call sites for an indexed path::Name ref.
-  function importers(path: string): GraphResult; // Paths with resolved imports from this file.
-  function imports(path: string): GraphResult; // Resolved outgoing import paths.
-  function symbols(path: string): GraphResult; // File outline rows with symbol refs and signatures.
+  function callers(ref: string, options?: {limit?: number; scope?: string}): GraphResult; // Call sites with enclosing refs and ambiguity.
+  function callees(ref: string): GraphResult & {unresolved: number}; // Resolved outgoing calls.
+  function importers(path: string): GraphResult; // Files importing this file.
+  function imports(path: string): GraphResult; // Files imported by this file.
+  function symbols(path: string): GraphResult; // Symbols and signatures.
   function grep(pattern: string, opts?: object): object[];
   function show(targets: string | string[]): object[];
   function files(glob?: string | string[]): string[];
   function refs(ref: string | object, options?: object): object[];
   function compact(rows: object[]): string;
+  function text(result: unknown): string;
   function call(name: string, args?: object): ToolReply; // Dispatch by name
 }
