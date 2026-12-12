@@ -1,7 +1,7 @@
 [
   {
     "name": "code.run",
-    "description": "Run synchronous JS over the workspace code graph. Top-level return sets the result. Use describe for symslice functions.",
+    "description": "Run synchronous JS over the workspace code graph. Top-level return sets the result. Helpers take an options object or (mainArg, options); use describe for declarations.",
     "inputSchema": {"type":"object","properties":{"code":{"type":"string"}},"required":["code"],"additionalProperties":false}
   },
   {

@@ -1,5 +1,17 @@
 # Changelog
 
+## v0.3.2
+
+### Added
+
+- Code-mode symslice helpers accept a main string argument plus an optional options object,
+  matching positional calls such as symslice.search("foo") and symslice.read("src/a.py:Foo").
+
+### Fixed
+
+- Code-mode graph helpers report caller ambiguity, validate refs, and honour script memory and output limits.
+- The query CLI refreshes workspace indexes before answering, matching MCP freshness checks.
+
 ## v0.3.1
 
 ### Added

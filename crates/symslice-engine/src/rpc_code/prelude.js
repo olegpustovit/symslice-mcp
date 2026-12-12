@@ -18,11 +18,58 @@
         ? new SymsliceError(e) : e;
     }
   };
+  const isPlain = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
+  const argError = (name, shape) => {
+    throw new SymsliceError({
+      code: 'INVALID_ARGUMENT',
+      message: `symslice.${name} expects ${shape}.`,
+      fix: 'Pass an options object or (mainArg, options).',
+    });
+  };
+  const merge = (name, shape, mainKey, mainOf, a, b) => {
+    if (a === undefined) return argError(name, shape);
+    if (isPlain(a)) {
+      if (b !== undefined) argError(name, shape);
+      return a;
+    }
+    if (typeof a === 'string') {
+      if (b !== undefined && !isPlain(b)) argError(name, shape);
+      return {...(b ?? {}), [mainKey]: mainOf(a)};
+    }
+    argError(name, shape);
+  };
+  const toolArgs = {
+    search: (a, b) => merge('search', '{query: string, ...}', 'query', (s) => s, a, b),
+    outline: (a, b) => {
+      if (a === undefined) return {};
+      if (isPlain(a)) {
+        if (b !== undefined) argError('outline', '{path?: string, ...} or (path, options)');
+        return a;
+      }
+      if (typeof a === 'string') {
+        if (b !== undefined && !isPlain(b)) argError('outline', '{path?: string, ...} or (path, options)');
+        return {...(b ?? {}), path: a};
+      }
+      argError('outline', '{path?: string, ...} or (path, options)');
+    },
+    read: (a, b) => merge('read', '{refs: string[], ...} or (ref, options)', 'refs', (s) => [s], a, b),
+    references: (a, b) => merge('references', '{ref?: string, path?: string, ...}', 'ref', (s) => s, a, b),
+    impact: (a, b) => merge('impact', '{ref: string, ...}', 'ref', (s) => s, a, b),
+    health: (a, b) => merge('health', '{analysis: string, ...}', 'analysis', (s) => s, a, b),
+  };
   const names = new Set(__TOOLS__);
-  const call = (name, args) => invoke(names.has(name) ? name : undefined, args);
+  const call = (name, a, b) => {
+    const tool = names.has(name) ? name : undefined;
+    const normalize = tool && toolArgs[tool];
+    const args = normalize ? normalize(a, b) : (b === undefined ? a : argError(name ?? 'call', 'an options object'));
+    return invoke(tool, args);
+  };
   const api = {call};
-  for (const name of names) api[name] = (args) => invoke(name, args);
-  api.refs = api.references;
+  for (const name of names) {
+    const normalize = toolArgs[name];
+    api[name] = (a, b) => invoke(name, normalize ? normalize(a, b) : (isPlain(a) && b === undefined ? a : argError(name, 'an options object')));
+  }
+  api.refs = (a, b) => api.references(a, b);
   const graph = (reply, items) => ({
     items,
     truncated: reply.data?.truncated === true || (reply.warnings ?? []).includes('TRUNCATED'),
@@ -32,26 +79,51 @@
   const callSites = (files, ambiguous) => Object.entries(files ?? {}).flatMap(([file, rows]) =>
       rows.filter(row => row[2] === 'call' && row[3]).map(([line, column, , enclosing]) =>
         ({file, line, column, ref: file + '::' + enclosing, ambiguous})));
-  api.callers = (ref, {limit, scope} = {}) => {
-    const reply = invoke('callers', {ref, limit, scope});
+  api.callers = (ref, options = {}) => {
+    const args = typeof ref === 'string'
+      ? {...options, ref}
+      : isPlain(ref) && (options === undefined || isPlain(options))
+        ? {...(options ?? {}), ...ref}
+        : argError('callers', '(ref: string, options?) or {ref: string, ...}');
+    const reply = invoke('callers', args);
     return graph(reply, [
       ...callSites(reply.data?.files, false),
       ...callSites(reply.data?.ambiguous, true),
     ]);
   };
   for (const kind of ['imports', 'importers']) {
-    api[kind] = (path) => {
-      const reply = api.references({kind, path});
+    api[kind] = (path, options) => {
+      const a = typeof path === 'string'
+        ? {...(isPlain(options) ? options : {}), kind, path}
+        : isPlain(path) && options === undefined
+          ? {kind, ...path}
+          : null;
+      if (!a) argError(kind, '(path: string, options?) or {kind, path, ...}');
+      const reply = api.references(a);
       const paths = Object.entries(reply.data?.[kind] ?? {}).flatMap(([dir, names]) =>
         names.map(name => dir ? dir + '/' + name : name));
       return graph(reply, paths);
     };
   }
-  api.symbols = (path) => {
-    const reply = api.outline({path});
+  api.symbols = (path, options) => {
+    const a = typeof path === 'string'
+      ? {...(isPlain(options) ? options : {}), path}
+      : isPlain(path) && options === undefined
+        ? path
+        : null;
+    if (!a) argError('symbols', '(path: string, options?) or {path: string, ...}');
+    const reply = api.outline(a);
     return graph(reply, (reply.data?.symbols ?? []).map(([start, end, name, signature]) =>
       ({ref: reply.data.path + '::' + name, start, end, signature})));
   };
-  api.callees = (ref) => invoke('callees', {ref});
+  api.callees = (ref, options) => {
+    const args = typeof ref === 'string'
+      ? {...(isPlain(options) ? options : {}), ref}
+      : isPlain(ref) && options === undefined
+        ? ref
+        : null;
+    if (!args) argError('callees', '(ref: string, options?) or {ref: string, ...}');
+    return invoke('callees', args);
+  };
   Object.defineProperty(globalThis, 'symslice', {value: Object.freeze(api)});
 })();

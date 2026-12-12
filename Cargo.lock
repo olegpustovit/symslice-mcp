@@ -665,7 +665,7 @@ dependencies = [
 
 [[package]]
 name = "quickjs_sys"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "cc",
 ]
@@ -959,7 +959,7 @@ checksum = "7da8b5736845d9f2fcb837ea5d9e2628564b3b043a70948a3f0b778838c5fb4f"
 
 [[package]]
 name = "symslice-analysis"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "anyhow",
  "blake3",
@@ -979,7 +979,7 @@ dependencies = [
 
 [[package]]
 name = "symslice-core"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "rustc-hash",
  "serde",
@@ -988,7 +988,7 @@ dependencies = [
 
 [[package]]
 name = "symslice-engine"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "anyhow",
  "blake3",
@@ -1017,7 +1017,7 @@ dependencies = [
 
 [[package]]
 name = "symslice-language-support"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "anyhow",
  "blake3",
@@ -1073,7 +1073,7 @@ dependencies = [
 
 [[package]]
 name = "symslice-mcp"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "anyhow",
  "cargo_metadata",
@@ -1096,7 +1096,7 @@ dependencies = [
 
 [[package]]
 name = "symslice-retrieval"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "anyhow",
  "blake3",
@@ -1116,7 +1116,7 @@ dependencies = [
 
 [[package]]
 name = "symslice-storage"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "anyhow",
  "blake3",

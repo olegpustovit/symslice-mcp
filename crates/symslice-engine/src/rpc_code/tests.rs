@@ -302,7 +302,7 @@ fn code_declarations_are_progressive_and_match_the_golden() {
     client.call(1, "describe", json!({}));
     let index = client.payload(1);
     assert_eq!(index["text"], include_str!("symslice-index.d.ts"));
-    assert!(index["text"].as_str().unwrap().len() < 1700);
+    assert!(index["text"].as_str().unwrap().len() < 2000);
     client.call(2, "describe", json!({"query":"search,read"}));
     let subset = client.payload(2);
     let subset = subset["text"].as_str().unwrap();
@@ -310,6 +310,66 @@ fn code_declarations_are_progressive_and_match_the_golden() {
     assert!(!subset.contains("function outline(") && !subset.contains("type GraphResult"));
     client.call(3, "describe", json!({"query":"search,outline,read,references,impact,health,callers,callees,imports,importers,symbols,refs,call"}));
     assert_eq!(client.payload(3)["text"], include_str!("symslice.d.ts"));
+    client.close().unwrap();
+}
+
+#[test]
+fn code_helpers_accept_positional_args_and_reject_bad_types() {
+    let mut client = start_with_profile(None, "a", ToolProfile::Code);
+    fixture(&client);
+    client.init(json!({}));
+    const ALPHA: &str = "src/lib.rs::needle_alpha#function";
+    const HELPER: &str = "src/lib.rs::helper#function";
+    let script = format!(
+        r#"
+        const object = symslice.search({{query:'needle_alpha', limit:1}});
+        const positional = symslice.search('needle_alpha', {{limit:1}});
+        const readPos = symslice.read({ALPHA:?});
+        const outlinePos = symslice.outline('src/lib.rs');
+        const refPos = symslice.references({HELPER:?});
+        const impactPos = symslice.impact({HELPER:?});
+        const healthPos = symslice.health('hotspots', {{top_n:1}});
+        const callersPos = symslice.callers({HELPER:?});
+        const calleesPos = symslice.callees({ALPHA:?});
+        const symbolsPos = symslice.symbols('src/lib.rs');
+        const importsPos = symslice.imports('src/lib.rs');
+        const importersPos = symslice.importers('src/dep.rs');
+        const refsPos = symslice.refs({HELPER:?});
+        const bad = (expr) => {{ try {{ eval(expr); return null; }} catch (e) {{ return e.code + ':' + e.message; }} }};
+        return {{
+          object, positional, readPos, outlinePos, refPos, impactPos, healthPos,
+          callersPos, calleesPos, symbolsPos, importsPos, importersPos, refsPos,
+          searchBad: bad('symslice.search(1)'),
+          outlineBad: bad('symslice.outline(1)'),
+          readBad: bad('symslice.read(1)'),
+          referencesBad: bad('symslice.references(1)'),
+          impactBad: bad('symslice.impact(1)'),
+          healthBad: bad('symslice.health(1)'),
+          callersBad: bad('symslice.callers(1)'),
+          symbolsBad: bad('symslice.symbols(1)'),
+        }};
+    "#
+    );
+    client.call(1, "code.run", json!({"code": script}));
+    let reply = client.payload(1);
+    assert!(reply.get("error").is_none(), "{reply}");
+    let result = &reply["result"];
+    assert_eq!(result["object"]["ok"], true, "{reply}");
+    assert_eq!(result["positional"]["ok"], true, "{reply}");
+    assert_eq!(result["object"]["data"], result["positional"]["data"], "{reply}");
+    assert_eq!(result["readPos"]["ok"], true, "{reply}");
+    assert_eq!(result["outlinePos"]["ok"], true, "{reply}");
+    assert_eq!(result["refPos"]["ok"], true, "{reply}");
+    assert_eq!(result["impactPos"]["ok"], true, "{reply}");
+    assert_eq!(result["healthPos"]["ok"], true, "{reply}");
+    assert_eq!(result["refsPos"]["ok"], true, "{reply}");
+    assert!(!result["callersPos"]["items"].as_array().unwrap().is_empty(), "{reply}");
+    assert!(!result["symbolsPos"]["items"].as_array().unwrap().is_empty(), "{reply}");
+    for key in ["searchBad", "outlineBad", "readBad", "referencesBad", "impactBad", "healthBad", "callersBad", "symbolsBad"] {
+        let msg = result[key].as_str().unwrap_or("");
+        assert!(msg.starts_with("INVALID_ARGUMENT:"), "{key} {msg} {reply}");
+        assert!(msg.contains("expects"), "{key} {msg}");
+    }
     client.close().unwrap();
 }
 

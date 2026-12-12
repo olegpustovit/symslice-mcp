@@ -75,6 +75,18 @@ fn known(name: &str) -> bool {
         || tool_definitions().iter().any(|tool| tool["name"] == name)
 }
 
+fn positional_overload(name: &str) -> Option<(&'static str, &'static str)> {
+    match name {
+        "search" => Some(("query", "query")),
+        "outline" => Some(("path", "path")),
+        "read" => Some(("ref", "refs")),
+        "references" => Some(("ref", "ref")),
+        "impact" => Some(("ref", "ref")),
+        "health" => Some(("analysis", "analysis")),
+        _ => None,
+    }
+}
+
 fn index() -> String {
     let mut text = String::from(concat!(
         "declare namespace symslice {\n",
@@ -95,6 +107,13 @@ fn index() -> String {
             text,
             "  function {name}(args{optional}: object): ToolReply; // {summary}"
         );
+        if let Some((param, _)) = positional_overload(name) {
+            let main_optional = if name == "outline" { "?" } else { "" };
+            let _ = writeln!(
+                text,
+                "  function {name}({param}{main_optional}: string, options?: object): ToolReply;"
+            );
+        }
     }
     for (name, arg, _, description) in GRAPH {
         let (options, extra) = graph_details(name);
@@ -179,9 +198,17 @@ fn tool_declaration(text: &mut String, name: &str, tool: &Value) {
         let _ = writeln!(text, "    {field};");
     }
     let skip = if required.is_some() { "" } else { "?" };
+    let _ = writeln!(text, "  }}");
+    if let Some((param, omit)) = positional_overload(name) {
+        let main_optional = if name == "outline" { "?" } else { "" };
+        let _ = writeln!(
+            text,
+            "  function {name}({param}{main_optional}: string, options?: Omit<{args}, \"{omit}\">): ToolReply<{output}>;"
+        );
+    }
     let _ = writeln!(
         text,
-        "  }}\n  function {name}(args{skip}: {args}): ToolReply<{output}>;"
+        "  function {name}(args{skip}: {args}): ToolReply<{output}>;"
     );
 }
 

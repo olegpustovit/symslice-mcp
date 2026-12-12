@@ -169,7 +169,7 @@ The CLI exits `1` when a requested ref cannot be found and the query returns no 
 
 ## Update or uninstall
 
-Run the install command again to update to the latest release, then restart your agent. To install a specific version: `curl -fsSL https://github.com/olegpustovit/symslice-mcp/releases/latest/download/install.sh | sh -s -- v0.3.1`. To uninstall, delete `~/.local/bin/symslice`, `~/.local/bin/symslice-mcp` and the index folder (`~/.local/share/symslice-mcp` on Linux, `~/Library/Application Support/symslice-mcp` on macOS).
+Run the install command again to update to the latest release, then restart your agent. To install a specific version: `curl -fsSL https://github.com/olegpustovit/symslice-mcp/releases/latest/download/install.sh | sh -s -- v0.3.2`. To uninstall, delete `~/.local/bin/symslice`, `~/.local/bin/symslice-mcp` and the index folder (`~/.local/share/symslice-mcp` on Linux, `~/Library/Application Support/symslice-mcp` on macOS).
 
 ## More
 
