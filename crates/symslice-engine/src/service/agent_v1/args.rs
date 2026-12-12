@@ -231,6 +231,8 @@ pub struct InspectGraphArgs {
     /// Keep reference presentation separate from resolution and impact.
     #[serde(default)]
     pub separate_name_only: bool,
+    #[serde(default)]
+    pub residual_all: bool,
     /// Enable cross-repo analysis.
     #[serde(default)]
     pub cross_repo: Option<bool>,

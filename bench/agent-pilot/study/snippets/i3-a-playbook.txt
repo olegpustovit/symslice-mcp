@@ -1,0 +1,9 @@
+`symslice` (on PATH) chains with rg/sed in one shell line:
+- `rg 'def (a|b)'` + `sed -n` → `symslice show a b` (`path:Cls.a` if a name has several defs)
+- `grep 'def f' -A40 file` → `symslice show file:f`
+- `sed -n '10,60p' file` → `symslice show file:10-60 file:Name`
+- `cat big.py` → `symslice outline big.py`, then `show` parts
+- `rg -n NAME` + `sed` near a hit → `symslice grep -n NAME paths` (`## path > Cls.f L120-180` names the enclosing symbol)
+- For callers use `symslice refs path::Cls.f`. It includes unbound text matches, so skip a separate `rg` pass. Use `refs --all` if capped.
+Keep rg for listing files, non-code files, and an exact string in a file you already know.
+`show` prints whole bodies with line numbers: don't grep, sed or Read that code again. In Claude Code, Read only the lines you will Edit.

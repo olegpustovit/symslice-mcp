@@ -9,7 +9,7 @@ use crate::service::helpers::{ToolError, ToolErrorCategory, add_graph_coverage};
 use crate::service::require_store;
 use crate::service::savings::{Confidence, MetaBuilder};
 
-struct RefFilter<'a> {
+pub(super) struct RefFilter<'a> {
     scope: symslice_storage::scope::ScopeMatcher,
     exclude: &'a [String],
     include_non_code: bool,
@@ -32,7 +32,7 @@ impl<'a> RefFilter<'a> {
         }
     }
 
-    fn admits(&self, path: &str) -> bool {
+    pub(super) fn admits(&self, path: &str) -> bool {
         if !self.include_non_code && is_non_code_reference_path(path) {
             return false;
         }
@@ -270,6 +270,7 @@ pub(crate) struct ImpactSets {
     pub resolved_sites: Vec<Value>,
     pub ambiguous_sites: Vec<Value>,
     pub overrides: Vec<Value>,
+    pub text_matches: Value,
 }
 
 pub(crate) fn impact_sets(
@@ -324,6 +325,14 @@ pub(crate) fn impact_sets(
         .into_iter()
         .filter(|file| resolved.binary_search(file).is_err())
         .collect();
+    let text_matches = super::residual::mentions(
+        &store.root_path()?,
+        identifier,
+        &resolution,
+        scope,
+        include_weak,
+        &filter,
+    )?;
     Ok(ImpactSets {
         resolved,
         ambiguous,
@@ -332,6 +341,7 @@ pub(crate) fn impact_sets(
         resolved_sites,
         ambiguous_sites,
         overrides: overrides(&resolution, &filter),
+        text_matches,
     })
 }
 
@@ -457,6 +467,16 @@ impl CodeService {
             "ambiguous_references": ambiguous,
             "candidate_text_hits": lexical,
         });
+        if args.separate_name_only {
+            data["text_matches"] = super::residual::mentions(
+                &store.root_path()?,
+                identifier,
+                &resolution,
+                args.scope.as_deref(),
+                args.residual_all,
+                &filter,
+            )?;
+        }
         let overrides = overrides(&resolution, &filter);
         if !overrides.is_empty() {
             data["overrides"] = json!(overrides);

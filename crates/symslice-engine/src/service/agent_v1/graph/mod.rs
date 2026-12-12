@@ -5,6 +5,7 @@
 pub(crate) mod find_references;
 mod importers;
 pub(crate) mod reference_index;
+mod residual;
 
 use serde_json::{Value, json};
 

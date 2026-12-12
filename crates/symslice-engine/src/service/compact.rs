@@ -685,7 +685,7 @@ fn references(data: &mut Value, args: &Value) {
     if obj.contains_key("weak_hits") {
         out.insert("weak".into(), group_rows(obj.get("weak_hits")));
     }
-    for key in ["truncated", "scan", "total", "total_count"] {
+    for key in ["truncated", "scan", "total", "total_count", "text_matches"] {
         if let Some(v) = obj.get(key).filter(|v| **v != Value::Bool(false)) {
             out.insert(key.into(), v.clone());
         }
@@ -810,6 +810,7 @@ fn impact(data: &mut Value) {
         "safe",
         "truncated",
         "scan",
+        "text_matches",
     ] {
         if let Some(v) = obj.get(key) {
             out.insert(key.into(), v.clone());

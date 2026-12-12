@@ -597,8 +597,16 @@ fn diagnostic_reference_and_impact_exclude_comment_string_only_files() {
         .unwrap();
     assert_tier("diagnostic.references", &r, 100.0);
     eprintln!("references: {} ms", r["_probe_ms"]);
-    // Comments and strings are not references, not even weak ones.
-    assert!(!r.to_string().contains("mentions.py"), "{r}");
+    assert!(r["data"]["files"].get("mentions.py").is_none(), "{r}");
+    assert!(r["data"]["weak"].get("mentions.py").is_none(), "{r}");
+    let residual = json!([
+        [1, "# target() [comment]"],
+        [3, "return \"target\" [string]"]
+    ]);
+    assert_eq!(
+        r["data"]["text_matches"]["residual"]["mentions.py"],
+        residual
+    );
     assert!(
         !r["warnings"].to_string().contains("candidate_text_hits"),
         "public warning names an internal-only field: {r}"
@@ -620,6 +628,10 @@ fn diagnostic_reference_and_impact_exclude_comment_string_only_files() {
     // Root-level files are grouped under "".
     let files = r["data"]["files"][""].as_array().unwrap();
     assert!(!files.iter().any(|v| v == "mentions.py"), "{r}");
+    assert_eq!(
+        r["data"]["text_matches"]["residual"]["mentions.py"],
+        residual
+    );
     assert!(files.iter().any(|v| v == "caller.py"), "{r}");
     assert!(files.iter().any(|v| v == "caller2.py"), "{r}");
     assert_eq!(r["_meta"]["confidence"], "partial", "{r}");
@@ -1298,11 +1310,13 @@ fn references_resolve_homonyms_aliases_shadowing_and_same_file_callers() {
         "{r}"
     );
     assert!(r["data"].get("ambiguous").is_none(), "{r}");
-    assert!(
-        !r.to_string().contains("text.py"),
-        "comments and strings are not references: {r}"
+    assert!(r["data"]["weak"].get("refs/text.py").is_none(), "{r}");
+    let residual = &r["data"]["text_matches"]["residual"];
+    assert_eq!(
+        residual["refs/text.py"][0],
+        json!([1, "# helper() [comment]"])
     );
-    assert!(!r.to_string().contains("beta.py"), "homonym leaked: {r}");
+    assert_eq!(residual["refs/beta.py"][0], json!([1, "def helper():"]));
 }
 
 #[test]

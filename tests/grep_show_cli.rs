@@ -390,42 +390,66 @@ fn show_resolves_bare_names_and_reports_misses_on_stderr() {
 }
 
 #[test]
-fn refs_and_impact_print_path_line_enclosing_text_with_name_only_collapsed() {
+fn refs_and_impact_print_bound_and_unbound_source_rows() {
     let fixture = Fixture::new();
     std::fs::write(
         fixture.workspace.join("pkg/orphan.py"),
-        "def orphan():\n    helper()\n",
+        "def orphan():\n    helper()\n    # helper()\n    return 'helper'\n",
     )
     .unwrap();
+    std::fs::write(fixture.workspace.join("build/ignored.py"), "helper()\n").unwrap();
     let output = fixture.run(&["refs", "a.py::helper"]);
     assert_eq!(output.status.code(), Some(0), "{output:?}");
-    assert_eq!(
-        String::from_utf8_lossy(&output.stdout),
-        "a.py:1: (definition): def helper():\nc.py:4: use: a.helper() [import alias a]\n\
-         ## possible references\nc.py:5: use: return x.helper() [name only]\n\
-         ## 1 name-only match: symslice refs --all -- 'a.py::helper'\n"
+    let rendered = String::from_utf8_lossy(&output.stdout);
+    let (bound, residual) = rendered.split_once("## unbound text mentions\n").unwrap();
+    assert!(
+        bound.starts_with("1 bound call sites in 1 files;"),
+        "{bound}"
     );
-    // Confidence notes go to stderr so pipes see only rows.
+    assert!(bound.contains("gitignore respected"), "{bound}");
+    assert!(
+        bound.contains("a.py:1: (definition): def helper():\n"),
+        "{bound}"
+    );
+    assert!(
+        bound.contains("c.py:4: use: a.helper() [import alias a]\n"),
+        "{bound}"
+    );
+    assert!(
+        residual.contains("c.py:5: return x.helper()\n"),
+        "{residual}"
+    );
+    assert!(
+        residual.contains("pkg/orphan.py:2: helper()\n"),
+        "{residual}"
+    );
+    assert!(
+        residual.contains("pkg/orphan.py:3: # helper() [comment]\n"),
+        "{residual}"
+    );
+    assert!(
+        residual.contains("pkg/orphan.py:4: return 'helper' [string]\n"),
+        "{residual}"
+    );
+    assert!(!rendered.contains("build/ignored.py"), "{rendered}");
     assert!(
         String::from_utf8_lossy(&output.stderr).contains("Warning:"),
         "{output:?}"
     );
-    let all = fixture.stdout(&["refs", "--all", "a.py::helper"], 0);
-    assert!(
-        all.ends_with("## name-only matches\npkg/orphan.py:2: orphan: helper() [name only]\n"),
-        "{all}"
-    );
     let impact = fixture.stdout(&["impact", "a.py::helper"], 0);
-    let mut lines = impact.lines();
+    assert!(impact.starts_with("## impact helper: "), "{impact}");
+    assert!(impact.ends_with(rendered.as_ref()), "{impact}");
+
+    std::fs::write(fixture.workspace.join("extra.py"), "# helper\n".repeat(45)).unwrap();
+    let capped = fixture.stdout(&["refs", "a.py::helper"], 0);
     assert!(
-        lines.next().unwrap().starts_with("## impact helper: "),
-        "{impact}"
+        capped.contains("40 unbound text mentions listed"),
+        "{capped}"
     );
-    assert_eq!(lines.next(), Some("a.py:1: (definition): def helper():"));
-    assert_eq!(
-        lines.next(),
-        Some("c.py:4: use: a.helper() [import alias a]")
-    );
+    assert!(capped.contains("more in "), "{capped}");
+    let all = fixture.stdout(&["refs", "--all", "a.py::helper"], 0);
+    assert!(all.contains("extra.py:45: # helper [comment]"), "{all}");
+    assert!(!all.contains("more in "), "{all}");
 }
 
 #[test]
@@ -436,7 +460,7 @@ fn commands_chain_in_one_shell_line() {
     let path =
         std::iter::once(fixture.root.path().to_path_buf()).chain(std::env::split_paths(&path));
     let output = Command::new("sh")
-        .args(["-c", "symslice grep -n helper . | head -2 && symslice show a.py:helper | wc -l && symslice refs a.py::helper | cut -d: -f1 | sort -u | head -1"])
+        .args(["-c", "symslice grep -n helper . | head -2 && symslice show a.py:helper | wc -l && symslice refs a.py::helper | grep -E '^[^:]+:[0-9]+:' | cut -d: -f1 | sort -u | head -1"])
         .current_dir(&fixture.workspace)
         .env("PATH", std::env::join_paths(path).unwrap())
         .env("SYMSLICE_INDEX_DIR", fixture.root.path().join("index"))

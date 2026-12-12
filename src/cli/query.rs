@@ -77,18 +77,13 @@ fn run_query() -> anyhow::Result<bool> {
         stdout.flush()?;
         return Ok(answer["ok"] == true && !no_result(tool, &arguments, &answer));
     }
-    let (mut rendered, mut errors) = output::render(tool, &arguments, &answer, root.as_deref());
+    let (mut rendered, errors) = output::render(tool, &arguments, &answer, root.as_deref());
     if tool == "impact" && answer["ok"] == true {
-        let refs_args = json!({"ref": arguments["ref"]});
+        let refs_args = json!({"ref": arguments["ref"], "scope": arguments["scope"]});
         // The impact call above already refreshed the index.
         let refs = service.dispatch("references", refs_args.clone())?;
         let (rows, _) = output::render("references", &refs_args, &refs, root.as_deref());
         rendered.push_str(&rows);
-    }
-    let mut render_args = arguments.clone();
-    render_args["_all"] = json!(all);
-    if tool == "references" {
-        (rendered, errors) = output::render(tool, &render_args, &answer, root.as_deref());
     }
     match stdout
         .write_all(rendered.as_bytes())
@@ -112,6 +107,9 @@ fn no_result(tool: &str, args: &Value, answer: &Value) -> bool {
         }
         "references" if args["scope"].is_null() => {
             data["name_only_count"].is_null()
+                && data["text_matches"]["residual"]
+                    .as_object()
+                    .is_none_or(serde_json::Map::is_empty)
                 && ["files", "ambiguous", "weak"]
                     .iter()
                     .all(|key| data[key].as_object().is_none_or(serde_json::Map::is_empty))

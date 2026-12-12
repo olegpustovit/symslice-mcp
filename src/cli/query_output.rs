@@ -21,7 +21,7 @@ pub(super) fn render(
             "search" if data["files"].is_array() => search(&mut out, data),
             "outline" if data["symbols"].is_array() => outline(&mut out, data),
             "read" => read(&mut out, &mut err, data, args),
-            "references" if data["files"].is_object() => references(&mut out, data, args, root),
+            "references" if data["files"].is_object() => references(&mut out, data, root),
             "references" if super::no_result(tool, args, answer) => {}
             "impact" => impact(&mut out, data),
             _ => summary(&mut out, data, ""),
@@ -78,30 +78,28 @@ pub(super) fn render(
 }
 
 /// `path:line: enclosing: text`, resolved rows first; name-only rows collapse into a count.
-fn references(out: &mut String, data: &Value, args: &Value, root: Option<&Path>) {
+fn references(out: &mut String, data: &Value, root: Option<&Path>) {
+    if let Some(coverage) = data["text_matches"]["coverage"].as_str() {
+        let _ = writeln!(out, "{coverage}");
+    }
     reference_rows(out, &data["files"], root);
     if data["overrides"].is_object() {
         let _ = writeln!(out, "overrides:");
         reference_rows(out, &data["overrides"], root);
     }
-    if data["ambiguous"]
-        .as_object()
-        .is_some_and(|rows| !rows.is_empty())
-    {
-        let _ = writeln!(out, "## possible references");
-        reference_rows(out, &data["ambiguous"], root);
-    }
-    let count = data["name_only_count"].as_u64().unwrap_or_default();
-    if count > 0 && args["_all"] != true {
-        let _ = writeln!(
-            out,
-            "## {count} name-only {}: symslice refs --all -- {}",
-            if count == 1 { "match" } else { "matches" },
-            quote(text(&args["ref"]))
-        );
-    } else if count > 0 {
-        let _ = writeln!(out, "## name-only matches");
-        reference_rows(out, &data["weak"], root);
+    if let Some(groups) = data["text_matches"]["residual"].as_object() {
+        if !groups.is_empty() {
+            let _ = writeln!(out, "## unbound text mentions");
+            for (file, rows) in groups {
+                for row in rows.as_array().into_iter().flatten() {
+                    let line = row[0].as_u64().unwrap_or_default();
+                    let _ = writeln!(out, "{file}:{line}: {}", text(&row[1]));
+                }
+            }
+        }
+        if let Some(overflow) = data["text_matches"]["residual_overflow"].as_str() {
+            let _ = writeln!(out, "{overflow} (use symslice refs --all)");
+        }
     }
 }
 
@@ -144,6 +142,9 @@ fn reference_rows(out: &mut String, group: &Value, root: Option<&Path>) {
 fn impact(out: &mut String, data: &Value) {
     let mut parts = Vec::new();
     for (key, value) in data.as_object().into_iter().flatten() {
+        if key == "text_matches" {
+            continue;
+        }
         match value {
             Value::Null => {}
             Value::Object(groups) => {

@@ -576,6 +576,7 @@ impl CodeService {
                     "source_id": sid,
                     "graph": "find_references",
                     "separate_name_only": true,
+                    "residual_all": args.include_weak.unwrap_or(false),
                     "identifier": identifier,
                     "target_id": self.resolve_structured_ref(&sid, ref_str, &identifier).ok().flatten(),
                 });
@@ -864,6 +865,7 @@ impl CodeService {
             "identifier": identifier,
             "symbol_scoped_files": sorted,
             "symbol_scoped_file_count": count,
+            "text_matches": sets.text_matches,
         });
         if !sets.resolved_sites.is_empty() {
             body["resolved_sites"] = json!(sets.resolved_sites);
@@ -980,6 +982,7 @@ impl CodeService {
             "candidate_text_hits": lexical_count,
             "collision_count_with_new_name": collisions,
             "collision_files": collision_files,
+            "text_matches": sets.text_matches,
         });
         let mut warnings = vec![
             json!({"code": "PARTIAL_REFERENCES", "message": "Resolved references come from syntactic bindings (imports, qualifiers, same-file definitions), not type inference; ambiguous and lexical hits are unconfirmed, so rename safety stays undecided."}),
