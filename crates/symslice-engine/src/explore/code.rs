@@ -6,7 +6,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::{
-    Case, Opts, build_regex, scan,
+    Case, Noise, Opts, PREVIEW_HITS, build_regex, is_catalog, no_matches, non_code, previews, scan,
     spans::{self, Spans},
     walker,
 };
@@ -43,6 +43,8 @@ struct GrepArgs {
     #[serde(default)]
     context: usize,
     max: Option<u64>,
+    #[serde(default)]
+    all: bool,
 }
 
 impl GrepArgs {
@@ -57,6 +59,7 @@ impl GrepArgs {
             },
             word: self.w,
             max_count: self.max,
+            all: self.all,
             before: self.context,
             after: self.context,
             globs: globs(self.glob),
@@ -141,7 +144,7 @@ pub(crate) fn files(root: &Path, args: Value) -> anyhow::Result<Value> {
     Ok(json!(paths))
 }
 
-pub(crate) fn grep(root: &Path, args: Value) -> anyhow::Result<Value> {
+pub(crate) fn grep(root: &Path, args: Value, warnings: &mut Vec<String>) -> anyhow::Result<Value> {
     let operands = operands(&args, &["path", "paths", "dir", "cwd"])?;
     let args: GrepArgs = serde_json::from_value(args)?;
     anyhow::ensure!(args.context <= 1000, "context must be at most 1000 lines");
@@ -153,7 +156,12 @@ pub(crate) fn grep(root: &Path, args: Value) -> anyhow::Result<Value> {
     let prefilter = build_regex(&opts, true)?;
     let spans = Spans::scoped(root);
     let mut hits = Vec::new();
+    let mut non_code_hits = Vec::new();
     let mut bytes = 0;
+    let mut noise = Noise::default();
+    let mut searched = 0;
+    let mut code_hits = 0;
+    let mut snippets = Vec::new();
     for entry in walk(root, &opts, operands)? {
         anyhow::ensure!(!request_stopped(), "Grep cancelled");
         let entry = entry?;
@@ -169,27 +177,85 @@ pub(crate) fn grep(root: &Path, args: Value) -> anyhow::Result<Value> {
             Err(err) if err.kind() == std::io::ErrorKind::FileTooLarge => continue,
             Err(err) => return Err(err.into()),
         };
-        if content.contains(&0) || !prefilter.is_match(&content) {
+        searched += 1;
+        let binary = content.contains(&0);
+        if (binary && !is_catalog(path)) || !prefilter.is_match(&content) {
             continue;
         }
-        let Some((lines, _)) = scan(&opts, &regex, &content) else {
+        let Some((lines, count)) = scan(&opts, &regex, &content) else {
             continue;
         };
-        let symbols = spans.file(path, Some(&content));
         let rel = path.strip_prefix(root)?;
+        let non_code = non_code(rel, &content);
+        if !opts.all
+            && entry.depth() != 0
+            && let Some(kind) = non_code
+        {
+            noise.add(kind, count);
+            continue;
+        }
+        let symbols = if non_code.is_none() {
+            code_hits += count;
+            spans.file(path, Some(&content))
+        } else {
+            Vec::new()
+        };
+        let mut file_snippets = if code_hits <= PREVIEW_HITS && opts.before == 0 {
+            previews(&rel.to_string_lossy(), &lines, &content, &symbols)
+                .into_iter()
+                .peekable()
+        } else {
+            Vec::new().into_iter().peekable()
+        };
         for hit in lines {
             let chain = spans::enclosing(&symbols, hit.line);
             let symbol = chain
                 .last()
                 .map(|s| json!({"name":s.qualified,"kind":s.kind,"lines":[s.start,s.end]}));
-            let row = json!({"path":rel,"line":hit.line,"text":String::from_utf8_lossy(&hit.text),"symbol":symbol,"matched":hit.matched});
+            let text = if binary {
+                "binary file matches".into()
+            } else {
+                String::from_utf8_lossy(&hit.text)
+            };
+            let row = json!({"path":rel,"line":hit.line,"text":text,"symbol":symbol,"matched":hit.matched});
             bytes += row.to_string().len();
             anyhow::ensure!(
                 bytes <= crate::explore::EXPLORATION_BYTES,
                 "Too many grep results. Narrow glob or max."
             );
-            hits.push(row);
+            if file_snippets
+                .peek()
+                .is_some_and(|(line, _)| *line == hit.line)
+            {
+                let (_, snippet) = file_snippets.next().unwrap();
+                snippets.push((hits.len(), snippet));
+            }
+            if non_code.is_some() {
+                non_code_hits.push(row);
+            } else {
+                hits.push(row);
+            }
         }
+    }
+    if code_hits <= PREVIEW_HITS {
+        for (index, preview) in snippets {
+            bytes += preview.len();
+            anyhow::ensure!(
+                bytes <= crate::explore::EXPLORATION_BYTES,
+                "Too many grep results. Narrow glob or max."
+            );
+            hits[index]["preview"] = json!(preview.trim_end());
+        }
+    }
+    hits.extend(non_code_hits);
+    let hint = noise
+        .message("all: true")
+        .or_else(|| hits.is_empty().then(|| no_matches(&opts, searched)));
+    if let Some(hint) = hint
+        && warnings.len() < 8
+        && !warnings.contains(&hint)
+    {
+        warnings.push(hint);
     }
     Ok(Value::Array(hits))
 }

@@ -112,13 +112,35 @@ fn grep_prints_rg_lines_under_enclosing_symbol_headers() {
     let out = fixture.stdout(&["grep", "-n", "needle", "code.py"], 0);
     assert_eq!(
         out,
-        "## code.py > Foo.bar L4-5\n5:        return needle()\n"
+        "## code.py > Foo.bar L4-5\n5:        return needle()\n## code.py > Foo.bar body L4-5\n     4\t    def bar(self):\n     5\t        return needle()\n"
     );
     // A match on the def line names the symbol itself, so no header precedes it.
     let def = fixture.stdout(&["grep", "-n", "def bar", "code.py"], 0);
-    assert_eq!(def, "4:    def bar(self):\n");
+    assert!(def.starts_with("4:    def bar(self):\n"), "{def}");
     let plain = fixture.stdout(&["grep", "--no-symbols", "needle", "code.py"], 0);
     assert_eq!(plain, "5:        return needle()\n");
+}
+
+#[test]
+fn grep_collapses_translation_hits_and_show_adds_imports() {
+    let fixture = Fixture::new();
+    std::fs::write(
+        fixture.workspace.join("000.po"),
+        "msgid \"a.helper\"\nmsgstr \"a.helper\"\n",
+    )
+    .unwrap();
+    let grep = fixture.stdout(&["grep", "-F", "a.helper"], 0);
+    assert!(grep.starts_with("## c.py > use"), "{grep}");
+    assert!(grep.contains("     5\t    return x.helper()"), "{grep}");
+    assert!(
+        grep.ends_with("2 matches in 1 non-code files (*.po); use --all to show\n"),
+        "{grep}"
+    );
+    let all = fixture.stdout(&["grep", "--all", "-F", "a.helper"], 0);
+    assert!(all.contains("000.po:2:msgstr"), "{all}");
+    let show = fixture.stdout(&["show", "c.py:use"], 0);
+    assert!(show.contains("## imports\n     1\timport a\n"), "{show}");
+    assert!(show.contains("     5\t    return x.helper()"), "{show}");
 }
 
 #[test]
@@ -127,12 +149,17 @@ fn grep_exit_codes_match_rg() {
     assert_eq!(fixture.run(&["grep", "needle"]).status.code(), Some(0));
     let none = fixture.run(&["grep", "absent_token_xyz"]);
     assert_eq!(none.status.code(), Some(1));
-    assert!(none.stdout.is_empty() && none.stderr.is_empty(), "{none:?}");
+    assert!(none.stdout.is_empty(), "{none:?}");
+    let hint = String::from_utf8_lossy(&none.stderr);
+    assert!(
+        hint.starts_with("no matches in ") && hint.contains("files searched; try -F for a literal"),
+        "{hint}"
+    );
     let bad = fixture.run(&["grep", "("]);
     assert_eq!(bad.status.code(), Some(2));
     assert!(bad.stdout.is_empty());
     assert!(
-        String::from_utf8_lossy(&bad.stderr).contains("unclosed group"),
+        String::from_utf8_lossy(&bad.stderr).contains("unclosed group; try -F for a literal"),
         "{bad:?}"
     );
     let missing = fixture.run(&["grep", "needle", "nosuch", "code.py"]);

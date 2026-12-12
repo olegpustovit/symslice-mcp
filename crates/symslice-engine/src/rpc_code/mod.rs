@@ -181,7 +181,7 @@ fn filter_options(
 ) {
     // The advertised schemas expose the common options only. Preserve the full helper API here.
     let keys = match name {
-        "grep" => "pattern i w F glob type context max path paths dir cwd",
+        "grep" => "pattern i w F glob type context max all path paths dir cwd",
         "files" => "glob path paths dir cwd",
         "show" => "targets path paths",
         "search" => {
@@ -248,7 +248,7 @@ fn host_call(
     let value = match name {
         "callees" => service.script_callees(args),
         "callers" => service.script_callers(args),
-        "grep" | "show" | "files" => explore(service, name, args),
+        "grep" | "show" | "files" => explore(service, name, args, warnings),
         _ => dispatch(service, name, args),
     }.map_err(|error| {
     let default = "Check the function arguments and retry.";
@@ -269,11 +269,16 @@ fn host_call(
     Ok(value)
 }
 
-fn explore(service: &CodeService, name: &str, args: Value) -> anyhow::Result<Value> {
+fn explore(
+    service: &CodeService,
+    name: &str,
+    args: Value,
+    warnings: &mut Vec<String>,
+) -> anyhow::Result<Value> {
     use crate::explore::{grep::code, show};
     let (root, _) = service.workspace_root()?;
     match name {
-        "grep" => code::grep(&root, args),
+        "grep" => code::grep(&root, args, warnings),
         "show" => show::script_show(service, &root, args),
         _ => code::files(&root, args),
     }

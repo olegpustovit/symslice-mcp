@@ -501,6 +501,68 @@ fn workspace_exploration_matches_shell_flags_and_show_targets() {
     assert_eq!(r["show"][1]["lines"], json!([2, 4]));
     assert_eq!(r["show"][2], r["show"][3]);
     assert_eq!(r["show"][3]["body"], "fn helper() -> u32 { 7 }");
+    std::fs::write(root.join("000.po"), "msgid \"unique_call\"\n").unwrap();
+    std::fs::write(
+        root.join("src/context.py"),
+        "import os\n\ndef unique_call():\n    return os.getcwd()\n",
+    )
+    .unwrap();
+    client.call(
+        3,
+        "code.run",
+        json!({"code":r#"
+        const s = symslice;
+        return {
+          grep: s.text(s.grep('unique_call')),
+          all: s.grep('unique_call', {all:true}).map(h=>h.path),
+          absent: s.grep('absent_query'),
+          invalid: (() => { try { s.grep('('); } catch (e) { return e.message; } })(),
+          show: s.text(s.show('src/context.py:unique_call'))
+        };
+    "#}),
+    );
+    let reply = client.reply(json!(3));
+    let structured = &reply["result"]["structuredContent"];
+    let result = &structured["result"];
+    assert!(
+        result["grep"]
+            .as_str()
+            .unwrap()
+            .contains("     4\t    return os.getcwd()"),
+        "{reply}"
+    );
+    assert_eq!(
+        result["all"],
+        json!(["src/context.py", "000.po"]),
+        "{reply}"
+    );
+    assert_eq!(result["absent"], json!([]), "{reply}");
+    assert!(
+        result["invalid"]
+            .as_str()
+            .unwrap()
+            .contains("unclosed group; try -F for a literal"),
+        "{reply}"
+    );
+    assert!(
+        result["show"]
+            .as_str()
+            .unwrap()
+            .contains("## imports\n     1\timport os"),
+        "{reply}"
+    );
+    let warnings = structured["warnings"].as_array().unwrap();
+    assert_eq!(
+        warnings[0],
+        "1 matches in 1 non-code files (*.po); use all: true to show"
+    );
+    assert!(
+        warnings[1]
+            .as_str()
+            .unwrap()
+            .contains("files searched; try -F for a literal"),
+        "{reply}"
+    );
     client.call(
         2,
         "code.run",
@@ -608,9 +670,13 @@ fn code_text_preserves_numbered_bodies_and_bare_show_keeps_distinct_blocks() {
     assert!(result["full"].as_str().unwrap().contains("    25\tline 25"));
     assert_eq!(
         result["grep"],
-        "## src/dupes.py > twice L4-5\nsrc/dupes.py:5:    return 'second'"
+        "## src/dupes.py > twice L4-5\nsrc/dupes.py:5:    return 'second'\n## src/dupes.py > twice body L4-5\n     4\tdef twice():\n     5\t    return 'second'"
     );
-    assert_eq!(result["compactGrep"], "src/dupes.py:5:    return 'second'");
+    let compact_grep = result["compactGrep"].as_str().unwrap();
+    assert!(
+        compact_grep.contains("     4\tdef twice():"),
+        "{compact_grep}"
+    );
     client.close().unwrap();
 }
 

@@ -201,7 +201,8 @@ pub(crate) fn script_show(
                 .get((block.start - 1) as usize..shown_end as usize)
                 .unwrap_or_default()
                 .join("\n");
-            bytes += body.len();
+            let imports = block.imports(&text, &lines);
+            bytes += body.len() + imports.len();
             anyhow::ensure!(
                 bytes <= super::EXPLORATION_BYTES,
                 "Show is too broad. Request smaller ranges."
@@ -209,7 +210,11 @@ pub(crate) fn script_show(
             let header = block.label(&index, &content, lines.len() as u32, end);
             let path = index.relative(&block.path).unwrap_or(block.display);
             let more = (shown_end < end).then(|| format!("{path}:{}-{end}", shown_end + 1));
-            items.push(json!({"path":path,"line":block.start,"lines":[block.start,shown_end],"body":body,"more":more,"header":header}));
+            let mut item = json!({"path":path,"line":block.start,"lines":[block.start,shown_end],"body":body,"more":more,"header":header});
+            if !imports.is_empty() {
+                item["imports"] = json!(imports);
+            }
+            items.push(item);
         }
     }
     Ok(json!(items))
@@ -453,6 +458,61 @@ fn anywhere(name: &str, service: &CodeService, root: Option<&Path>) -> Result<Ve
 }
 
 impl Block {
+    fn imports(&self, source: &str, lines: &[&str]) -> String {
+        use std::fmt::Write as _;
+        use symslice_language_support::{builtin_registry, extract_tree_sitter::parse_tree};
+        if self.cap != Some(SYMBOL_CAP) {
+            return String::new();
+        }
+        let grammar = builtin_registry()
+            .for_path(&self.path)
+            .and_then(|lang| lang.manifest().grammar);
+        let Some(tree) = grammar.and_then(|grammar| parse_tree(grammar.language(), source).ok())
+        else {
+            return String::new();
+        };
+        let root = tree.root_node();
+        let mut cursor = root.walk();
+        let mut out = String::new();
+        let mut remaining = 12;
+        for node in root.named_children(&mut cursor) {
+            if !matches!(
+                node.kind(),
+                "import_statement"
+                    | "import_from_statement"
+                    | "import_declaration"
+                    | "import_header"
+                    | "use_declaration"
+                    | "using_directive"
+                    | "preproc_include"
+                    | "namespace_use_declaration"
+            ) {
+                continue;
+            }
+            let start = node.start_position().row;
+            let end = node.end_position().row + usize::from(node.end_position().column != 0);
+            let Some(imports) = lines.get(start..end) else {
+                continue;
+            };
+            if imports.is_empty() {
+                continue;
+            }
+            if out.is_empty() {
+                out.push_str("## imports\n");
+            }
+            for (offset, line) in imports.iter().take(remaining).enumerate() {
+                let clipped = &line[..line.floor_char_boundary(line.len().min(180))];
+                let _ = writeln!(out, "{:>6}\t{clipped}", start + offset + 1);
+            }
+            if imports.len() > remaining {
+                out.push_str("… more imports\n");
+                break;
+            }
+            remaining -= imports.len();
+        }
+        out.trim_end().to_owned()
+    }
+
     fn ends(&self, total: u32) -> (u32, u32) {
         let end = self.end.unwrap_or(total).min(total);
         let shown_end = self
@@ -504,6 +564,10 @@ fn print_block(index: &Spans, block: &Block, out: &mut dyn Write) -> anyhow::Res
         .enumerate()
     {
         writeln!(out, "{:>6}\t{line}", block.start + offset as u32)?;
+    }
+    let imports = block.imports(&text, &lines);
+    if !imports.is_empty() {
+        writeln!(out, "{imports}")?;
     }
     if shown_end < end {
         writeln!(

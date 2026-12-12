@@ -121,14 +121,14 @@
         '… lines ' + (line + 20) + '-' + (line + lines.length - 9) + ' omitted …',
         ...lines.slice(-8).map((s, i) => numbered(s, lines.length - 8 + i))]
         : (row.body ? lines.map(numbered) : []);
-      return [row.header ?? '## ' + path + ':' + (row.lines?.join('-') ?? line), ...body,
+      return [row.header ?? '## ' + path + ':' + (row.lines?.join('-') ?? line), ...body, ...(row.imports ? [row.imports] : []),
         ...(row.more ? ['## more: symslice show ' + row.more] : row.hint ? [row.hint] : [])].join('\n');
     }
     if (path && line != null) {
       const sep = row.matched === false ? '-' : ':';
       const loc = path + sep + line;
       const evidence = row.evidence ? ' [' + row.evidence + ']' : '';
-      if (typeof row.text === 'string') return loc + sep + row.text;
+      if (typeof row.text === 'string') return loc + sep + row.text + (row.preview ? '\n' + row.preview : '');
       if (!compact && (row.ref || row.kind)) {
         const name = (row.name ?? row.ref?.split('::')[1])?.split('#')[0];
         return loc + ': ' + (name ?? (row.kind === 'def' ? '(definition)' : '(top level)')) +

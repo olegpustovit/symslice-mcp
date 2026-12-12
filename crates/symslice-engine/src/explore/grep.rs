@@ -1,11 +1,12 @@
 //! `symslice grep`: ripgrep's flags and line format, plus a `## path > Foo.bar L120-180` line
 //! before each group of matches. Exit codes follow rg: 0 match, 1 none, 2 error.
 
+use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::io::{self, IsTerminal, Read, Write};
 use std::path::Path;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use ignore::{WalkBuilder, WalkState, overrides::OverrideBuilder, types::TypesBuilder};
 use regex::bytes::{Regex, RegexBuilder};
@@ -25,7 +26,8 @@ when matches enter a symbol whose def line is not shown. Respects .gitignore, .i
   -A N  -B N  -C N context lines
   -g GLOB / --glob (! negates)  --iglob GLOB  -t TYPE / --type  -T TYPE / --type-not
   --include GLOB / --exclude GLOB (grep)  --hidden  --no-ignore  -u/-uu  -L / --follow
-  --no-symbols  plain rg lines without enclosing-symbol headers
+  --all  show matches in non-code files
+  --no-symbols  plain rg lines without enclosing-symbol context
 grep habits work too: -r/-R/-E are accepted, and \\| alternation and \\< \\> word bounds are understood.
 Exit status: 0 if a line matched, 1 if none did, 2 on error.";
 
@@ -51,6 +53,7 @@ struct Opts {
     no_ignore: bool,
     follow: bool,
     symbols: bool,
+    all: bool,
     paths: Vec<String>,
     workspace: Option<std::path::PathBuf>,
 }
@@ -81,9 +84,13 @@ struct Hit {
 }
 
 /// One file's rendered output, printed in path order by the main thread.
+#[derive(Default)]
 struct Block {
     out: Vec<u8>,
     matched: bool,
+    count: u64,
+    noise: Option<String>,
+    previews: Vec<(u32, String)>,
 }
 
 pub fn run(args: Vec<OsString>) -> i32 {
@@ -267,6 +274,7 @@ fn long_flag(opts: &mut Opts, name: &str, unrestricted: &mut u32) -> anyhow::Res
         "unrestricted" => *unrestricted += 1,
         "follow" => opts.follow = true,
         "no-symbols" => opts.symbols = false,
+        "all" => opts.all = true,
         "recursive" | "extended-regexp" | "perl-regexp" | "heading" | "no-heading"
         | "no-messages" | "line-buffered" | "no-config" => {}
         _ => anyhow::bail!(
@@ -338,7 +346,12 @@ fn build_regex(opts: &Opts, multi_line: bool) -> anyhow::Result<Regex> {
         .case_insensitive(insensitive)
         .multi_line(multi_line)
         .build()
-        .map_err(|err| anyhow::anyhow!("{err}"))
+        .map_err(|err| {
+            anyhow::anyhow!(
+                "{}; try -F for a literal",
+                err.to_string().lines().last().unwrap_or("invalid regex")
+            )
+        })
 }
 
 fn walker(opts: &Opts, roots: &[String]) -> anyhow::Result<WalkBuilder> {
@@ -406,6 +419,9 @@ fn search(opts: &Opts) -> anyhow::Result<(bool, bool)> {
         if let Some(block) = block {
             write_out(&mut io::stdout().lock(), &block.out)?;
         }
+        if !matched && opts.output != Output::Quiet {
+            eprintln!("{}", no_matches(opts, 1));
+        }
         return Ok((matched, false));
     }
     let errors = Mutex::new(Vec::<String>::new());
@@ -430,11 +446,13 @@ fn search(opts: &Opts) -> anyhow::Result<(bool, bool)> {
     let strip_dot = opts.paths.is_empty();
     let found = Mutex::new(Vec::<(Vec<u8>, Block)>::new());
     let stop = AtomicBool::new(false);
+    let searched = AtomicUsize::new(0);
     if !roots.is_empty() {
         walker(opts, &roots)?.build_parallel().run(|| {
             let spans = index.as_ref().map(Spans::worker);
             let (found, errors, stop) = (&found, &errors, &stop);
             let (line_regex, prefilter) = (&line_regex, &prefilter);
+            let searched = &searched;
             Box::new(move |entry| {
                 if stop.load(Ordering::Relaxed) {
                     return WalkState::Quit;
@@ -447,6 +465,7 @@ fn search(opts: &Opts) -> anyhow::Result<(bool, bool)> {
                         return WalkState::Continue;
                     }
                 };
+                searched.fetch_add(1, Ordering::Relaxed);
                 let path = entry.path();
                 let display = path.to_string_lossy();
                 let display = match display.strip_prefix("./") {
@@ -478,8 +497,13 @@ fn search(opts: &Opts) -> anyhow::Result<(bool, bool)> {
         });
     }
     let mut blocks = found.into_inner().unwrap();
-    blocks.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+    blocks.sort_unstable_by(|a, b| (a.1.noise.is_some(), &a.0).cmp(&(b.1.noise.is_some(), &b.0)));
     let matched = blocks.iter().any(|(_, b)| b.matched);
+    let code_hits: u64 = blocks
+        .iter()
+        .filter(|(_, b)| b.noise.is_none())
+        .map(|(_, b)| b.count)
+        .sum();
     let context = (opts.before > 0 || opts.after > 0) && opts.output == Output::Lines;
     let mut bytes = Vec::new();
     if opts.output != Output::Quiet {
@@ -488,12 +512,31 @@ fn search(opts: &Opts) -> anyhow::Result<(bool, bool)> {
                 bytes.extend_from_slice(b"--\n");
             }
             bytes.extend_from_slice(&block.out);
+            if code_hits <= PREVIEW_HITS {
+                for (_, preview) in &block.previews {
+                    bytes.extend_from_slice(preview.as_bytes());
+                }
+            }
         }
+    }
+    let mut noise = Noise::default();
+    for (_, block) in &blocks {
+        if block.out.is_empty()
+            && let Some(kind) = &block.noise
+        {
+            noise.add(kind.clone(), block.count);
+        }
+    }
+    if let Some(message) = noise.message("--all") {
+        writeln!(bytes, "{message}")?;
     }
     write_out(&mut io::stdout().lock(), &bytes)?;
     let errors = errors.into_inner().unwrap();
     for err in &errors {
         eprintln!("symslice grep: {err}");
+    }
+    if !matched && errors.is_empty() && opts.output != Output::Quiet {
+        eprintln!("{}", no_matches(opts, searched.load(Ordering::Relaxed)));
     }
     Ok((matched, !errors.is_empty()))
 }
@@ -520,31 +563,47 @@ fn file_block(
         }
     };
     let binary = content.contains(&0);
-    if binary && !explicit {
+    if binary && !explicit && !(is_catalog(path) && spans.is_some()) {
         return None;
     }
     if !opts.invert && !prefilter.is_match(&content) {
         return (opts.output == Output::FilesWithout).then(|| Block {
             out: format!("{display}\n").into_bytes(),
             matched: true,
+            ..Block::default()
+        });
+    }
+    let kind = spans.and_then(|_| non_code(path, &content));
+    if !explicit && !opts.all && kind.is_some() {
+        return scan(opts, line_regex, &content).map(|(_, count)| Block {
+            count,
+            noise: kind,
+            matched: true,
+            ..Block::default()
         });
     }
     if binary {
-        let found = scan(opts, line_regex, &content).is_some();
-        return found.then(|| Block {
+        return scan(opts, line_regex, &content).map(|(_, count)| Block {
             out: format!("{display}: binary file matches\n").into_bytes(),
+            count,
+            noise: kind,
             matched: true,
+            ..Block::default()
         });
     }
-    let spans = spans.map(|index| index.file(path, Some(&content)));
-    render(
+    let symbols = spans
+        .filter(|_| kind.is_none())
+        .map(|index| index.file(path, Some(&content)));
+    let mut block = render(
         opts,
         line_regex,
         &content,
         display,
         with_filename,
-        spans.as_deref(),
-    )
+        symbols.as_deref(),
+    )?;
+    block.noise = kind;
+    Some(block)
 }
 
 /// The output for one input, or `None` when it prints nothing and selected nothing.
@@ -560,6 +619,7 @@ fn render(
         return (opts.output == Output::FilesWithout).then(|| Block {
             out: format!("{display}\n").into_bytes(),
             matched: true,
+            ..Block::default()
         });
     };
     let out = match opts.output {
@@ -575,9 +635,17 @@ fn render(
             spans.unwrap_or_default(),
         ),
     };
+    let previews = if count <= PREVIEW_HITS && opts.before == 0 && opts.after == 0 && !opts.invert {
+        previews(display, &hits, content, spans.unwrap_or_default())
+    } else {
+        Vec::new()
+    };
     Some(Block {
         out,
         matched: opts.output != Output::FilesWithout,
+        count,
+        noise: None,
+        previews,
     })
 }
 
@@ -636,6 +704,150 @@ fn lines(
         out.push(b'\n');
     }
     out
+}
+
+const PREVIEW_HITS: u64 = 3;
+const PREVIEW_LINES: u32 = 80;
+
+fn no_matches(opts: &Opts, searched: usize) -> String {
+    let hint = if opts.fixed {
+        ""
+    } else {
+        "; try -F for a literal"
+    };
+    format!("no matches in {searched} files searched{hint}")
+}
+
+fn is_catalog(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("mo"))
+}
+
+fn non_code(path: &Path, content: &[u8]) -> Option<String> {
+    let name = path.file_name()?.to_str()?.to_ascii_lowercase();
+    let ext = path
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .unwrap_or_default();
+    let path = path.to_string_lossy();
+    let header = String::from_utf8_lossy(&content[..content.len().min(1024)]).to_ascii_lowercase();
+    let generated = header.lines().take(6).any(|line| {
+        line.contains("do not edit")
+            && (line.contains("generated") || line.contains("autogenerated"))
+    });
+    if matches!(ext, "po" | "mo" | "lock")
+        || name.ends_with("-lock.json")
+        || name.ends_with("-lock.yaml")
+        || name == "go.sum"
+        || name.ends_with(".lockb")
+        || name.contains(".min.")
+        || name.contains(".generated.")
+        || name.ends_with("_generated.go")
+        || path
+            .split('/')
+            .any(|part| matches!(part, "locale" | "locales" | "generated"))
+        || generated
+        || symslice_language_support::extensions::is_doc_extension(ext)
+        || symslice_language_support::is_vendored_or_fixture_path(&path)
+    {
+        Some(if ext.is_empty() {
+            name
+        } else {
+            format!("*.{ext}")
+        })
+    } else {
+        None
+    }
+}
+
+#[derive(Default)]
+struct Noise {
+    matches: u64,
+    files: usize,
+    kinds: BTreeSet<String>,
+}
+
+impl Noise {
+    fn add(&mut self, kind: String, count: u64) {
+        self.matches += count;
+        self.files += 1;
+        self.kinds.insert(kind);
+    }
+
+    fn message(&self, flag: &str) -> Option<String> {
+        (self.files > 0).then(|| {
+            let mut kinds = self
+                .kinds
+                .iter()
+                .take(8)
+                .map(String::as_str)
+                .collect::<Vec<_>>();
+            if self.kinds.len() > kinds.len() {
+                kinds.push("…");
+            }
+            format!(
+                "{} matches in {} non-code files ({}); use {flag} to show",
+                self.matches,
+                self.files,
+                kinds.join(" ")
+            )
+        })
+    }
+}
+
+fn previews(
+    display: &str,
+    hits: &[Hit],
+    content: &[u8],
+    spans: &[spans::Span],
+) -> Vec<(u32, String)> {
+    let mut seen = BTreeSet::new();
+    let mut previews = Vec::new();
+    for hit in hits.iter().filter(|hit| hit.matched) {
+        let chain = spans::enclosing(spans, hit.line);
+        let Some(span) = chain.into_iter().rev().find(|span| {
+            matches!(
+                span.kind.as_str(),
+                "function" | "method" | "class" | "constructor"
+            )
+        }) else {
+            continue;
+        };
+        if !seen.insert((span.start, span.end)) {
+            continue;
+        }
+        let last_hit = hits
+            .iter()
+            .filter(|other| other.matched && other.line >= span.start && other.line <= span.end)
+            .map(|other| other.line)
+            .max()
+            .unwrap_or(hit.line);
+        let start = span
+            .start
+            .max(last_hit.saturating_sub(PREVIEW_LINES - 1).min(hit.line));
+        let end = span.end.min(start.saturating_add(PREVIEW_LINES - 1));
+        let mut preview = format!("## {display} > {} body L{start}-{end}\n", span.qualified);
+        for (offset, line) in String::from_utf8_lossy(content)
+            .lines()
+            .skip((start - 1) as usize)
+            .take((end - start + 1) as usize)
+            .enumerate()
+        {
+            use std::fmt::Write as _;
+            let clipped = &line[..line.floor_char_boundary(line.len().min(240))];
+            let _ = writeln!(preview, "{:>6}\t{clipped}", start as usize + offset);
+        }
+        if start > span.start || end < span.end {
+            use std::fmt::Write as _;
+            let _ = writeln!(
+                preview,
+                "## more: symslice show {display}:{}-{}",
+                span.start, span.end
+            );
+        }
+        previews.push((hit.line, preview));
+    }
+    previews
 }
 
 fn write_out(out: &mut dyn Write, bytes: &[u8]) -> io::Result<()> {
