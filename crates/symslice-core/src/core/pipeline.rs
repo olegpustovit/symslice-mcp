@@ -80,6 +80,12 @@ pub mod ref_flags {
     pub const SELF_RECEIVER: u32 = 16;
     /// A field read (Rust `a.b` not called): never a function or method.
     pub const FIELD: u32 = 32;
+    /// Receiver type explicitly declared through a named import.
+    pub const IMPORTED_TYPE: u32 = 64;
+    /// An unqualified call in a language with directory-scoped packages.
+    pub const PACKAGE_CALL: u32 = 128;
+    /// Internal record for a Go file's package declaration.
+    pub const GO_PACKAGE_RECORD: &str = "@go-package";
 }
 
 /// Give symbols that repeat an earlier symbol's id in the same file a `~n`

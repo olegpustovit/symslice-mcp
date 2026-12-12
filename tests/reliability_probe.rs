@@ -1098,6 +1098,77 @@ fn reference_env() -> ProbeEnv {
     build_env_from(false, &files)
 }
 
+#[test]
+fn references_resolve_unqualified_go_calls_within_the_declared_package() {
+    let env = build_env_from(
+        false,
+        &[
+            ("go.mod", "module example.test/sample\n\ngo 1.24\n"),
+            ("target.go", "package sample\nfunc Target() {}\n"),
+            ("caller.go", "package sample\nfunc Caller() { Target() }\n"),
+            (
+                "caller_test.go",
+                "package sample_test\nfunc Caller() { Target() }\n",
+            ),
+            (
+                "sub/caller.go",
+                "package sample\nfunc Caller() { Target() }\n",
+            ),
+            (
+                "shadow.go",
+                "package sample\nfunc Shadow(other, Target func()) { Target() }\n",
+            ),
+        ],
+    );
+    let r = env
+        .call(
+            "references",
+            json!({"kind":"symbol", "ref":"target.go::Target#function"}),
+        )
+        .unwrap();
+    assert_eq!(
+        reference_rows(&r, "files"),
+        owned(&[("caller.go", 2)]),
+        "{r}"
+    );
+}
+
+#[test]
+fn references_distinguish_annotated_methods_from_module_functions() {
+    let env = build_env_from(
+        false,
+        &[
+            ("pkg/__init__.py", ""),
+            (
+                "pkg/model.py",
+                "def target():\n    pass\n\nclass Shape:\n    def target(self):\n        pass\n",
+            ),
+            (
+                "pkg/caller.py",
+                "from .model import Shape as S\ndef caller(x: S):\n    x.target()\n",
+            ),
+        ],
+    );
+    let method = env
+        .call(
+            "references",
+            json!({"kind":"symbol", "ref":"pkg/model.py::Shape.target#method"}),
+        )
+        .unwrap();
+    assert_eq!(
+        reference_rows(&method, "files"),
+        owned(&[("pkg/caller.py", 3)]),
+        "{method}"
+    );
+    let function = env
+        .call(
+            "references",
+            json!({"kind":"symbol", "ref":"pkg/model.py::target#function"}),
+        )
+        .unwrap();
+    assert!(reference_rows(&function, "files").is_empty(), "{function}");
+}
+
 /// (file, line) of grouped reference rows, definitions excluded.
 fn reference_rows(r: &Value, key: &str) -> Vec<(String, u64)> {
     let mut rows = Vec::new();

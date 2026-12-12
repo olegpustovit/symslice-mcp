@@ -98,6 +98,7 @@ struct Binding {
 struct Walk<'a> {
     source: &'a str,
     rust: bool,
+    go: bool,
     symbols: Vec<(usize, usize, &'a StoredSymbol)>,
     /// Sweep state: next symbol to open, and the open (enclosing) ones.
     next_symbol: usize,
@@ -105,7 +106,7 @@ struct Walk<'a> {
     bindings: FxHashMap<String, Binding>,
     locals: FxHashSet<(usize, String)>,
     /// Constructor type of a local (`t = Template(...)`), per scope.
-    types: FxHashMap<(usize, String), String>,
+    types: FxHashMap<(usize, String), (String, bool)>,
     rows: Vec<(StoredReference, Option<usize>)>,
     /// Whether the tree has parse errors; most files have none.
     has_errors: bool,
@@ -188,6 +189,7 @@ fn records(
         open: Vec::new(),
         bindings: import_bindings(language, imports),
         rust: language.id() == crate::RUST,
+        go: language.id() == crate::GO,
         locals: FxHashSet::default(),
         types: FxHashMap::default(),
         has_errors: tree.root_node().has_error(),
@@ -205,6 +207,24 @@ fn records(
         }
         walk.alias(node);
         walk.wildcard(node);
+        if node.kind() == "package_clause"
+            && walk.go
+            && let Some(package) = node.named_child(0)
+            && package.kind() == "package_identifier"
+        {
+            walk.rows.push((
+                StoredReference {
+                    name: ref_flags::GO_PACKAGE_RECORD.to_owned(),
+                    line: package.start_position().row as u32 + 1,
+                    column: package.start_position().column as u32 + 1,
+                    enclosing: None,
+                    qualifier: Some(walk.text(package).to_owned()),
+                    specifier: None,
+                    flags: 0,
+                },
+                None,
+            ));
+        }
         // Leaves only: `scoped_identifier` (`Candidate::Match`) is a path whose
         // segments are recorded on their own.
         if node.child_count() == 0 && language.is_identifier_node(node.kind()) {
@@ -325,20 +345,25 @@ impl<'a> Walk<'a> {
             // Before the definition check: Go parameters are declarations too.
             let key = (scope.unwrap_or(usize::MAX), text.to_owned());
             match self.assigned_type(node, up) {
-                Some(ty) => self.types.insert(key, ty),
+                Some(ty) => self.types.insert(
+                    key,
+                    (
+                        ty,
+                        parent.is_some_and(|parent| {
+                            matches!(parent.kind(), "typed_parameter" | "typed_default_parameter")
+                        }),
+                    ),
+                ),
                 None => self.types.remove(&key),
             };
-        }
-        if !short && self.is_definition(node, parent, text) {
-            return;
-        }
-        if binding {
-            if let Some(scope) = scope {
+            if (self.go || short || !self.is_definition(node, parent, text))
+                && let Some(scope) = scope
+            {
                 self.locals.insert((scope, text.to_owned()));
             }
             return;
         }
-        if short {
+        if short || self.is_definition(node, parent, text) {
             return;
         }
         let mut flags = 0;
@@ -368,12 +393,23 @@ impl<'a> Walk<'a> {
             if SELF_NAMES.contains(&receiver) {
                 flags |= ref_flags::SELF_RECEIVER;
             }
-            let inferred = self
+            let local_type = self
                 .types
-                .get(&(scope.unwrap_or(usize::MAX), receiver.to_owned()))
-                .map(String::as_str)
+                .get(&(scope.unwrap_or(usize::MAX), receiver.to_owned()));
+            let inferred = local_type
+                .map(|(ty, _)| ty.as_str())
                 .or_else(|| constructor_type(receiver));
-            if let Some(binding) = self.receiver_binding(receiver).or_else(|| {
+            if let Some((ty, true)) = local_type {
+                if let Some(binding) = self
+                    .bindings
+                    .get(ty)
+                    .filter(|binding| !binding.original.is_empty())
+                {
+                    flags |= ref_flags::IMPORTED_TYPE;
+                    specifier = Some(binding.specifier.clone());
+                    qualifier = Some(binding.original.clone());
+                }
+            } else if let Some(binding) = self.receiver_binding(receiver).or_else(|| {
                 inferred
                     .and_then(|ty| self.bindings.get(ty))
                     .filter(|binding| !binding.original.is_empty())
@@ -400,6 +436,12 @@ impl<'a> Walk<'a> {
         }
         if is_callee(node, up) {
             flags |= ref_flags::CALL;
+            if self.go
+                && flags & (ref_flags::MEMBER | ref_flags::IMPORT) == 0
+                && specifier.is_none()
+            {
+                flags |= ref_flags::PACKAGE_CALL;
+            }
         } else if self.rust && node.kind() == "field_identifier" {
             // Rust cannot name a method through `.` without calling it.
             flags |= ref_flags::FIELD;
@@ -428,6 +470,10 @@ impl<'a> Walk<'a> {
             "assignment" => ("left", "right"),
             "let_declaration" => ("pattern", "value"),
             "variable_declarator" => ("name", "value"),
+            "typed_parameter" | "typed_default_parameter" => {
+                let ty = self.text(parent.child_by_field_name("type")?);
+                return type_name(ty).filter(|name| *name == ty).map(str::to_owned);
+            }
             "parameter_declaration" | "var_spec" => {
                 if let Some(ty) = parent.child_by_field_name("type") {
                     return type_name(self.text(ty)).map(str::to_owned);
@@ -689,7 +735,11 @@ fn is_binding(node: Node<'_>, up: &[Node<'_>]) -> bool {
             return field.is_empty()
                 || parent
                     .child_by_field_name(field)
-                    .is_some_and(|bound| bound.id() == child.id());
+                    .is_some_and(|bound| bound.id() == child.id())
+                || matches!(kind, "parameter_declaration" | "var_spec")
+                    && parent
+                        .children_by_field_name(field, &mut parent.walk())
+                        .any(|bound| bound.id() == child.id());
         }
         if !PATTERN_WRAPPERS.contains(&kind) {
             return false;

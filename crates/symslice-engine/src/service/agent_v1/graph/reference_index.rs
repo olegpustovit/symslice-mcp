@@ -223,6 +223,11 @@ impl Resolver<'_> {
                 _ => None,
             });
         }
+        if row.flags & ref_flags::PACKAGE_CALL != 0
+            && let Some(verdict) = self.go_package_call(file)?
+        {
+            return Ok(Some(verdict));
+        }
         let reachable = self
             .targets
             .iter()
@@ -232,6 +237,13 @@ impl Resolver<'_> {
 
     fn classify_member(&mut self, file: &str, row: &StoredReference) -> anyhow::Result<Verdict> {
         let qualifier = row.qualifier.as_deref().unwrap_or("");
+        if row.flags & ref_flags::IMPORTED_TYPE != 0 {
+            return self.classify_imported_type(
+                file,
+                qualifier,
+                row.specifier.as_deref().unwrap_or(""),
+            );
+        }
         if let Some(specifier) = row.specifier.as_deref()
             && let Some(module) = self.import_target(file, specifier)?
         {
@@ -313,6 +325,62 @@ impl Resolver<'_> {
 }
 
 impl Resolver<'_> {
+    fn classify_imported_type(
+        &mut self,
+        file: &str,
+        qualifier: &str,
+        specifier: &str,
+    ) -> anyhow::Result<Verdict> {
+        let Some(module) = self.import_target(file, specifier)? else {
+            return Ok(Some((Quality::Ambiguous, None)));
+        };
+        let mut candidates = self.definitions.iter().enumerate().filter(|(_, def)| {
+            module == def.file_path && container(&def.qualified_name) == qualifier
+        });
+        match (candidates.next(), candidates.next()) {
+            (Some((index, _)), None) => Ok(self
+                .targets
+                .iter()
+                .position(|&t| t == index)
+                .map(|t| (Quality::Resolved, Some(t)))),
+            _ => Ok(Some((Quality::Ambiguous, None))),
+        }
+    }
+
+    fn go_package_call(&mut self, file: &str) -> anyhow::Result<Verdict> {
+        let folder = std::path::Path::new(file).parent();
+        let mut candidates = self.definitions.iter().enumerate().filter(|(_, def)| {
+            def.kind == "function"
+                && !is_member(def)
+                && std::path::Path::new(&def.file_path).parent() == folder
+        });
+        let Some((index, definition)) = candidates.next() else {
+            return Ok(None);
+        };
+        if candidates.next().is_some() {
+            return Ok(None);
+        }
+        let package = self.go_package(file)?;
+        if package.is_none() || package != self.go_package(&definition.file_path)? {
+            return Ok(None);
+        }
+        Ok(self
+            .targets
+            .iter()
+            .position(|&t| t == index)
+            .map(|t| (Quality::Resolved, Some(t))))
+    }
+
+    fn go_package(&mut self, file: &str) -> anyhow::Result<Option<String>> {
+        let key = (file.to_owned(), String::from("@go-package"));
+        if let Some(package) = self.cache.get(&key) {
+            return Ok(package.clone());
+        }
+        let package = self.store.go_package(file)?;
+        self.cache.insert(key, package.clone());
+        Ok(package)
+    }
+
     /// A field read never refers to a function or method.
     fn is_field_read(&self, row: &StoredReference) -> bool {
         row.flags & ref_flags::FIELD != 0

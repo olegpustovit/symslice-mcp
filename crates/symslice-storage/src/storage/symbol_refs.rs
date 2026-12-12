@@ -136,6 +136,21 @@ pub struct NamedSymbol {
 }
 
 impl IndexStore {
+    /// Package declared by an indexed Go file.
+    pub fn go_package(&self, file: &str) -> anyhow::Result<Option<String>> {
+        Ok(self
+            .open_read_only()?
+            .prepare_cached(
+                "SELECT qualifier FROM symbol_refs
+             WHERE file_id = (SELECT id FROM ref_files WHERE file_path = ?1) AND name = ?2",
+            )?
+            .query_row(
+                params![file, symslice_core::ref_flags::GO_PACKAGE_RECORD],
+                |row| row.get(0),
+            )
+            .optional()?)
+    }
+
     /// Every reference record whose name is `name`, as `(file, record)`.
     /// Records whose name matches `name` ignoring ASCII case; callers
     /// treat a case mismatch as lexical.

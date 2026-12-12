@@ -197,6 +197,22 @@ fn go_receivers_take_their_declared_types() {
 }
 
 #[test]
+fn python_parameters_keep_their_declared_receiver_types() {
+    let found = rows(
+        "pkg/user.py",
+        "from .model import Widget as W\n\ndef use(plain: W, default: W = None, unknown: list[W] = None):\n    plain.run()\n    default.run()\n    unknown.run()\n    plain = None\n    plain.run()\n",
+    );
+    let hits = named(&found, "run");
+    assert_eq!(hits.len(), 4, "{found:?}");
+    for row in &hits[..2] {
+        assert_eq!(row.qualifier.as_deref(), Some("Widget"));
+        assert_eq!(row.specifier.as_deref(), Some(".model"));
+    }
+    assert_eq!(hits[2].qualifier.as_deref(), Some("unknown"));
+    assert_eq!(hits[3].qualifier.as_deref(), Some("plain"));
+}
+
+#[test]
 fn result_types_come_from_signatures() {
     assert_eq!(
         result_type("func NewFlagSet(name string) *FlagSet {"),
