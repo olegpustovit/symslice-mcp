@@ -7,7 +7,7 @@ description: Locate changes across a repository with enclosing symbols, bound re
 
 Use repository-relative paths and keep the qualified symbol from each match. Plain `rg -l`, `rg --files`, and `rg -nF` are fine for listing paths or finding one exact string in a known file. Use Symslice when a match needs its enclosing symbol or a name crosses files or types.
 
-Start with one distinctive identifier or source pattern and a likely directory. For a multi-file change, follow bound uses and implementations from the declaration, then read the few bodies that resolve uncertainty. Include callers only when the change reaches them.
+For a multi-file change, start with Symslice and one distinctive identifier or source pattern. Follow bound uses and implementations from the declaration, then read the bodies that resolve uncertainty. Include callers when the change reaches them.
 
 ## Shell
 
@@ -22,6 +22,7 @@ symslice show pkg/cache/cache.go:Cache.openCache pkg/runtime/runtime.go:Worker.r
 - `grep` prints enclosing names and line ranges above the hits. `-m` caps matches per file. Use those names with `show` to read several bodies in one shell call.
 - `refs` lists bound uses with their enclosing symbols and includes supported implementations under `overrides`. Use `--all` only when you need the unresolved text mentions.
 - Use `outline` to find declarations in a known file when the earlier hit gives no useful symbol. In the CLI arm, run `symslice` from the checkout.
+- For a Go interface method with no override result, find receivers with `symslice grep -n 'func ([^)]*) OpenCache(' pkg staging`. Verify parameter and result types, embedded methods, and any `var _ Interface = (*Type)(nil)` assertions before naming an implementation.
 
 ## Code mode
 
@@ -37,7 +38,7 @@ For a cross-file change, combine reference and implementation lookup with the re
 
 ```js
 const s = symslice, ref = "pkg/cache/cache.go::Cache.openCache";
-const refs = s.refs(ref, {scope: "pkg/**"});
+const refs = s.refs(ref, {scope: "pkg/**", limit: 35});
 const callers = s.callers(ref, {scope: "pkg/**", limit: 24});
 const impls = Object.entries(callers.overrides).flatMap(([file, rows]) =>
   rows.map(([line, , , name]) => [file, line, name]));
@@ -46,7 +47,7 @@ const chain = callers.filter(c => !c.ambiguous).slice(0, 3).map(c =>
 const wanted = [...new Set([ref, ...chain.map(([r]) => r)])];
 return {
   refs: refs.map(r => [r.path, r.line, r.name, r.ambiguous]),
-  impls, chain, truncated: callers.truncated,
+  impls, chain, truncated: Boolean(refs.data?.truncated || callers.truncated),
   code: s.text(s.read(wanted, {max_tokens: 1800})),
 };
 ```
