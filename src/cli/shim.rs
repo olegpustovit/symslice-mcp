@@ -4,6 +4,7 @@
 //! never another program or a `$(...)`), it groups matching lines by enclosing symbol.
 //! Claude's native Grep receives annotations in its JSON match text when opted in.
 //! SYMSLICE_SHIM_PRESERVE=1 keeps duplicates and limits shell annotations to short replies.
+//! SYMSLICE_SHIM_COMPACT=1 summarizes broad shell replies with exact match locations and a rerun.
 //! Any other case, `SYMSLICE_SHIM=off`, stdin input, a path outside the workspace or a flag it does
 //! not know replaces itself with the real tool.
 
@@ -17,6 +18,9 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use symslice_engine::explore::headers::{SymbolHeaders, workspace_root};
+
+#[path = "shim/compact.rs"]
+mod compact;
 
 #[cfg(target_os = "macos")]
 #[path = "shim/macos.rs"]
@@ -491,6 +495,8 @@ fn annotate(real: &Path, tool: &str, args: &[OsString], plan: Plan) -> i32 {
     };
     let copied = if plan.claude_json {
         annotator.copy_claude_json(reader, &mut out)
+    } else if std::env::var_os("SYMSLICE_SHIM_COMPACT").is_some_and(|value| value == "1") {
+        compact::copy(&mut annotator, reader, &mut out, tool, args)
     } else if preserve {
         let mut prefix = Vec::new();
         (&mut reader)
@@ -545,7 +551,7 @@ impl Annotator {
             if reader.read_until(b'\n', &mut line)? == 0 {
                 break;
             }
-            let Some((path, number)) = self.parse(&line) else {
+            let Some((path, number)) = self.parse(&line, b':') else {
                 out.write_all(&line)?;
                 continue;
             };
@@ -618,14 +624,14 @@ impl Annotator {
         Some(event)
     }
 
-    /// `path:line:` at the start of a match line, or `line:` when one file is searched.
-    fn parse(&mut self, line: &[u8]) -> Option<(Vec<u8>, u32)> {
-        for (i, _) in line.iter().enumerate().filter(|(_, b)| **b == b':') {
+    /// Path and line prefixes in matches (colon) and context (hyphen).
+    fn parse(&mut self, line: &[u8], separator: u8) -> Option<(Vec<u8>, u32)> {
+        for (i, _) in line.iter().enumerate().filter(|(_, b)| **b == separator) {
             let digits = line[i + 1..]
                 .iter()
                 .take_while(|b| b.is_ascii_digit())
                 .count();
-            if i == 0 || digits == 0 || line.get(i + 1 + digits) != Some(&b':') {
+            if i == 0 || digits == 0 || line.get(i + 1 + digits) != Some(&separator) {
                 continue;
             }
             let path = &line[..i];
@@ -639,13 +645,24 @@ impl Annotator {
         }
         let single = self.single_file.as_ref()?;
         let digits = line.iter().take_while(|b| b.is_ascii_digit()).count();
-        (digits > 0 && line.get(digits) == Some(&b':'))
+        (digits > 0 && line.get(digits) == Some(&separator))
             .then(|| number(&line[..digits]))
             .flatten()
             .map(|n| (single.as_os_str().as_bytes().to_vec(), n))
     }
 
     fn header(&mut self, path: &[u8], number: u32) -> Option<String> {
+        let found = self.symbol(path, number);
+        let key = found.as_ref().map(|(_, start, end)| (*start, *end));
+        if self.current == Some(key) {
+            return None;
+        }
+        self.current = Some(key);
+        let (name, start, end) = found?;
+        (number != start).then(|| format!("{name} L{start}-{end}"))
+    }
+
+    fn symbol(&mut self, path: &[u8], number: u32) -> Option<(String, u32, u32)> {
         if self.spent >= HEADER_BUDGET {
             return None;
         }
@@ -655,13 +672,7 @@ impl Annotator {
         });
         let found = headers.enclosing(Path::new(OsStr::from_bytes(path)), number);
         self.spent += started.elapsed();
-        let key = found.as_ref().map(|(_, start, end)| (*start, *end));
-        if self.current == Some(key) {
-            return None;
-        }
-        self.current = Some(key);
-        let (name, start, end) = found?;
-        (number != start).then(|| format!("{name} L{start}-{end}"))
+        found
     }
 }
 

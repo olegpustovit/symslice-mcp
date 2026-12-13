@@ -162,6 +162,60 @@ fn repeated_match_rows_share_one_short_header() {
 }
 
 #[test]
+fn compact_grep_preserves_match_rows_and_deduplicates_short_context() {
+    let fixture = Fixture::new();
+    let script = "grep -n -C 1 'return needle' code.py code.py";
+    let native = fixture.run("sh", &["-c", script], true);
+    let compact = fixture.run(
+        "sh",
+        &["-c", &format!("SYMSLICE_SHIM_COMPACT=1 {script}")],
+        false,
+    );
+    assert_eq!(native.status, compact.status);
+    let native = String::from_utf8_lossy(&native.stdout);
+    let compact = without_headers(&compact.stdout);
+    let match_row = "code.py:3:        return needle()";
+    assert_eq!(
+        compact.matches(match_row).count(),
+        native.matches(match_row).count()
+    );
+    assert!(native.matches("code.py-2-").count() > 1, "{native}");
+    assert_eq!(compact.matches("code.py-2-").count(), 1, "{compact}");
+}
+
+#[test]
+fn compact_grep_lists_each_symbol_and_exact_hit_range_with_a_replay_command() {
+    let fixture = Fixture::new();
+    let row = format!("    needle('{}')\n", "x".repeat(150));
+    let source = format!(
+        "def first():\n{}\ndef second():\n{}",
+        row.repeat(40),
+        row.repeat(40)
+    );
+    std::fs::write(fixture.workspace.join("it's.py"), source).unwrap();
+    let script = "grep -n needle \"it's.py\"";
+    let raw = fixture.run("sh", &["-c", script], true);
+    let compact = fixture.run(
+        "sh",
+        &["-c", &format!("SYMSLICE_SHIM_COMPACT=1 {script}")],
+        false,
+    );
+    assert_eq!(compact.status, raw.status);
+    assert!(compact.stdout.len() < raw.stdout.len() / 4);
+    let output = String::from_utf8(compact.stdout).unwrap();
+    assert!(output.contains("## it's.py (80 matches)"), "{output}");
+    assert!(output.contains("first L1-41: hits 2-41"), "{output}");
+    assert!(output.contains("second L43-83: hits 44-83"), "{output}");
+    let command = output
+        .lines()
+        .next()
+        .unwrap()
+        .strip_prefix("## Full matches: ")
+        .unwrap();
+    assert_identical(&fixture.run("sh", &["-c", command], false), &raw);
+}
+
+#[test]
 fn pipelines_and_substitutions_get_the_real_output() {
     let fixture = Fixture::new();
     for script in [

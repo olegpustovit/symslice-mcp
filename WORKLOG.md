@@ -250,3 +250,11 @@ The Codex shim flag preserves output rows and skips headers above 8 KiB. Claude
 native Grep retains inline headers. The site check ranks existing graph evidence,
 requires corroboration for new text leads, and caps suggestions at eight.
 Focused graph and shim tests, strict Clippy, and the locked release build passed.
+
+## Dev-v9 compact shell search
+
+Opt-in broad grep summaries keep every match location, group by enclosing
+symbol and include the exact full-output command. Small replies keep match
+text and order. The native Claude Grep JSON route retains inline annotations.
+The focused release shim suite passed. Eight cases took 1.26–1.52 s in its
+first parallel run. Compare warmed timings if the shim suite stays slow.
