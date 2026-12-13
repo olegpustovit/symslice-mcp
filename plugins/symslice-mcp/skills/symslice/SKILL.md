@@ -24,9 +24,15 @@ symslice show pkg/cache/cache.go:Cache.openCache pkg/runtime/runtime.go:Worker.r
 - Use `outline` to find declarations in a known file when the earlier hit gives no useful symbol. In the CLI arm, run `symslice` from the checkout.
 - For a Go interface method with no override result, find receivers with `symslice grep -n 'func [(][^)]*[)] OpenCache[(]' pkg staging`. Verify parameter and result types, embedded methods, and any `var _ Interface = (*Type)(nil)` assertions before naming an implementation.
 
+Before answering from the CLI, run `symslice refs PATH::NAME` on changed signatures and scoped `symslice grep` on their types or qualified fields. Verify callers, same-file siblings and wiring.
+
 ## Code mode
 
 Put the JavaScript in the `code` argument of `code.run`. Helpers run synchronously. End with `return`. All helpers live on `symslice`.
+
+Before answering, run `symslice.checkSites({roots:['pkg/a.go::Type.ChangedMethod'],candidates:['pkg/b.go::Caller'],terms:['receiver.oldField','OldType'],scope:'pkg/**'})` in your final lookup script.
+Use roots whose signature or dispatch changes. Give receiver-qualified fields or type names as terms. Inspect the eight ranked suggestions, and verify same-file and wiring leads before reporting them. Optional `wiring:{pattern,paths}` searches an explicit registration pattern.
+
 
 ```js
 const s = symslice;
@@ -55,7 +61,3 @@ return {
 `callers` follows incoming edges and `callees(ref).items` follows outgoing edges. Keep ambiguous and name-only rows as leads to verify. If a scope hides implementations, broaden it once. If a result is capped, narrow the scope or follow its cursor before claiming coverage.
 
 Return the signatures or locations first. Read only bodies that resolve uncertainty. Format one combined batch with `s.compact([...rows])` for short excerpts or `s.text([...rows])` for the numbered source. Both omit overlap within that batch. On a type with only unbound mentions, narrow to the relevant packages and verify declarations and uses. Move to a new range or symbol on follow-up reads.
-
-Before answering, run the site check in one script. Use `return symslice.checkSites({roots:['path::ChangedAPI'], candidates:['path::ProposedSite'], terms:['OldField'], wiring:{pattern:'registerName',paths:['config']}})`.
-Pass affected declarations as roots and old identifiers, fields or types as terms. Inspect missing calls, implementations and bound uses. Verify same-file and wiring leads before adding them. Remove name-only or unverified sites unless source confirms them.
-CLI equivalent: run `symslice refs PATH::NAME` for changed declarations and `symslice grep -n -w 'OldField|OldType' PATH...` over candidate files. Check caller signatures and wiring before reporting them.

@@ -342,3 +342,36 @@ fn capture_files_get_headers_and_other_files_need_the_setting() {
         assert_eq!(with_capture, bare, "{script}");
     }
 }
+
+#[test]
+fn preserve_mode_keeps_context_duplicates_and_large_replies() {
+    let fixture = Fixture::new();
+    std::fs::write(
+        fixture.workspace.join("large.py"),
+        format!("def large():\n{}", "    needle = 1\n".repeat(800)),
+    )
+    .unwrap();
+    let capture = fixture.root.path().join("claude-1000/tasks/grep.output");
+    let preserve = [("SYMSLICE_SHIM_PRESERVE", "1")];
+    let raw = [("SYMSLICE_SHIM", "off")];
+    let (annotated, code) = to_file(
+        &fixture,
+        "grep -n -C 1 needle code.py code.py",
+        &capture,
+        &preserve,
+    );
+    let (original, raw_code) = to_file(
+        &fixture,
+        "grep -n -C 1 needle code.py code.py",
+        &capture,
+        &raw,
+    );
+    assert_eq!(code, raw_code);
+    assert_eq!(without_headers(annotated.as_bytes()), original);
+    assert!(!header_lines(annotated.as_bytes()).is_empty());
+
+    let (annotated, code) = to_file(&fixture, "grep -n needle large.py", &capture, &preserve);
+    let (original, raw_code) = to_file(&fixture, "grep -n needle large.py", &capture, &raw);
+    assert_eq!(code, raw_code);
+    assert_eq!(annotated, original);
+}

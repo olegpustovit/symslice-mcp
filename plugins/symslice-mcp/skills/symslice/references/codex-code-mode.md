@@ -2,6 +2,10 @@
 
 Use synchronous helpers on `symslice` and explicitly `return` from `code.run`. Batch lookups and their dependent reads in one script. Return the sites, then answer. Follow up only for a specific missing site or relationship.
 
+Before answering, run `symslice.checkSites({roots:['pkg/a.go::Type.ChangedMethod'],candidates:['pkg/b.go::Caller'],terms:['receiver.oldField','OldType'],scope:'pkg/**'})` in your final lookup script.
+Use roots whose signature or dispatch changes. Give receiver-qualified fields or type names as terms. Inspect the eight ranked suggestions, and verify same-file and wiring leads before reporting them. Optional `wiring:{pattern,paths}` searches an explicit registration pattern.
+
+
 For literal change sites, use `return symslice.compact(symslice.grep('Name',{F:true,path:'src',max:2}));` with the real name and directory. `F:true` is for one literal. Omit it for regex such as `NameA|NameB`. `max` is per file.
 
 For related sites, adapt the names and scope. Read bodies in the same call only if the locations leave a question.
@@ -17,6 +21,3 @@ return {sites: s.compact([...defs.flat(), ...sure]), ambiguous: uses.length - su
 ```
 
 Use `s.symbols(path).items` for one file's declarations and `s.callers(ref,{scope}).overrides` for implementations. Pass references or ranges as one array to `s.read`. `compact` formats rows. Keep qualified names and verify ambiguous matches only where they could affect coverage.
-
-Before answering, run the site check in one script. Use `return symslice.checkSites({roots:['path::ChangedAPI'], candidates:['path::ProposedSite'], terms:['OldField'], wiring:{pattern:'registerName',paths:['config']}})`.
-Pass affected declarations as roots and old identifiers, fields or types as terms. Inspect missing calls, implementations and bound uses. Verify same-file and wiring leads before adding them. Remove name-only or unverified sites unless source confirms them.

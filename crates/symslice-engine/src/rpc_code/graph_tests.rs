@@ -10,7 +10,7 @@ fn check_sites_finds_bound_and_same_file_uses_without_promoting_lookalikes() {
     for (path, code) in [
         (
             "api.py",
-            "def target():\n    pass\n\nclass Base:\n    def handle(self):\n        pass\n\nclass Child(Base):\n    def handle(self):\n        pass\n\ndef chosen():\n    target()\n\ndef caller():\n    target()\n\ndef sibling(config):\n    return config.special_field\n\ndef nearby():\n    pass\n",
+            "def target():\n    pass\n\nclass Base:\n    def handle(self):\n        pass\n\nclass Child(Base):\n    def handle(self):\n        pass\n\ndef chosen():\n    target()\n\ndef caller():\n    target()\n\ndef sibling(config):\n    return config.special_field\n\ndef nearby(other):\n    return other.special_field\n",
         ),
         ("lookalike.py", "def unrelated():\n    target()\n"),
         ("registry.txt", "registered_name = 'target'\n"),
@@ -24,11 +24,12 @@ fn check_sites_finds_bound_and_same_file_uses_without_promoting_lookalikes() {
         &service,
         "code.run",
         &json!({"code": r#"
-        return symslice.checkSites({
+        const args = {
           roots: ['api.py::target', 'api.py::Base.handle', 'api.py::notHere'],
           candidates: ['api.py::chosen', 'api.py::nearby', 'lookalike.py::unrelated'],
-          terms: ['special_field'], wiring: {pattern: 'registered_name', paths: ['registry.txt']},
-        });
+          terms: ['config.special_field', 'special_field'], wiring: {pattern: 'registered_name', paths: ['registry.txt']},
+        };
+        return {...symslice.checkSites(args), short: symslice.checkSites({...args, limit: 2})};
     "#}),
     );
     assert!(reply.get("error").is_none(), "{reply}");
@@ -57,6 +58,11 @@ fn check_sites_finds_bound_and_same_file_uses_without_promoting_lookalikes() {
     );
     assert!(has("leads", "api.py::sibling", "same-file"), "{reply}");
     assert!(has("leads", "registry.txt:1", "wiring lead"), "{reply}");
+    assert!(!has("leads", "api.py::nearby", "same-file"), "{reply}");
+    assert_eq!(result["short"]["leads"], json!([]), "{reply}");
+    assert_eq!(result["short"]["missing"][0][1], "implements", "{reply}");
+    assert_eq!(result["short"]["missing"][1][1], "call", "{reply}");
+    assert_eq!(result["short"]["omitted"], 2, "{reply}");
 }
 
 #[test]

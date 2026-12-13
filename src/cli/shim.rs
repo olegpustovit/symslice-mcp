@@ -3,12 +3,13 @@
 //! the agent reads, a harness capture file, or with `SYMSLICE_SHIM_HEADERS=1` any file or terminal;
 //! never another program or a `$(...)`), it groups matching lines by enclosing symbol.
 //! Claude's native Grep receives annotations in its JSON match text when opted in.
+//! SYMSLICE_SHIM_PRESERVE=1 keeps duplicates and limits shell annotations to short replies.
 //! Any other case, `SYMSLICE_SHIM=off`, stdin input, a path outside the workspace or a flag it does
 //! not know replaces itself with the real tool.
 
 use std::collections::{HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
-use std::io::{self, BufRead, BufReader, Write};
+use std::io::{self, BufRead, BufReader, Read, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
@@ -23,6 +24,7 @@ mod macos;
 
 /// Total time spent finding symbols before the rest of the output passes through bare.
 const HEADER_BUDGET: Duration = Duration::from_millis(300);
+const SHORT_REPLY_BYTES: u64 = 8 * 1024;
 
 const SHELLS: &[&str] = &[
     "sh", "bash", "dash", "zsh", "ksh", "fish", "busybox", "mksh",
@@ -474,9 +476,10 @@ fn annotate(real: &Path, tool: &str, args: &[OsString], plan: Plan) -> i32 {
             return 126;
         }
     };
-    let reader = BufReader::new(child.stdout.take().expect("piped stdout"));
+    let mut reader = BufReader::new(child.stdout.take().expect("piped stdout"));
     let stdout = io::stdout();
     let mut out = io::BufWriter::new(stdout.lock());
+    let preserve = std::env::var_os("SYMSLICE_SHIM_PRESERVE").is_some_and(|value| value == "1");
     let mut annotator = Annotator {
         headers: None,
         is_file: HashMap::new(),
@@ -484,12 +487,23 @@ fn annotate(real: &Path, tool: &str, args: &[OsString], plan: Plan) -> i32 {
         spent: Duration::ZERO,
         file: Vec::new(),
         current: None,
-        fresh: true,
-        pending: Vec::new(),
-        matches: HashSet::new(),
+        matches: (!preserve).then(HashSet::new),
     };
     let copied = if plan.claude_json {
         annotator.copy_claude_json(reader, &mut out)
+    } else if preserve {
+        let mut prefix = Vec::new();
+        (&mut reader)
+            .take(SHORT_REPLY_BYTES + 1)
+            .read_to_end(&mut prefix)
+            .and_then(|_| {
+                if prefix.len() as u64 > SHORT_REPLY_BYTES {
+                    out.write_all(&prefix)?;
+                    io::copy(&mut reader, &mut out).map(|_| ())
+                } else {
+                    annotator.copy(prefix.as_slice(), &mut out)
+                }
+            })
     } else {
         annotator.copy(reader, &mut out)
     }
@@ -520,59 +534,44 @@ struct Annotator {
     file: Vec<u8>,
     /// Innermost symbol of the last match; `Some(None)` at top level.
     current: Option<Option<(u32, u32)>>,
-    /// No match printed since the last `--` or file change.
-    fresh: bool,
-    /// Context lines waiting for the next match or separator.
-    pending: Vec<Vec<u8>>,
-    matches: HashSet<Vec<u8>>,
+    matches: Option<HashSet<Vec<u8>>>,
 }
 
 impl Annotator {
-    fn copy(
-        &mut self,
-        mut reader: BufReader<std::process::ChildStdout>,
-        out: &mut dyn Write,
-    ) -> io::Result<()> {
+    fn copy(&mut self, mut reader: impl BufRead, out: &mut dyn Write) -> io::Result<()> {
         let mut line = Vec::new();
         loop {
             line.clear();
             if reader.read_until(b'\n', &mut line)? == 0 {
                 break;
             }
-            if line == b"--\n" {
-                self.flush_pending(out)?;
-                out.write_all(&line)?;
-                self.fresh = true;
-                continue;
-            }
             let Some((path, number)) = self.parse(&line) else {
-                self.pending.push(line.clone());
+                out.write_all(&line)?;
                 continue;
             };
             self.select_file(&path);
-            if self.matches.len() < 4096 && !self.matches.insert(line.clone()) {
+            if self
+                .matches
+                .as_mut()
+                .is_some_and(|seen| seen.len() < 4096 && !seen.insert(line.clone()))
+            {
                 continue;
             }
-            let header = self.header(&path, number);
-            if !self.fresh {
-                self.flush_pending(out)?;
-            }
-            if let Some(header) = header {
+            if let Some(header) = self.header(&path, number) {
                 writeln!(out, "## {header}")?;
             }
-            self.flush_pending(out)?;
             out.write_all(&line)?;
-            self.fresh = false;
         }
-        self.flush_pending(out)
+        Ok(())
     }
 
     fn select_file(&mut self, path: &[u8]) {
         if self.file != path {
             self.file = path.to_vec();
             self.current = None;
-            self.fresh = true;
-            self.matches.clear();
+            if let Some(matches) = &mut self.matches {
+                matches.clear();
+            }
         }
     }
 
@@ -617,13 +616,6 @@ impl Annotator {
             }
         }
         Some(event)
-    }
-
-    fn flush_pending(&mut self, out: &mut dyn Write) -> io::Result<()> {
-        for line in self.pending.drain(..) {
-            out.write_all(&line)?;
-        }
-        Ok(())
     }
 
     /// `path:line:` at the start of a match line, or `line:` when one file is searched.

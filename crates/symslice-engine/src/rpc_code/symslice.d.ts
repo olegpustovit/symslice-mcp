@@ -75,7 +75,7 @@ declare namespace symslice {
   type GraphResult<T> = {items: T[]; truncated: boolean; warnings: string[]; confidence?: string};
   // Call sites with enclosing refs and ambiguity.
   function callers(ref: string, options?: {limit?: number; scope?: string}): GraphResult<{file: string; line: number; column: number | null; ref: string; ambiguous: boolean; evidence?: string}> & {overrides: Record<string, [line: number, column: number | null, kind: string, enclosing: string | null, evidence: string][]>};
-  // Review proposed sites. Roots are changed declarations. Terms are old identifiers, types or fields to look for in candidate files.
+  // Review proposed sites. Pass changed signatures as roots and old types or receiver-qualified fields as terms. Returns up to eight additional sites.
   type SiteEvidence = [site: string, evidence: string, source?: string];
   function checkSites(args: {roots?: string[]; candidates: string[]; terms?: string[]; wiring?: {pattern: string; paths: string[]}; scope?: string; limit?: number}): {candidates: SiteEvidence[]; missing: SiteEvidence[]; leads: SiteEvidence[]; omitted: number; capped: string[]; unresolved: string[]};
   // Resolved outgoing calls.
