@@ -665,7 +665,10 @@ fn references(data: &mut Value, args: &Value) {
     }
     out.insert("files".into(), group_rows(obj.get("items")));
     if obj.contains_key("overrides") {
-        out.insert("overrides".into(), group_rows(obj.get("overrides")));
+        out.insert(
+            "overrides".into(),
+            group_reference_rows(obj.get("overrides"), true),
+        );
     }
     if let Some(count) = obj
         .get("ambiguous_reference_count")
@@ -694,6 +697,10 @@ fn references(data: &mut Value, args: &Value) {
 }
 
 fn group_rows(rows: Option<&Value>) -> Value {
+    group_reference_rows(rows, false)
+}
+
+fn group_reference_rows(rows: Option<&Value>, implementation_names: bool) -> Value {
     let mut groups: Vec<(String, Vec<Value>)> = Vec::new();
     for row in rows.and_then(Value::as_array).into_iter().flatten() {
         let file = row["file"].as_str().unwrap_or_default().to_string();
@@ -710,7 +717,16 @@ fn group_rows(rows: Option<&Value>) -> Value {
             row.get("column").cloned().unwrap_or(Value::Null),
             json!(kind),
         ];
-        if kind != "def"
+        if kind == "def" && implementation_names {
+            let name = if row["enclosing_kind"].is_string() {
+                row["enclosing_symbol"].as_str()
+            } else {
+                row["name"].as_str()
+            };
+            if let Some(name) = name {
+                cells.push(json!(name));
+            }
+        } else if kind != "def"
             && let Some(kind_of) = row["enclosing_kind"].as_str()
         {
             let chain: Vec<&str> = row["call_chain"]

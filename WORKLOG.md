@@ -1,5 +1,17 @@
 # Worklog
 
+## 2026-12-13 — shim and site verification
+
+The shim can identify an agent's stdout pipe on macOS and annotate native
+Claude Grep content when Claude invokes external ripgrep. Short headers keep
+ordinary match line locations visible. Pipeline, stdin, machine output and
+capture-file cases run through the existing CLI integration tests on macOS.
+Those process-spawning tests took 1.8–2.2 seconds each in a six-case run.
+
+A code-mode script can call checkSites to compare its proposed sites with
+bound calls and implementations, and to scan their files for selected old
+identifiers. The evidence labels distinguish bound uses from text leads.
+
 ## 2026-12-13 — dev-v4 reply and index review
 
 Code-mode grep returns match lines and enclosing symbols without automatic

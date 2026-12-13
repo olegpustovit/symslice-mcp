@@ -107,7 +107,7 @@ mod search_scope_exclusion;
 mod self_dogfood;
 #[path = "session_stats.rs"]
 mod session_stats;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 #[path = "shim_cli.rs"]
 mod shim_cli;
 #[path = "stdio_pipeline.rs"]

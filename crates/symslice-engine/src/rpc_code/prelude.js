@@ -108,6 +108,78 @@
     return list(reply, [...refRows(data?.files, false), ...refRows(data?.ambiguous, true),
       ...refRows(data?.weak, true)]);
   };
+  api.checkSites = ({roots = [], candidates, terms = [], wiring, scope, limit = 24}) => {
+    const normalize = ref => ref.replace(/^\.\//, '').replace(/#[^#]+$/, '');
+    const wanted = new Set(candidates.map(normalize));
+    const evidence = new Map();
+    const candidatesAtLine = new Map();
+    const capped = [];
+    const unresolved = [];
+    const add = (path, line, name, label, why, rank) => {
+      const location = path + ':' + line;
+      const site = normalize(name ? path + '::' + name : location);
+      if ((evidence.get(site)?.rank ?? 0) < rank) evidence.set(site, {row: [site, label, why], rank});
+      if (wanted.has(location)) candidatesAtLine.set(location, site);
+    };
+    for (const root of new Set(roots)) {
+      let refs;
+      try {
+        refs = api.callers(root, {scope, limit: 200});
+      } catch (error) {
+        if (!(error instanceof SymsliceError) || error.code !== 'NOT_FOUND') throw error;
+        unresolved.push(root);
+        continue;
+      }
+      if (refs.truncated) capped.push(root);
+      const {files, ambiguous, overrides} = refs.data ?? {};
+      for (const r of [...refRows(files, false), ...refRows(ambiguous, true)]) {
+        if (r.kind === 'def') continue;
+        const label = r.ambiguous ? (r.evidence === 'name only' ? 'name-only' : 'ambiguous')
+          : r.kind === 'call' ? 'call'
+          : r.kind === 'use' ? 'bound use' : r.kind;
+        add(r.path, r.line, r.name, label, root, r.ambiguous ? 2 : 3);
+      }
+      for (const r of refRows(overrides, false)) {
+        add(r.path, r.line, r.name, 'implements', root, 4);
+      }
+      const site = normalize(root);
+      evidence.set(site, {row: [site, 'declaration', root], rank: 5});
+    }
+    const scan = (pattern, paths, label, reason, word) => {
+      const max = 48;
+      const counts = new Map();
+      for (const r of api.grep(pattern, {paths, max, w: word})) {
+        counts.set(r.path, (counts.get(r.path) ?? 0) + 1);
+        add(r.path, r.line, r.symbol?.name, label, reason(r.text), 1);
+      }
+      for (const [path, count] of counts) if (count >= max) capped.push(path);
+    };
+    const paths = [...new Set([...wanted].map(ref => ref.split('::')[0].replace(/:\d+$/, '')))];
+    const literals = [...new Set(terms)].filter(Boolean).map(term => term.replace(/[\\^$.*+?()[\]{}|]/g, '\\$&'));
+    if (paths.length && literals.length) {
+      const pattern = literals.join('|');
+      const matched = new RegExp('\\b(?:' + pattern + ')\\b');
+      scan(pattern, paths, 'same-file', text => matched.exec(text)?.[0] ?? pattern, true);
+    }
+    if (wiring?.pattern && wiring.paths?.length) {
+      scan(wiring.pattern, wiring.paths, 'wiring lead', () => wiring.pattern, false);
+    }
+    const covered = new Set([...wanted, ...candidatesAtLine.values()]);
+    const missing = [...evidence].filter(([site, entry]) => !covered.has(site) && entry.rank >= 3);
+    missing.sort((a, b) => b[1].rank - a[1].rank);
+    const leads = [...evidence].filter(([site, entry]) => !covered.has(site) && entry.rank === 1);
+    return {
+      candidates: [...wanted].map(site => {
+        const row = evidence.get(candidatesAtLine.get(site) ?? site)?.row;
+        return row ? [site, row[1], row[2]] : [site, 'unverified'];
+      }),
+      missing: missing.slice(0, limit).map(([, e]) => e.row),
+      leads: leads.slice(0, Math.max(0, limit - missing.length)).map(([, e]) => e.row),
+      omitted: Math.max(0, missing.length + leads.length - limit),
+      capped: [...new Set(capped)],
+      unresolved,
+    };
+  };
   const formatRow = (row, compact, seen = new Map()) => {
     if (!isPlain(row)) return typeof row === 'string' ? row : stringify(row) ?? '';
     const path = row.path ?? row.file;

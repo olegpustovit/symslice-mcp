@@ -741,7 +741,7 @@ impl CodeService {
     ) -> Result<Option<String>, ToolError> {
         let trimmed = ref_str.trim();
         let stable_id = trimmed.strip_prefix("id:").unwrap_or(trimmed);
-        let Some((path, _)) = stable_id.split_once("::") else {
+        let Some((path, name)) = stable_id.split_once("::") else {
             return Ok(None);
         };
         let not_found = |reason: &str| {
@@ -761,7 +761,10 @@ impl CodeService {
             Ok(false) => return Err(not_found("file is not in the index")),
             Err(e) => return Err(not_found(&format!("index lookup failed: {e}"))),
         }
-        match store.symbol_id_at_name(path, identifier) {
+        if name.contains('#') {
+            return Err(not_found("no symbol with that name and kind in the file"));
+        }
+        match store.symbol_id_at_name(path, name) {
             Ok(Some(id)) => Ok(Some(id)),
             Ok(None) => Err(not_found("no symbol with that name in the file")),
             Err(e) => Err(not_found(&format!("index lookup failed: {e}"))),

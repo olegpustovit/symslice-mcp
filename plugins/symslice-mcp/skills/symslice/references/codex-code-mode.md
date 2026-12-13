@@ -17,3 +17,6 @@ return {sites: s.compact([...defs.flat(), ...sure]), ambiguous: uses.length - su
 ```
 
 Use `s.symbols(path).items` for one file's declarations and `s.callers(ref,{scope}).overrides` for implementations. Pass references or ranges as one array to `s.read`. `compact` formats rows. Keep qualified names and verify ambiguous matches only where they could affect coverage.
+
+Before answering, run the site check in one script. Use `return symslice.checkSites({roots:['path::ChangedAPI'], candidates:['path::ProposedSite'], terms:['OldField'], wiring:{pattern:'registerName',paths:['config']}})`.
+Pass affected declarations as roots and old identifiers, fields or types as terms. Inspect missing calls, implementations and bound uses. Verify same-file and wiring leads before adding them. Remove name-only or unverified sites unless source confirms them.

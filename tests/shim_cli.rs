@@ -1,5 +1,5 @@
 //! Transparent `grep`/`rg` shim: a symlink named `grep` ahead of the real tool on PATH prints the
-//! real output byte for byte, adding `## path > Symbol Lstart-end` lines only when the output goes
+//! original matching lines with `## Symbol Lstart-end` lines only when the output goes
 //! straight to the calling process (here the test, standing in for the agent harness).
 
 use std::os::unix::fs::symlink;
@@ -139,10 +139,7 @@ fn direct_output_gets_symbol_headers_and_is_otherwise_the_real_output() {
         1,
         "one header for two matches in one symbol: {headers:?}"
     );
-    assert!(
-        headers[0].starts_with("## pkg/lib.rs > ") && headers[0].ends_with("load L4-7"),
-        "{headers:?}"
-    );
+    assert!(headers[0].ends_with("load L4-7"), "{headers:?}");
 }
 
 #[test]
@@ -150,6 +147,18 @@ fn no_header_when_the_match_is_the_def_line() {
     let fixture = Fixture::new();
     let (shim, real) = fixture.both("grep", &["-rn", "def bar", "."]);
     assert_identical(&shim, &real);
+}
+
+#[test]
+fn repeated_match_rows_share_one_short_header() {
+    let fixture = Fixture::new();
+    let args = &["-n", "needle", "code.py", "code.py"];
+    let (shim, real) = fixture.both("grep", args);
+    assert_eq!(shim.status, real.status);
+    assert_eq!(header_lines(&shim.stdout), ["## Foo.bar L2-3"]);
+    let rows = without_headers(&shim.stdout);
+    assert_eq!(rows.lines().count(), 2);
+    assert_eq!(String::from_utf8_lossy(&real.stdout).lines().count(), 4);
 }
 
 #[test]
@@ -262,7 +271,7 @@ fn rg_config_file_runs_the_real_tool() {
     };
     assert_eq!(
         run(false),
-        "## code.py > Foo.bar L2-3\ncode.py:3:        return needle()\n"
+        "## Foo.bar L2-3\ncode.py:3:        return needle()\n"
     );
     assert_eq!(run(true), "code.py:3:        return needle()\n");
 }

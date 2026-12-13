@@ -1,12 +1,12 @@
 //! Transparent `rg`/`grep` shim. Installed as a symlink named `rg` or `grep` ahead of the real
 //! tools on PATH, it runs the real tool. When the output goes straight to the calling agent (a pipe
 //! the agent reads, a harness capture file, or with `SYMSLICE_SHIM_HEADERS=1` any file or terminal;
-//! never another program or a `$(...)`), it passes the tool's bytes through unchanged and adds
-//! `## path > Foo.bar L120-180` before matches inside a symbol whose def line is not shown.
+//! never another program or a `$(...)`), it groups matching lines by enclosing symbol.
+//! Claude's native Grep receives annotations in its JSON match text when opted in.
 //! Any other case, `SYMSLICE_SHIM=off`, stdin input, a path outside the workspace or a flag it does
 //! not know replaces itself with the real tool.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
 use std::io::{self, BufRead, BufReader, Write};
 use std::os::unix::ffi::OsStrExt;
@@ -16,6 +16,10 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use symslice_engine::explore::headers::{SymbolHeaders, workspace_root};
+
+#[cfg(target_os = "macos")]
+#[path = "shim/macos.rs"]
+mod macos;
 
 /// Total time spent finding symbols before the rest of the output passes through bare.
 const HEADER_BUDGET: Duration = Duration::from_millis(300);
@@ -211,7 +215,7 @@ pub(super) fn run(tool: &str) -> i32 {
     let off = std::env::var_os("SYMSLICE_SHIM").is_some_and(|v| v == "off")
         || (tool == "rg" && std::env::var_os("RIPGREP_CONFIG_PATH").is_some());
     match (!off).then(|| plan(tool, &args)).flatten() {
-        Some(single_file) => annotate(&real, tool, &args, single_file),
+        Some(plan) => annotate(&real, tool, &args, plan),
         None => {
             let err = Command::new(&real).arg0(tool).args(&args).exec();
             eprintln!("{tool}: could not run {}: {err}", real.display());
@@ -234,11 +238,21 @@ fn find_real(tool: &str) -> Option<PathBuf> {
         })
 }
 
-/// `Some(single file operand)` when headers may be added; `None` to run the real tool as is.
-fn plan(tool: &str, args: &[OsString]) -> Option<Option<PathBuf>> {
-    let pipe = stdout_for_headers()?;
+struct Plan {
+    single_file: Option<PathBuf>,
+    claude_json: bool,
+}
+
+fn plan(tool: &str, args: &[OsString]) -> Option<Plan> {
     let table = if tool == "rg" { &RG } else { &GREP };
-    let (operands, recursive) = operands(table, args)?;
+    let claude_json = tool == "rg"
+        && std::env::var_os("SYMSLICE_SHIM_CLAUDE_GREP").is_some_and(|v| v == "1")
+        && args
+            .iter()
+            .take_while(|arg| *arg != "--")
+            .any(|arg| arg == "--json")
+        && parent_is_claude();
+    let (operands, recursive) = operands(table, args, claude_json)?;
     let cwd = std::env::current_dir().ok()?;
     let root = workspace_root(&cwd)?;
     if operands.is_empty() {
@@ -256,21 +270,22 @@ fn plan(tool: &str, args: &[OsString]) -> Option<Option<PathBuf>> {
             return None;
         }
     }
-    if let Some(pipe) = pipe
-        && !output_goes_to_agent(pipe)
-    {
+    if !claude_json && !stdout_for_headers() {
         return None;
     }
     let single = match operands.as_slice() {
         [only] if Path::new(only).is_file() => Some(PathBuf::from(only)),
         _ => None,
     };
-    Some(single)
+    Some(Plan {
+        single_file: single,
+        claude_json,
+    })
 }
 
 /// File operands and whether the search recurses, or `None` for flags that change the line format
 /// or that this table does not know.
-fn operands(table: &Tool, args: &[OsString]) -> Option<(Vec<OsString>, bool)> {
+fn operands(table: &Tool, args: &[OsString], claude_json: bool) -> Option<(Vec<OsString>, bool)> {
     let mut positionals = Vec::new();
     let mut pattern_given = false;
     let mut recursive = false;
@@ -290,6 +305,9 @@ fn operands(table: &Tool, args: &[OsString]) -> Option<(Vec<OsString>, bool)> {
             let (name, inline) = long
                 .split_once('=')
                 .map_or((long, None), |(n, v)| (n, Some(v)));
+            if name == "json" && claude_json && inline.is_none() {
+                continue;
+            }
             if table.long_plain.contains(&name) {
                 return None;
             }
@@ -338,24 +356,45 @@ fn stdin_is_readable() -> bool {
         .unwrap_or(false)
 }
 
-/// `Some(Some(pipe))` when stdout is a pipe whose reader still has to be checked, `Some(None)` when
-/// headers may go to stdout as is: a harness capture file such as Claude Code's
-/// `/tmp/claude-1000/<project>/<session>/tasks/<id>.output`, or, with `SYMSLICE_SHIM_HEADERS=1`,
-/// any regular file or terminal.
-fn stdout_for_headers() -> Option<Option<String>> {
+fn stdout_for_headers() -> bool {
     use std::io::IsTerminal;
-    let target = std::fs::read_link("/proc/self/fd/1").ok()?;
-    if let Some(pipe) = target.to_str().filter(|t| t.starts_with("pipe:[")) {
-        return Some(Some(pipe.to_owned()));
+    #[cfg(target_os = "macos")]
+    let (pipe, file) = (macos::stdout_pipe(), macos::stdout_file());
+    #[cfg(not(target_os = "macos"))]
+    let (pipe, file) = {
+        let target = std::fs::read_link("/proc/self/fd/1").ok();
+        let pipe = target
+            .as_deref()
+            .and_then(Path::to_str)
+            .filter(|t| t.starts_with("pipe:["))
+            .map(output_goes_to_agent);
+        let file =
+            target.filter(|_| std::fs::metadata("/proc/self/fd/1").is_ok_and(|m| m.is_file()));
+        (pipe, file)
+    };
+    if let Some(allowed) = pipe {
+        return allowed;
     }
     let forced = std::env::var_os("SYMSLICE_SHIM_HEADERS").is_some_and(|v| v == "1");
-    let is_file = std::fs::metadata("/proc/self/fd/1").is_ok_and(|m| m.is_file());
-    let allowed = if is_file {
-        forced || is_capture_file(&target)
-    } else {
-        forced && io::stdout().is_terminal()
-    };
-    allowed.then_some(None)
+    (forced && io::stdout().is_terminal())
+        || file.is_some_and(|path| path.is_file() && (forced || is_capture_file(&path)))
+}
+
+fn parent_is_claude() -> bool {
+    #[cfg(target_os = "macos")]
+    let exe = macos::parent_executable();
+    #[cfg(not(target_os = "macos"))]
+    let exe = parent_of(std::process::id())
+        .and_then(|pid| std::fs::read_link(format!("/proc/{pid}/exe")).ok());
+    let Some(exe) = exe else { return false };
+    exe.file_name() == Some(OsStr::new("claude"))
+        || std::env::var_os("PATH").is_some_and(|path| {
+            std::env::split_paths(&path).any(|dir| {
+                dir.join("claude")
+                    .canonicalize()
+                    .is_ok_and(|bin| bin == exe)
+            })
+        })
 }
 
 /// Claude Code's Bash tool sends output to `.../claude-<uid>/.../tasks/<id>.output`.
@@ -369,11 +408,12 @@ fn is_capture_file(path: &Path) -> bool {
 
 /// True when the pipe's reader is the non-shell parent of the topmost process writing to it: the
 /// agent harness. A pipeline consumer, `$(...)` or shell redirection is someone else.
-fn output_goes_to_agent(pipe: String) -> bool {
+#[cfg(not(target_os = "macos"))]
+fn output_goes_to_agent(pipe: &str) -> bool {
     let mut parent = parent_of(std::process::id());
     while let Some(p) = parent {
         let writes_same_pipe = std::fs::read_link(format!("/proc/{p}/fd/1"))
-            .is_ok_and(|t| t.as_os_str() == OsStr::new(&pipe));
+            .is_ok_and(|t| t.as_os_str() == OsStr::new(pipe));
         if !writes_same_pipe {
             break;
         }
@@ -386,15 +426,17 @@ fn output_goes_to_agent(pipe: String) -> bool {
     if SHELLS.contains(&comm.trim()) {
         return false;
     }
-    holds_read_end(reader, &pipe)
+    holds_read_end(reader, pipe)
 }
 
+#[cfg(not(target_os = "macos"))]
 fn parent_of(pid: u32) -> Option<u32> {
     let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
     let rest = &stat[stat.rfind(')')? + 2..];
     rest.split(' ').nth(1)?.parse().ok().filter(|p| *p > 0)
 }
 
+#[cfg(not(target_os = "macos"))]
 fn holds_read_end(pid: u32, pipe: &str) -> bool {
     let Ok(fds) = std::fs::read_dir(format!("/proc/{pid}/fd")) else {
         return false;
@@ -419,7 +461,7 @@ fn holds_read_end(pid: u32, pipe: &str) -> bool {
 }
 
 /// Runs the real tool and copies its output, inserting symbol lines before matches.
-fn annotate(real: &Path, tool: &str, args: &[OsString], single_file: Option<PathBuf>) -> i32 {
+fn annotate(real: &Path, tool: &str, args: &[OsString], plan: Plan) -> i32 {
     let mut child = match Command::new(real)
         .arg0(tool)
         .args(args)
@@ -438,14 +480,20 @@ fn annotate(real: &Path, tool: &str, args: &[OsString], single_file: Option<Path
     let mut annotator = Annotator {
         headers: None,
         is_file: HashMap::new(),
-        single_file,
+        single_file: plan.single_file,
         spent: Duration::ZERO,
         file: Vec::new(),
         current: None,
         fresh: true,
         pending: Vec::new(),
+        matches: HashSet::new(),
     };
-    let copied = annotator.copy(reader, &mut out).and_then(|()| out.flush());
+    let copied = if plan.claude_json {
+        annotator.copy_claude_json(reader, &mut out)
+    } else {
+        annotator.copy(reader, &mut out)
+    }
+    .and_then(|()| out.flush());
     if let Err(err) = copied {
         let _ = child.kill();
         let _ = child.wait();
@@ -476,6 +524,7 @@ struct Annotator {
     fresh: bool,
     /// Context lines waiting for the next match or separator.
     pending: Vec<Vec<u8>>,
+    matches: HashSet<Vec<u8>>,
 }
 
 impl Annotator {
@@ -500,23 +549,74 @@ impl Annotator {
                 self.pending.push(line.clone());
                 continue;
             };
-            if path != self.file {
-                self.file = path.clone();
-                self.current = None;
-                self.fresh = true;
+            self.select_file(&path);
+            if self.matches.len() < 4096 && !self.matches.insert(line.clone()) {
+                continue;
             }
             let header = self.header(&path, number);
             if !self.fresh {
                 self.flush_pending(out)?;
             }
             if let Some(header) = header {
-                out.write_all(header.as_bytes())?;
+                writeln!(out, "## {header}")?;
             }
             self.flush_pending(out)?;
             out.write_all(&line)?;
             self.fresh = false;
         }
         self.flush_pending(out)
+    }
+
+    fn select_file(&mut self, path: &[u8]) {
+        if self.file != path {
+            self.file = path.to_vec();
+            self.current = None;
+            self.fresh = true;
+            self.matches.clear();
+        }
+    }
+
+    fn copy_claude_json(
+        &mut self,
+        mut reader: impl BufRead,
+        out: &mut dyn Write,
+    ) -> io::Result<()> {
+        let mut line = Vec::new();
+        while reader.read_until(b'\n', &mut line)? != 0 {
+            if let Some(event) = self.claude_match(&line) {
+                serde_json::to_writer(&mut *out, &event)?;
+                out.write_all(b"\n")?;
+            } else {
+                out.write_all(&line)?;
+            }
+            line.clear();
+        }
+        Ok(())
+    }
+
+    fn claude_match(&mut self, line: &[u8]) -> Option<serde_json::Value> {
+        let mut event: serde_json::Value = serde_json::from_slice(line).ok()?;
+        if event["type"] != "match" {
+            return None;
+        }
+        let data = &mut event["data"];
+        let path = data["path"]["text"].as_str()?.as_bytes();
+        let number = u32::try_from(data["line_number"].as_u64()?).ok()?;
+        let text = data["lines"]["text"].as_str()?;
+        self.select_file(path);
+        let header = self.header(path, number)?;
+        let prefix = format!("## {header} | ");
+        data["lines"]["text"] = format!("{prefix}{text}").into();
+        if let Some(matches) = data["submatches"].as_array_mut() {
+            for matched in matches {
+                for key in ["start", "end"] {
+                    if let Some(offset) = matched[key].as_u64() {
+                        matched[key] = (offset + prefix.len() as u64).into();
+                    }
+                }
+            }
+        }
+        Some(event)
     }
 
     fn flush_pending(&mut self, out: &mut dyn Write) -> io::Result<()> {
@@ -569,12 +669,7 @@ impl Annotator {
         }
         self.current = Some(key);
         let (name, start, end) = found?;
-        (number != start).then(|| {
-            format!(
-                "## {} > {name} L{start}-{end}\n",
-                String::from_utf8_lossy(path)
-            )
-        })
+        (number != start).then(|| format!("{name} L{start}-{end}"))
     }
 }
 

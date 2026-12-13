@@ -3,6 +3,63 @@ use serde_json::json;
 use crate::{config::AppConfig, service::CodeService};
 
 #[test]
+fn check_sites_finds_bound_and_same_file_uses_without_promoting_lookalikes() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("repo");
+    std::fs::create_dir(&root).unwrap();
+    for (path, code) in [
+        (
+            "api.py",
+            "def target():\n    pass\n\nclass Base:\n    def handle(self):\n        pass\n\nclass Child(Base):\n    def handle(self):\n        pass\n\ndef chosen():\n    target()\n\ndef caller():\n    target()\n\ndef sibling(config):\n    return config.special_field\n\ndef nearby():\n    pass\n",
+        ),
+        ("lookalike.py", "def unrelated():\n    target()\n"),
+        ("registry.txt", "registered_name = 'target'\n"),
+    ] {
+        std::fs::write(root.join(path), code).unwrap();
+    }
+    let service = CodeService::new(AppConfig::new(dir.path().join("index"))).unwrap();
+    service.set_workspace(Some(root));
+    service.warm_selected_workspace();
+    let reply = super::super::call(
+        &service,
+        "code.run",
+        &json!({"code": r#"
+        return symslice.checkSites({
+          roots: ['api.py::target', 'api.py::Base.handle', 'api.py::notHere'],
+          candidates: ['api.py::chosen', 'api.py::nearby', 'lookalike.py::unrelated'],
+          terms: ['special_field'], wiring: {pattern: 'registered_name', paths: ['registry.txt']},
+        });
+    "#}),
+    );
+    assert!(reply.get("error").is_none(), "{reply}");
+    let result = &reply["result"];
+    assert_eq!(result["unresolved"], json!(["api.py::notHere"]), "{reply}");
+    assert_eq!(
+        result["candidates"],
+        json!([
+            ["api.py::chosen", "call", "api.py::target"],
+            ["api.py::nearby", "unverified"],
+            ["lookalike.py::unrelated", "name-only", "api.py::target"]
+        ]),
+        "{reply}"
+    );
+    let has = |field: &str, site: &str, label: &str| {
+        result[field]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r[0] == site && r[1] == label)
+    };
+    assert!(has("missing", "api.py::caller", "call"), "{reply}");
+    assert!(
+        has("missing", "api.py::Child.handle", "implements"),
+        "{reply}"
+    );
+    assert!(has("leads", "api.py::sibling", "same-file"), "{reply}");
+    assert!(has("leads", "registry.txt:1", "wiring lead"), "{reply}");
+}
+
+#[test]
 fn callers_validates_refs_and_preserves_ambiguous_evidence() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().join("repo");

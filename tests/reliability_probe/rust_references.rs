@@ -113,7 +113,7 @@ impl Probe for Item { fn check(&self) {} }
     assert_eq!(
         response["data"]["overrides"],
         json!({
-            "src/implementation.rs": [[3, 26, "def", null, "implements Probe"]]
+            "src/implementation.rs": [[3, 26, "def", "check", "implements Probe"]]
         }),
         "{response}"
     );

@@ -55,3 +55,7 @@ return {
 `callers` follows incoming edges and `callees(ref).items` follows outgoing edges. Keep ambiguous and name-only rows as leads to verify. If a scope hides implementations, broaden it once. If a result is capped, narrow the scope or follow its cursor before claiming coverage.
 
 Return the signatures or locations first. Read only bodies that resolve uncertainty. Format one combined batch with `s.compact([...rows])` for short excerpts or `s.text([...rows])` for the numbered source. Both omit overlap within that batch. On a type with only unbound mentions, narrow to the relevant packages and verify declarations and uses. Move to a new range or symbol on follow-up reads.
+
+Before answering, run the site check in one script. Use `return symslice.checkSites({roots:['path::ChangedAPI'], candidates:['path::ProposedSite'], terms:['OldField'], wiring:{pattern:'registerName',paths:['config']}})`.
+Pass affected declarations as roots and old identifiers, fields or types as terms. Inspect missing calls, implementations and bound uses. Verify same-file and wiring leads before adding them. Remove name-only or unverified sites unless source confirms them.
+CLI equivalent: run `symslice refs PATH::NAME` for changed declarations and `symslice grep -n -w 'OldField|OldType' PATH...` over candidate files. Check caller signatures and wiring before reporting them.
