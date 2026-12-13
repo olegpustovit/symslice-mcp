@@ -22,7 +22,7 @@ symslice show pkg/cache/cache.go:Cache.openCache pkg/runtime/runtime.go:Worker.r
 - `grep` prints enclosing names and line ranges above the hits. `-m` caps matches per file. Use those names with `show` to read several bodies in one shell call.
 - `refs` lists bound uses with their enclosing symbols and includes supported implementations under `overrides`. Use `--all` only when you need the unresolved text mentions.
 - Use `outline` to find declarations in a known file when the earlier hit gives no useful symbol. In the CLI arm, run `symslice` from the checkout.
-- For a Go interface method with no override result, find receivers with `symslice grep -n 'func ([^)]*) OpenCache(' pkg staging`. Verify parameter and result types, embedded methods, and any `var _ Interface = (*Type)(nil)` assertions before naming an implementation.
+- For a Go interface method with no override result, find receivers with `symslice grep -n 'func [(][^)]*[)] OpenCache[(]' pkg staging`. Verify parameter and result types, embedded methods, and any `var _ Interface = (*Type)(nil)` assertions before naming an implementation.
 
 ## Code mode
 
