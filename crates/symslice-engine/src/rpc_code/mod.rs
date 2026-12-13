@@ -10,7 +10,8 @@ use serde_json::{Value, json};
 use super::{dispatch, request_stopped, tool_definitions};
 use crate::service::{CodeService, helpers::ToolError};
 
-pub(super) const INSTRUCTIONS: &str = "Chain grep, targeted reads and caller lookups in code.run. Return only evidence needed for the answer.";
+pub(super) const INSTRUCTIONS: &str =
+    "Call symslice helpers synchronously inside code.run. Use return to send back selected rows.";
 pub(super) const REQUEST_MS: u64 = 10_000;
 
 const LIMITS: Limits = Limits {
@@ -301,7 +302,10 @@ fn script_error(failure: &Failure) -> Value {
         Kind::Source => ("CODE_TOO_LARGE", "Limit the script source to 64 KiB."),
         Kind::Output => ("CODE_OUTPUT", OUTPUT_HINT),
         Kind::Runtime => ("CODE_RUNTIME", "Retry the script."),
-        Kind::Exception => ("CODE_ERROR", "Fix the JavaScript at the reported line."),
+        Kind::Exception => (
+            "CODE_ERROR",
+            "Fix the reported line. Call symslice helpers synchronously and return the result.",
+        ),
     };
     let details: Value = serde_json::from_str(&failure.data).unwrap_or_default();
     let message = failure

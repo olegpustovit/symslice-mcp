@@ -1,7 +1,7 @@
 [
   {
     "name": "code.run",
-    "description": "Batch code lookup in JavaScript. symslice.grep(pattern,{path,max}), show(['path:Name','path:10-30']), callers(ref), text(rows). Grep returns enclosing symbols. Return only relevant rows.",
+    "description": "Batch repo lookups in synchronous JavaScript. Example script is return symslice.text(symslice.grep('Name',{path:'src',max:2})); Also available on symslice are show, refs, callers and read. Return only relevant rows.",
     "outputSchema": {"type":"object","properties":{"result":{},"warnings":{"type":"array","items":{"type":"string"}},"logs":{"type":"array"},"calls":{"type":"array"},"error":{"type":"object"}}},
     "inputSchema": {"type":"object","properties":{"code":{"type":"string"}},"required":["code"],"additionalProperties":false}
   },
