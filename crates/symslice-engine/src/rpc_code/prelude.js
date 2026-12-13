@@ -153,10 +153,10 @@
     const seen = new Map();
     const symbols = new Set();
     return rows.map(row => {
+      if (row?.matched === false) return '';
       if (!row?.symbol) return formatRow(row, true, seen);
-      if (row.matched === false) return '';
       const {name, lines} = row.symbol;
-      const key = row.path + ':' + lines.join('-');
+      const key = row.path + ':' + lines.join('-') + ':' + name;
       if (symbols.has(key)) return '';
       symbols.add(key);
       return row.path + ':' + row.line + ' ' + name + ' L' + lines.join('-');

@@ -189,7 +189,7 @@ fn declarations(names: &[&str]) -> String {
         }
     }
     if names.contains(&"compact") {
-        text.push_str("  function compact(rows: {path?: string; file?: string; line?: number; signature?: string; name?: string; body?: string; text?: string}[]): string;\n");
+        text.push_str("  // Show signatures, one grep hit per enclosing symbol, or short excerpts of requested bodies.\n  function compact(rows: {path?: string; file?: string; line?: number; signature?: string; name?: string; body?: string; text?: string}[]): string;\n");
     }
     if names.contains(&"text") {
         text.push_str("  function text(result: unknown): string;\n");

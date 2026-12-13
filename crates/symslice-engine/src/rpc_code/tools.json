@@ -1,7 +1,7 @@
 [
   {
     "name": "code.run",
-    "description": "Batch synchronous repo lookups and return selected rows. Start with return symslice.compact(symslice.search('Name',{limit:8})); Use scoped grep for text and refs/callers for uses. Request source only for selected sites with read or show.",
+    "description": "Batch synchronous repo lookups and return selected rows. Use scoped grep for text, refs/callers for uses, and read/show for selected bodies. Example: return symslice.compact(symslice.search('parse_port',{limit:8}));",
     "outputSchema": {"type":"object","properties":{"result":{},"warnings":{"type":"array","items":{"type":"string"}},"logs":{"type":"array"},"calls":{"type":"array"},"error":{"type":"object"}}},
     "inputSchema": {"type":"object","properties":{"code":{"type":"string"}},"required":["code"],"additionalProperties":false}
   },

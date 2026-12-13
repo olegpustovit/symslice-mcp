@@ -709,7 +709,7 @@ fn exploration_does_not_read_through_workspace_symlinks() {
 }
 
 #[test]
-fn documented_chain_runs_verbatim_and_errors_keep_partial_results() {
+fn documented_lookup_runs_verbatim_and_errors_keep_partial_results() {
     let mut client = start_with_profile(None, "a", ToolProfile::Both);
     fixture(&client);
     std::fs::write(client.root().join("a/src/ports.rs"),
@@ -739,28 +739,14 @@ fn documented_chain_runs_verbatim_and_errors_keep_partial_results() {
     let wire = client.reply(json!(2));
     let reply = &wire["result"]["structuredContent"];
     assert!(
-        reply["result"][0]
+        reply["result"]
             .as_str()
             .unwrap_or_default()
             .contains("pub fn parse_port"),
         "{wire}"
     );
-    assert!(
-        reply["result"][1]
-            .as_str()
-            .unwrap_or_default()
-            .contains("src/ports.rs:5"),
-        "{wire}"
-    );
     assert_eq!(
-        wire["result"]["content"][0]["text"],
-        reply["result"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .filter_map(Value::as_str)
-            .collect::<Vec<_>>()
-            .join("\n"),
+        wire["result"]["content"][0]["text"], reply["result"],
         "{wire}"
     );
     client.call(
@@ -774,6 +760,10 @@ fn documented_chain_runs_verbatim_and_errors_keep_partial_results() {
         reply["partial"][0]["reply"]["data"]["rows"].is_array(),
         "{reply}"
     );
+    client.call(9, "health", json!({"analysis":"hotspots"}));
+    let health = client.payload(9);
+    validate("health", &health);
+    assert_eq!(health["ok"], true, "{health}");
     client.call(
         4,
         "search",
@@ -797,7 +787,6 @@ fn documented_chain_runs_verbatim_and_errors_keep_partial_results() {
         (6, "read", json!({"refs":[ALPHA]})),
         (7, "references", json!({"ref":HELPER})),
         (8, "impact", json!({"ref":HELPER})),
-        (9, "health", json!({"analysis":"hotspots"})),
         (10, "search", json!({"query":"neeldeAlpha"})),
     ] {
         client.call(id, name, args);
