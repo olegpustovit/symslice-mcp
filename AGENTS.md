@@ -86,8 +86,8 @@ surface is authoritative — see [`tools.json`](crates/symslice-engine/src/tools
 
 #### Effective use
 
-- **Outline first.** `outline view=file path=<path>` before reading any
-  whole file. Then `read` the specific symbols you need.
+- **Read the hit.** Use the enclosing ref or line range from search. Use
+  `outline view=file path=<path>` when you need declarations in a known file.
 - **Batch reads.** `read` takes N refs — one call, not N. Failures are
   per-ref (`data.errors[]`), not atomic — successes still land in
   `data.items[]` with a top-level `PARTIAL_BATCH` warning.

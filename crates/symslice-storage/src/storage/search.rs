@@ -17,6 +17,14 @@ fn exact_symbol_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<SearchSymb
     Ok(symbol)
 }
 
+fn prefix_query(tokens: &[String], all_terms: bool) -> String {
+    tokens
+        .iter()
+        .map(|token| format!("{token}*"))
+        .collect::<Vec<_>>()
+        .join(if all_terms { " AND " } else { " OR " })
+}
+
 impl IndexStore {
     pub fn scope_has_files(&self, scope: &str) -> anyhow::Result<bool> {
         let conn = self.open_read_only()?;
@@ -40,7 +48,7 @@ impl IndexStore {
         exclude: &[String],
         limit: usize,
     ) -> anyhow::Result<Vec<SearchSymbol>> {
-        self.search_symbols_ranked(query, kind, scope, exclude, limit, false, true)
+        self.search_symbols_ranked(query, kind, scope, exclude, limit, false, true, true)
     }
 
     /// Look up the literal name or qualified name in the generation's symbol indexes.
@@ -169,7 +177,7 @@ impl IndexStore {
         exclude: &[String],
         max_results: usize,
     ) -> anyhow::Result<Vec<SearchSymbol>> {
-        self.search_symbols_ex(query, kind, scope, exclude, max_results, false)
+        self.search_symbols_ex(query, kind, scope, exclude, max_results, false, false)
     }
 
     /// FIXUP T1.3: `name_only=true` restricts FTS MATCH to the `name` and
@@ -177,6 +185,7 @@ impl IndexStore {
     /// signature, summary, and file-path features don't bleed into the
     /// rerank. The existing `search_symbols` entry point preserves the
     /// wide-recall behaviour.
+    #[allow(clippy::too_many_arguments)]
     pub fn search_symbols_ex(
         &self,
         query: &str,
@@ -185,8 +194,18 @@ impl IndexStore {
         exclude: &[String],
         max_results: usize,
         name_only: bool,
+        all_terms: bool,
     ) -> anyhow::Result<Vec<SearchSymbol>> {
-        self.search_symbols_ranked(query, kind, scope, exclude, max_results, name_only, false)
+        self.search_symbols_ranked(
+            query,
+            kind,
+            scope,
+            exclude,
+            max_results,
+            name_only,
+            false,
+            all_terms,
+        )
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -199,6 +218,7 @@ impl IndexStore {
         max_results: usize,
         name_only: bool,
         bounded: bool,
+        all_terms: bool,
     ) -> anyhow::Result<Vec<SearchSymbol>> {
         let query_tokens = db::tokenize(query);
         if query_tokens.is_empty() {
@@ -213,11 +233,7 @@ impl IndexStore {
                 .collect::<Vec<_>>()
                 .join(" AND ")
         } else {
-            query_tokens
-                .iter()
-                .map(|token| format!("{token}*"))
-                .collect::<Vec<_>>()
-                .join(" OR ")
+            prefix_query(&query_tokens, all_terms)
         };
         let fts_query = if name_only {
             // FTS5 column-filter: restrict the match to the two name columns.
@@ -312,17 +328,14 @@ impl IndexStore {
         kind: Option<&str>,
         scope: Option<&str>,
         exclude: &[String],
+        all_terms: bool,
     ) -> anyhow::Result<(usize, usize)> {
         let query_tokens = db::tokenize(query);
         if query_tokens.is_empty() {
             return Ok((0, 0));
         }
 
-        let fts_query = query_tokens
-            .iter()
-            .map(|token| format!("{token}*"))
-            .collect::<Vec<_>>()
-            .join(" OR ");
+        let fts_query = prefix_query(&query_tokens, all_terms);
         let conn = self.open_read_only()?;
         let mut sql = String::from(
             r#"

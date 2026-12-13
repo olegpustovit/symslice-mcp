@@ -1,5 +1,14 @@
 # Worklog
 
+## 2026-12-13 — development localization eval
+
+Search exposes scope, caps and cursors to clients. Capped regex replies show
+a sample of omitted paths, and phrase-shaped misses suggest a short pattern
+or NL search. Regex hits carry the innermost source symbol whether the index
+is ready or still building. Multi-term keyword lookup intersects the term
+postings. The routing playbook now reads the match directly and batches
+only the ranges needed, with a shorter tool description for code mode.
+
 ## 2026-10-21 — empty impact results remain incomplete
 
 Blast-radius confidence now describes collected evidence before applying the

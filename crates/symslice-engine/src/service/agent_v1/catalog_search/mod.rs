@@ -29,9 +29,7 @@ use dense::{
 // Tier 7.1: post-RRF rerank — referenced via the `dense::` path so the
 // caller can read the explicit module qualifier for the rerank rules.
 use intent::apply_intent_doc_penalty;
-use plan::{
-    CodeSideStats, KindFlags, LexicalStats, MetaExtras, SearchCounts, SearchPlan, build_meta_extras,
-};
+use plan::{CodeSideStats, KindFlags, MetaExtras, SearchCounts, SearchPlan, build_meta_extras};
 use response::{FormatCtx, check_symbol_paths, format_output};
 use semantic::{run_dense_lane, semantic_fallback_warning};
 
@@ -431,6 +429,7 @@ impl CodeService {
         let mut fuzzy_applied = false;
         let mut regex_bytes_scanned: u64 = 0;
         let mut regex_files_scanned: usize = 0;
+        let mut omitted_paths = Vec::new();
         if flags.want_file {
             let qmode = args.query_mode.as_deref().unwrap_or("keyword");
             let result = self
@@ -445,12 +444,14 @@ impl CodeService {
                     ctx_lines,
                     args.per_file_limit,
                     false,
+                    qmode == "regex",
                 )
                 .map_err(|error| error.downcast().unwrap_or_else(index_error))?;
             counts.add(result.total_matches, result.files_with_matches);
             more_file_hits = result.more_file_hits;
             regex_bytes_scanned = result.bytes_scanned;
             regex_files_scanned = result.files_scanned;
+            omitted_paths = result.omitted_paths;
             if qmode == "regex"
                 && super::cutplan::markdown_scope(scope.map(String::as_str))
                 && result.unread_files > 0
@@ -499,6 +500,7 @@ impl CodeService {
                     args.kind.clone(),
                     per_kind_cap,
                     name_only,
+                    !nl && args.query.split_whitespace().nth(1).is_some(),
                 )?
             };
             let fuzzy_explicit = args.fuzzy == Some(true);
@@ -579,6 +581,7 @@ impl CodeService {
             name_only_applied,
             regex_bytes_scanned,
             regex_files_scanned,
+            omitted_paths,
         })
     }
 
@@ -1027,7 +1030,7 @@ impl CodeService {
             offset: plan.offset,
             lim: plan.lim,
             max_tokens: args.max_tokens,
-            more_file_hits_exist: stats.more_file_hits_exist,
+            more_file_hits_exist: stats.more_file_hits,
             counts,
             fuzzy_items,
         };
@@ -1049,6 +1052,9 @@ impl CodeService {
             Vec::new()
         };
         let mut response = format_output(self, &fmt_ctx, items, &timer, warnings, extra)?;
+        if !stats.omitted_paths.is_empty() && plan.output_mode == "items" {
+            response["data"]["more_paths"] = json!(stats.omitted_paths);
+        }
         if !suggestions.is_empty() {
             response["data"]["suggestions"] = json!(suggestions);
         }
@@ -1085,6 +1091,8 @@ impl CodeService {
                 args.kind.as_deref(),
                 plan.scope.as_deref(),
                 exclude,
+                plan.query_mode_effective == "keyword"
+                    && args.query.split_whitespace().nth(1).is_some(),
             )
         {
             counts.add(m, f);
@@ -1109,14 +1117,9 @@ impl CodeService {
         counts: &mut SearchCounts,
         warnings: &mut Vec<Value>,
         bounded: bool,
-    ) -> Result<LexicalStats, ToolError> {
-        let mut more_file_hits_exist = false;
-        let mut fuzzy_applied = false;
-        let mut name_only_applied = false;
-        let mut regex_bytes_scanned: u64 = 0;
-        let mut regex_files_scanned: usize = 0;
-        if let Some(store) = code_store {
-            let stats = self.search_code_side(
+    ) -> Result<CodeSideStats, ToolError> {
+        let stats = if let Some(store) = code_store {
+            self.search_code_side(
                 store,
                 args,
                 plan.scope.as_ref(),
@@ -1127,25 +1130,16 @@ impl CodeService {
                 counts,
                 warnings,
                 bounded,
-            )?;
-            more_file_hits_exist = stats.more_file_hits;
-            fuzzy_applied = stats.fuzzy_applied;
-            name_only_applied = stats.name_only_applied;
-            regex_bytes_scanned = stats.regex_bytes_scanned;
-            regex_files_scanned = stats.regex_files_scanned;
-        }
+            )?
+        } else {
+            CodeSideStats::default()
+        };
         if let Some(dstore) = doc_store
             && (plan.flags.want_section || plan.domain == "docs" || plan.domain == "hybrid")
         {
             self.search_doc_side(dstore, args, plan.scope.as_ref(), plan.per_kind_cap, items)?;
         }
-        Ok(LexicalStats {
-            more_file_hits_exist,
-            fuzzy_applied,
-            name_only_applied,
-            regex_bytes_scanned,
-            regex_files_scanned,
-        })
+        Ok(stats)
     }
 
     fn run_semantic_pass(

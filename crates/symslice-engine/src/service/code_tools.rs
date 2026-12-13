@@ -202,6 +202,7 @@ impl CodeService {
         kind: Option<String>,
         max_results: usize,
         name_only: bool,
+        all_terms: bool,
     ) -> Result<Vec<SearchSymbol>, ToolError> {
         let trimmed = query.trim();
         if trimmed.is_empty() {
@@ -216,6 +217,7 @@ impl CodeService {
                 exclude,
                 max_results,
                 name_only,
+                all_terms,
             )
             .map_err(index_error)
     }

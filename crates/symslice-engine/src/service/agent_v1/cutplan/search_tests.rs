@@ -203,6 +203,63 @@ fn round5_unicode_declarations_and_literals_fold_case() {
 }
 
 #[test]
+fn capped_regex_reports_other_paths_and_phrases_get_a_hint() {
+    let (tmp, service) = fixture();
+    let root = tmp.path().join("repo");
+    std::fs::write(root.join("a.txt"), "retry_planner\n".repeat(60)).unwrap();
+    std::fs::write(root.join("z.txt"), "retry_planner\n").unwrap();
+    let response = search(
+        &service,
+        json!({"query":"retry_planner","mode":"regex","limit":2}),
+    );
+    assert_eq!(
+        response["data"]["more_paths"],
+        json!(["z.txt"]),
+        "{response}"
+    );
+    let mut args = json!({"query":"retry_planner","mode":"regex","limit":2});
+    args["cursor"] = response["data"]["cursor"].clone();
+    let next = search(&service, args);
+    assert_eq!(next["data"]["rows"][0][1], 3, "{next}");
+
+    let miss = search(
+        &service,
+        json!({"query":"how is retry planning configured", "mode":"regex"}),
+    );
+    assert_eq!(miss["data"]["status"], "NO_MATCH", "{miss}");
+    assert!(miss["data"]["hint"].as_str().unwrap().contains("mode=nl"));
+    let enclosing = search(&service, json!({"query":"return 'first'", "mode":"regex"}));
+    assert_eq!(
+        enclosing["data"]["rows"][0][5], "example.py::HTTP2Client.read_packet#method",
+        "{enclosing}"
+    );
+}
+
+#[test]
+fn keyword_requires_all_query_terms() {
+    let (tmp, service) = fixture();
+    let root = tmp.path().join("repo");
+    std::fs::write(
+        root.join("pair.py"),
+        "def open_cache():\n    return reset_counter()\n\ndef reset_counter():\n    return 0\n",
+    )
+    .unwrap();
+    service
+        .dispatch(
+            "ingest_sources",
+            json!({"path": root,"domains":"code","incremental":true}),
+        )
+        .unwrap();
+    let response = search(
+        &service,
+        json!({"query":"open_cache reset_counter","scope":"*.py"}),
+    );
+    let rows = response["data"]["rows"].as_array().unwrap();
+    assert_eq!(rows.len(), 1, "{response}");
+    assert_eq!(rows[0][3], "open_cache", "{response}");
+}
+
+#[test]
 fn round5_regex_retains_matches_far_inside_long_lines() {
     let (tmp, service) = fixture();
     std::fs::write(

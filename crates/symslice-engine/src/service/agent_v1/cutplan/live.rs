@@ -141,31 +141,8 @@ fn search(
         0,
         args.per_file_limit,
         true,
+        enclosing_symbols,
     )?;
-    let mut items = found.items;
-    let mut parsed: Option<(String, Vec<StoredSymbol>)> = None;
-    for item in items.iter_mut().filter(|_| enclosing_symbols) {
-        let (Some(path), Some(line)) = (
-            item["ref"]["path"].as_str().map(str::to_owned),
-            item["line"].as_u64(),
-        ) else {
-            continue;
-        };
-        if parsed.as_ref().is_none_or(|(p, _)| *p != path) {
-            crate::rpc::check_cancelled()?;
-            parsed = Some((path.clone(), symbols(svc, root, &path).unwrap_or_default()));
-        }
-        let line = line as u32;
-        let enclosing = parsed
-            .as_ref()
-            .into_iter()
-            .flat_map(|(_, s)| s)
-            .filter(|s| s.start_line <= line && line <= s.end_line)
-            .min_by_key(|s| s.end_line - s.start_line);
-        if let Some(sym) = enclosing {
-            item["symbol"] = json!(sym.id);
-        }
-    }
     let mut warnings: Vec<_> = args
         .scope
         .as_deref()
@@ -184,7 +161,10 @@ fn search(
             found.unread_files,
         ));
     }
-    let mut data = json!({"items": items, "total_matches": found.total_matches, "total_files_with_matches": found.files_with_matches});
+    let mut data = json!({"items": found.items, "total_matches": found.total_matches, "total_files_with_matches": found.files_with_matches});
+    if !found.omitted_paths.is_empty() {
+        data["more_paths"] = json!(found.omitted_paths);
+    }
     if found.more_file_hits {
         data["truncated"] = json!(true);
     }

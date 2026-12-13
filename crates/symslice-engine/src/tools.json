@@ -2,7 +2,7 @@
   {
     "name": "search",
     "capabilities_version": "v3",
-    "description": "Rank declarations. include_body shows top code. Regex scans text.",
+    "description": "Locate declarations by identifier, source lines by regex, or code by question (nl). Rows give file index, line, kind, name, snippet and enclosing ref.",
     "outputSchema": {"type":"object","required":["ok"],"properties":{"ok":{"type":"boolean"},"data":{"type":"object","properties":{"rows":{"type":"array"},"files":{"type":"array"},"items":{"type":"array"},"suggestions":{"type":"array"},"cursor":{"type":"string"}}}}},
     "inputSchema": {
       "type": "object",
@@ -10,6 +10,9 @@
       "properties": {
         "query": { "type": "string" },
         "mode": { "type": "string", "enum": ["keyword", "regex", "nl"] },
+        "scope": { "type": "string" },
+        "per_file_limit": { "type": "integer" },
+        "cursor": { "type": "string" },
         "include_body": { "type": "boolean" }
       }
     },
@@ -32,7 +35,7 @@
       }
     },
     "examples": [
-      { "name": "outline before reading", "args": { "view": "file", "path": "src/lib.rs" } },
+      { "name": "find declarations in a known file", "args": { "view": "file", "path": "src/lib.rs" } },
       { "name": "workspace overview", "args": { "view": "repo" } }
     ]
   },

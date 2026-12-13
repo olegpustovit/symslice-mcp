@@ -1,7 +1,7 @@
 [
   {
     "name": "code.run",
-    "description": "Replaces rg/grep + sed/cat + reference hunting in one script. grep(pattern,{path?,paths?}), show(targets), callers(ref), text(result). Return only what you need, at most a few hundred lines. Example: const s=symslice,h=s.grep('invalid port',{F:true})[0]; if(!h?.symbol)return []; return [s.text(s.show(h.path+':'+h.line)),s.compact(s.callers(h.path+'::'+h.symbol.name))];",
+    "description": "Batch code lookup in JavaScript. symslice.grep(pattern,{path,max}), show(['path:Name','path:10-30']), callers(ref), text(rows). Grep returns enclosing symbols. Return only relevant rows.",
     "outputSchema": {"type":"object","properties":{"result":{},"warnings":{"type":"array","items":{"type":"string"}},"logs":{"type":"array"},"calls":{"type":"array"},"error":{"type":"object"}}},
     "inputSchema": {"type":"object","properties":{"code":{"type":"string"}},"required":["code"],"additionalProperties":false}
   },

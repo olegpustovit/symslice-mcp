@@ -49,11 +49,12 @@ impl KindFlags {
     }
 }
 
-#[derive(Default, Clone, Copy)]
+#[derive(Default)]
 pub(super) struct CodeSideStats {
     pub(super) more_file_hits: bool,
     pub(super) fuzzy_applied: bool,
     pub(super) name_only_applied: bool,
+    pub(super) omitted_paths: Vec<String>,
     /// Tier 1.3: bytes of file content scanned during this code-side pass
     /// (only meaningful for `query_mode=regex`, which routes to file text).
     pub(super) regex_bytes_scanned: u64,
@@ -140,18 +141,6 @@ impl SearchPlan {
             doc_section_opt_in,
         })
     }
-}
-
-#[derive(Default, Clone, Copy)]
-pub(super) struct LexicalStats {
-    pub(super) more_file_hits_exist: bool,
-    pub(super) fuzzy_applied: bool,
-    pub(super) name_only_applied: bool,
-    /// Total bytes of file content scanned during a regex pass. 0 for
-    /// keyword/NL (not meaningful — those hit indexed FTS).
-    pub(super) regex_bytes_scanned: u64,
-    /// Number of files that ended up actually being read during a regex pass.
-    pub(super) regex_files_scanned: usize,
 }
 
 #[derive(Default, Clone, Copy)]

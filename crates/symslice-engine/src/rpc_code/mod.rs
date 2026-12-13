@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use super::{dispatch, request_stopped, tool_definitions};
 use crate::service::{CodeService, helpers::ToolError};
 
-pub(super) const INSTRUCTIONS: &str = "Use code.run when one script replaces several calls, for example to find callers outside test files and read their signatures. Batch narrow reads and return only the fields you need.";
+pub(super) const INSTRUCTIONS: &str = "Chain grep, targeted reads and caller lookups in code.run. Return only evidence needed for the answer.";
 pub(super) const REQUEST_MS: u64 = 10_000;
 
 const LIMITS: Limits = Limits {

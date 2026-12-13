@@ -69,6 +69,13 @@ pub(super) fn render(mut response: Value, args: &SearchArgs, mut query: Value) -
         warnings.push(json!({"code":"BODY_OMITTED"}));
     }
     if hits.is_empty()
+        && response["data"]["truncated"] != true
+        && args.mode.as_deref() == Some("regex")
+        && args.query.split_whitespace().count() > 2
+    {
+        response["data"]["hint"] = json!("Try a short source pattern or mode=nl for a question.");
+    }
+    if hits.is_empty()
         && args.cursor.is_none()
         && response["data"]["truncated"] != true
         && compact
@@ -81,8 +88,10 @@ pub(super) fn render(mut response: Value, args: &SearchArgs, mut query: Value) -
         })
     {
         let mut miss = json!({"ok":true,"data":{"status":"NO_MATCH"}});
-        if let Some(suggestions) = response["data"].get("suggestions") {
-            miss["data"]["suggestions"] = suggestions.clone();
+        for key in ["hint", "suggestions"] {
+            if let Some(value) = response["data"].get(key) {
+                miss["data"][key] = value.clone();
+            }
         }
         return miss;
     }
@@ -127,7 +136,7 @@ pub(super) fn render(mut response: Value, args: &SearchArgs, mut query: Value) -
         let mut page = response.clone();
         if compact {
             page["data"] = compact_rows(&hits[offset..cursor]);
-            for key in ["scan", "truncated", "suggestions"] {
+            for key in ["scan", "truncated", "suggestions", "more_paths", "hint"] {
                 if let Some(value) = response["data"].get(key) {
                     page["data"][key] = value.clone();
                 }

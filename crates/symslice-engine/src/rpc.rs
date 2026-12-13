@@ -80,7 +80,7 @@ const MAX_REPLY_BYTES: usize = 64 * 1024;
 const MAX_FRAME_BYTES: usize = 8 * 1024 * 1024;
 #[cfg(test)]
 const MAX_FRAME_BYTES: usize = 4096;
-const INSTRUCTIONS: &str = "Search declarations, read bodies, and find bound uses.";
+const INSTRUCTIONS: &str = "Search with a narrow scope, then batch-read the refs you need. Outline only when you need a file's declarations.";
 
 pub(crate) struct Cancellation {
     stopped: AtomicBool,

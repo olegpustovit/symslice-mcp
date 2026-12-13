@@ -69,6 +69,8 @@ pub(in crate::service) struct FileTextSearchResult {
     pub items: Vec<Value>,
     pub total_matches: usize,
     pub files_with_matches: usize,
+    /// Matched paths with no returned line, sampled from the same scan.
+    pub omitted_paths: Vec<String>,
     /// True when we observed more file-level hits than the caller's cap.
     /// Used to annotate `truncated_by=limit` without a second pass.
     pub more_file_hits: bool,
@@ -161,6 +163,7 @@ impl CodeService {
         context_lines: usize,
         per_file_limit: Option<usize>,
         prioritize: bool,
+        enclosing_symbols: bool,
     ) -> anyhow::Result<FileTextSearchResult> {
         let max = max_results.clamp(1, 50);
         let ctx = context_lines.min(50);
@@ -183,6 +186,7 @@ impl CodeService {
         let mut items: Vec<Value> = Vec::new();
         let mut total_matches = 0usize;
         let mut files_with_matches = 0usize;
+        let mut omitted_paths = Vec::new();
         let mut more_file_hits = false;
         let mut bytes_scanned: u64 = 0;
         let mut files_scanned: usize = 0;
@@ -243,6 +247,7 @@ impl CodeService {
         // A huge tree answers with what a soft budget found (marked truncated) instead of
         // running into the request deadline with nothing.
         let started = std::time::Instant::now();
+        let registry = std::cell::OnceCell::new();
         #[cfg(test)]
         let budget = TEXT_SCAN_TEST_BUDGET.get();
         #[cfg(not(test))]
@@ -295,6 +300,29 @@ impl CodeService {
             }
             if file_hits > 0 {
                 files_with_matches += 1;
+                if file_pushed == 0 && omitted_paths.len() < 12 {
+                    omitted_paths.push(rel);
+                } else if file_pushed > 0
+                    && enclosing_symbols
+                    && let Some(language) = registry
+                        .get_or_init(|| self.indexer().registry_for(root))
+                        .for_path(Path::new(&rel))
+                    && let Ok(mut symbols) = language.extract_symbols(&rel, &content)
+                {
+                    crate::rpc::record_reply_source(root, &rel, content.as_bytes(), None);
+                    symslice_core::disambiguate_ids(&mut symbols);
+                    let start = items.len() - file_pushed;
+                    for hit in &mut items[start..] {
+                        let line = hit["line"].as_u64().unwrap_or_default() as u32;
+                        if let Some(symbol) = symbols
+                            .iter()
+                            .filter(|s| s.start_line <= line && line <= s.end_line)
+                            .min_by_key(|s| s.end_line - s.start_line)
+                        {
+                            hit["symbol"] = json!(symbol.id);
+                        }
+                    }
+                }
             }
             if budget_exhausted {
                 break;
@@ -305,6 +333,7 @@ impl CodeService {
             items,
             total_matches,
             files_with_matches,
+            omitted_paths,
             more_file_hits: more_file_hits || budget_exhausted,
             bytes_scanned,
             files_scanned,
