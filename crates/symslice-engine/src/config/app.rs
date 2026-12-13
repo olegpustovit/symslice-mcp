@@ -9,6 +9,7 @@ use super::env;
 #[derive(Debug, Clone)]
 pub struct AppConfig {
     pub(super) index_root: PathBuf,
+    pub(crate) code_vectors: bool,
     /// Whitelist of folders allowed to be indexed. When empty, all non-broad
     /// paths are allowed.
     pub trusted_folders: Vec<PathBuf>,
@@ -36,6 +37,7 @@ impl AppConfig {
     pub fn new(index_root: PathBuf) -> Self {
         Self {
             index_root,
+            code_vectors: true,
             trusted_folders: Vec::new(),
             path_map: Vec::new(),
         }
@@ -44,6 +46,7 @@ impl AppConfig {
     pub fn load() -> Self {
         let index_root = env::opt_path(env::INDEX_DIR).unwrap_or_else(default_index_root);
         let mut config = Self::new(index_root);
+        config.code_vectors = std::env::var_os(env::CODE_VECTORS).as_deref() != Some("0".as_ref());
         config.path_map = crate::path_map::parse_path_map_from_env();
         config
     }

@@ -1,5 +1,21 @@
 # Worklog
 
+## 2026-12-13 — dev-v4 reply and index review
+
+Code-mode grep returns match lines and enclosing symbols without automatic
+source previews. Compact rendering groups grep hits by symbol, and combined
+body rendering omits overlapping numbered lines. The playbook starts from
+signatures or locations and requests bodies for chosen sites.
+
+A Kubernetes index used 654 MB for dense code vectors, 441 MB for reference
+rows and their name index, and 134 MB for FTS tables. Code indexing can skip
+vectors for structural lookup. The index format stays compatible and existing
+indexes can acquire vectors on a later ingest.
+
+All 43 targeted tests passed. Slow test: code host versus direct tool parity
+took 1.18 s. Reuse an indexed fixture for the two endpoints when revising that
+test to avoid paying for duplicate setup.
+
 ## 2026-12-13 — development localization eval
 
 Search exposes scope, caps and cursors to clients. Capped regex replies show

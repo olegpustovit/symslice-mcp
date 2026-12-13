@@ -6,6 +6,7 @@
 use std::path::PathBuf;
 
 pub const INDEX_DIR: &str = "SYMSLICE_INDEX_DIR";
+pub const CODE_VECTORS: &str = "SYMSLICE_CODE_VECTORS";
 pub const LOG_FORMAT: &str = "SYMSLICE_LOG_FORMAT";
 pub const PATH_MAP: &str = "SYMSLICE_PATH_MAP";
 

@@ -301,6 +301,12 @@ Environment: `SYMSLICE_INDEX_DIR` (index location), `SYMSLICE_LOG_FORMAT`
 (`pretty` or `json`; logs go to stderr), `SYMSLICE_PATH_MAP` (path-prefix
 remapping for Docker or remote dev), and `RUST_LOG` (standard `EnvFilter`).
 
+Set `SYMSLICE_CODE_VECTORS=0` on ingest and server processes for a smaller new
+code index. Keyword and regex lookup, outlines, references, and source reads
+still use the same index data. Natural-language code search uses lexical
+ranking in this mode. Existing vectors remain on disk. Unset the variable and
+run ingest to populate vectors later.
+
 ## Limitations
 
 These were observed on this repository while preparing v0.1.0:

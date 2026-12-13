@@ -46,6 +46,17 @@ pub(super) fn run_dense_lane(
     doc_store: Option<&DocStore>,
     k: usize,
 ) -> DenseHits {
+    if code_store.is_some() && doc_store.is_none() && !service.config().code_vectors {
+        return DenseHits {
+            symbol_hits: Vec::new(),
+            section_hits: Vec::new(),
+            warning: Some(semantic_fallback_warning(
+                "code_vectors_disabled",
+                "SYMSLICE_CODE_VECTORS=0".to_owned(),
+            )),
+        };
+    }
+    let code_store = code_store.filter(|_| service.config().code_vectors);
     let embedder = match service.embedder() {
         Ok(e) => e.clone(),
         Err(reason) => {

@@ -58,6 +58,29 @@ fn fixture() -> (tempfile::TempDir, PathBuf, AppConfig, Arc<Indexer>) {
 }
 
 #[test]
+fn lexical_index_keeps_symbols_and_can_add_code_vectors() {
+    let (_folder, root, mut config, indexer) = fixture();
+    fs::write(root.join("a.py"), "def handler(): pass\n").unwrap();
+    let model = EmbedderSlot::new();
+    let ingest = |config: &AppConfig| {
+        reconcile(config, &root, &indexer, Some(&model), false, None, &|| {
+            Ok(())
+        })
+        .unwrap()
+    };
+    config.code_vectors = false;
+    let initial = ingest(&config);
+    let db = config.repo_db_path(&initial.summary.repo);
+    let store = IndexStore::open_existing(db).unwrap().unwrap();
+    assert_eq!(store.file_outline("a.py").unwrap()[0]["name"], "handler");
+    assert!(store.files_missing_vectors().unwrap().contains("a.py"));
+
+    config.code_vectors = true;
+    ingest(&config);
+    assert!(store.files_missing_vectors().unwrap().is_empty());
+}
+
+#[test]
 fn append_after_symbols_keeps_existing_embeddings() {
     let (_folder, root, config, indexer) = fixture();
     let path = root.join("a.py");

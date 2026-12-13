@@ -298,6 +298,7 @@ fn reconcile_with(
     changed: Option<&[PathBuf]>,
     checkpoint: &dyn Fn() -> anyhow::Result<()>,
 ) -> anyhow::Result<CodeIndexOutcome> {
+    let embedder = embedder.filter(|_| config.code_vectors);
     let IndexTarget {
         db_path,
         root,
@@ -590,7 +591,9 @@ fn reconcile_with(
                                     counts.add(update.size_bytes as usize, &update.symbols);
                                 }
                             }
-                            if !preserved || builder.is_some() || missing.contains(path) {
+                            if builder.is_some()
+                                || embedder.is_some() && (!preserved || missing.contains(path))
+                            {
                                 embeds.push(update);
                             }
                         }
