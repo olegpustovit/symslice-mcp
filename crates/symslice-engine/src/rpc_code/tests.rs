@@ -524,11 +524,8 @@ fn workspace_exploration_matches_shell_flags_and_show_targets() {
     let reply = client.reply(json!(3));
     let structured = &reply["result"]["structuredContent"];
     let result = &structured["result"];
-    assert!(
-        result["grep"]
-            .as_str()
-            .unwrap()
-            .contains("     4\t    return os.getcwd()"),
+    assert_eq!(
+        result["grep"], "src/context.py:3:def unique_call():",
         "{reply}"
     );
     assert_eq!(
@@ -650,8 +647,9 @@ fn code_text_preserves_numbered_bodies_and_bare_show_keeps_distinct_blocks() {
         const range = s.show('long.txt:1-40');
         return {two: two.map(x => x.line), symbol, shown: s.text(two),
                 compact: s.compact(range), full: s.text(range),
+                overlap: s.text([...s.show('long.txt:1-4'), ...s.show('long.txt:3-6')]),
                 grep: s.text(s.grep('second', {glob:'src/dupes.py'})),
-                compactGrep: s.compact(s.grep('second', {glob:'src/dupes.py'}))};
+                compactGrep: s.compact(s.grep("def twice|first|second", {glob:'src/dupes.py'}))};
     "#}),
     );
     let reply = client.payload(1);
@@ -668,14 +666,16 @@ fn code_text_preserves_numbered_bodies_and_bare_show_keeps_distinct_blocks() {
         "{compact}"
     );
     assert!(result["full"].as_str().unwrap().contains("    25\tline 25"));
+    let overlap = result["overlap"].as_str().unwrap();
+    assert_eq!(overlap.matches("     3\tline 3").count(), 1, "{overlap}");
+    assert_eq!(overlap.matches("     6\tline 6").count(), 1, "{overlap}");
     assert_eq!(
         result["grep"],
-        "## src/dupes.py > twice L4-5\nsrc/dupes.py:5:    return 'second'\n## src/dupes.py > twice body L4-5\n     4\tdef twice():\n     5\t    return 'second'"
+        "## src/dupes.py > twice L4-5\nsrc/dupes.py:5:    return 'second'"
     );
-    let compact_grep = result["compactGrep"].as_str().unwrap();
-    assert!(
-        compact_grep.contains("     4\tdef twice():"),
-        "{compact_grep}"
+    assert_eq!(
+        result["compactGrep"],
+        "src/dupes.py:1 twice L1-2\nsrc/dupes.py:4 twice L4-5"
     );
     client.close().unwrap();
 }

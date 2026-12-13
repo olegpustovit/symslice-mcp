@@ -83,6 +83,7 @@ declare namespace symslice {
   function imports(path: string): GraphResult<string>;
   // Symbols and signatures.
   function symbols(path: string): GraphResult<{path: string; ref: string; line: number; end: number; name: string; signature: string}>;
+  // Show signatures, one grep hit per enclosing symbol, or short excerpts of requested bodies.
   function compact(rows: {path?: string; file?: string; line?: number; signature?: string; name?: string; body?: string; text?: string}[]): string;
   function text(result: unknown): string;
   function call(name: "search" | "outline" | "read" | "references" | "impact" | "health", args?: Record<string, unknown>): ToolReply<unknown>;

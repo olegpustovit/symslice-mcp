@@ -5,7 +5,7 @@ description: Locate changes across a repository with enclosing symbols, bound re
 
 # Locate change sites
 
-Use repository-relative paths and keep the qualified symbol from each match. Plain `rg -l`, `rg --files`, and `rg -nF` are fine for listing paths or finding one exact string in a known file. Use Symslice when a match needs its enclosing symbol or a name crosses files or types.
+Use repository-relative paths and keep the qualified symbol from each match. Plain `rg -l`, `rg --files`, and `rg -nF` work for path lists and exact strings. Use Symslice when you need enclosing symbols, bound uses, implementations, or source from several locations.
 
 For a multi-file change, start with Symslice and one distinctive identifier or source pattern. Follow bound uses and implementations from the declaration, then read the bodies that resolve uncertainty. Include callers when the change reaches them.
 
@@ -30,11 +30,11 @@ Put the JavaScript in the `code` argument of `code.run`. Helpers run synchronous
 
 ```js
 const s = symslice;
-const hits = s.grep("openCache|resetCounter", {path: "pkg/cache", max: 3});
-return hits.filter(h => h.symbol).map(h => [h.path, h.line, h.symbol.name]);
+const hits = s.grep("openCache", {F: true, path: "pkg/cache", max: 2});
+return s.compact(hits);
 ```
 
-For a cross-file change, combine reference and implementation lookup with the reads it implies. Use `s.search("openCache", {scope: "pkg/**", limit: 6})` to find a declaration ref if it is unknown. Use `s.outline(path).data.symbols` to inspect one file.
+Start with signatures. Use `s.search("openCache", {scope: "pkg/**", limit: 6})` for a declaration ref, or `s.outline(path).data.symbols` for one known file. In grep, `max` is per file. Use `F: true` for literal text and `[(]` for a literal parenthesis in a regex. `compact` reports one hit per enclosing symbol.
 
 ```js
 const s = symslice, ref = "pkg/cache/cache.go::Cache.openCache";
@@ -46,12 +46,12 @@ const chain = callers.filter(c => !c.ambiguous).slice(0, 3).map(c =>
   [c.ref, s.callers(c.ref, {limit: 5}).map(p => p.ref)]);
 const wanted = [...new Set([ref, ...chain.map(([r]) => r)])];
 return {
-  refs: refs.map(r => [r.path, r.line, r.name, r.ambiguous]),
+  refs: refs.filter(r => !r.ambiguous).map(r => [r.path, r.line, r.name]),
   impls, chain, truncated: Boolean(refs.data?.truncated || callers.truncated),
-  code: s.text(s.read(wanted, {max_tokens: 1800})),
+  code: s.compact(s.read(wanted, {max_tokens: 1200})),
 };
 ```
 
 `callers` follows incoming edges and `callees(ref).items` follows outgoing edges. Keep ambiguous and name-only rows as leads to verify. If a scope hides implementations, broaden it once. If a result is capped, narrow the scope or follow its cursor before claiming coverage.
 
-Return a short list of sites and the minimum source needed to decide. Use `symslice.text(rows)` for numbered source and select fields from graph rows. Avoid exporting the whole tool response or reading a body a second time without a specific question.
+Return the signatures or locations first. Read only bodies that resolve uncertainty. Format one combined batch with `s.compact([...rows])` for short excerpts or `s.text([...rows])` for the numbered source. Both omit overlap within that batch. On a type with only unbound mentions, narrow to the relevant packages and verify declarations and uses. Move to a new range or symbol on follow-up reads.

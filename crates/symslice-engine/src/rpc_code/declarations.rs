@@ -13,7 +13,7 @@ mod graph_tests;
 const EXPLORATION: &[(&str, &str)] = &[
     (
         "grep",
-        "function grep(pattern: string, opts?: {i?: boolean; w?: boolean; F?: boolean; glob?: string | string[]; type?: string | string[]; context?: number; max?: number; all?: boolean; path?: string | string[]; paths?: string | string[]; dir?: string | string[]; cwd?: string | string[]}): {path: string; line: number; text: string; symbol: {name: string; kind: string; lines: [number, number]} | null; matched: boolean; preview?: string}[];",
+        "function grep(pattern: string, opts?: {i?: boolean; w?: boolean; F?: boolean; glob?: string | string[]; type?: string | string[]; context?: number; max?: number; all?: boolean; path?: string | string[]; paths?: string | string[]; dir?: string | string[]; cwd?: string | string[]}): {path: string; line: number; text: string; symbol: {name: string; kind: string; lines: [number, number]} | null; matched: boolean}[];",
     ),
     (
         "show",

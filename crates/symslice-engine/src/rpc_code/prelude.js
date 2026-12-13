@@ -108,19 +108,30 @@
     return list(reply, [...refRows(data?.files, false), ...refRows(data?.ambiguous, true),
       ...refRows(data?.weak, true)]);
   };
-  const formatRow = (row, compact) => {
+  const formatRow = (row, compact, seen = new Map()) => {
     if (!isPlain(row)) return typeof row === 'string' ? row : stringify(row) ?? '';
     const path = row.path ?? row.file;
     const line = row.line ?? row.lines?.[0];
     if (typeof row.body === 'string' && path && line != null) {
       const lines = row.body.split('\n');
-      const numbered = (s, i) => row.lines && !row.truncated
-        ? String(line + i).padStart(6) + '\t' + s : s;
+      const count = row.lines ? row.lines[1] - line + 1 : 0;
+      if (lines.length === count + 1 && lines.at(-1) === '') lines.pop();
+      const numbered = row.lines && !row.truncated;
+      const unique = (s, i) => {
+        if (!numbered) return s;
+        const key = path + ':' + (line + i);
+        if (lines.length === count) {
+          if (seen.get(key) === s) return null;
+          seen.set(key, s);
+        }
+        return String(line + i).padStart(6) + '\t' + s;
+      };
       const omit = compact && !row.truncated && lines.length > 32;
-      const body = omit ? [...lines.slice(0, 20).map(numbered),
+      const body = (omit ? [...lines.slice(0, 20).map(unique),
         '… lines ' + (line + 20) + '-' + (line + lines.length - 9) + ' omitted …',
-        ...lines.slice(-8).map((s, i) => numbered(s, lines.length - 8 + i))]
-        : (row.body ? lines.map(numbered) : []);
+        ...lines.slice(-8).map((s, i) => unique(s, lines.length - 8 + i))]
+        : (row.body ? lines.map(unique) : [])).filter(s => s !== null);
+      if (row.body && !body.length && !row.imports && !row.more && !row.hint) return '';
       return [row.header ?? '## ' + path + ':' + (row.lines?.join('-') ?? line), ...body, ...(row.imports ? [row.imports] : []),
         ...(row.more ? ['## more: symslice show ' + row.more] : row.hint ? [row.hint] : [])].join('\n');
     }
@@ -128,7 +139,7 @@
       const sep = row.matched === false ? '-' : ':';
       const loc = path + sep + line;
       const evidence = row.evidence ? ' [' + row.evidence + ']' : '';
-      if (typeof row.text === 'string') return loc + sep + row.text + (row.preview ? '\n' + row.preview : '');
+      if (typeof row.text === 'string') return loc + sep + row.text;
       if (!compact && (row.ref || row.kind)) {
         const name = (row.name ?? row.ref?.split('::')[1])?.split('#')[0];
         return loc + ': ' + (name ?? (row.kind === 'def' ? '(definition)' : '(top level)')) +
@@ -138,17 +149,30 @@
     }
     return row.message ?? stringify(row);
   };
-  api.compact = rows => rows.map(row => formatRow(row, true)).join('\n');
+  api.compact = rows => {
+    const seen = new Map();
+    const symbols = new Set();
+    return rows.map(row => {
+      if (!row?.symbol) return formatRow(row, true, seen);
+      if (row.matched === false) return '';
+      const {name, lines} = row.symbol;
+      const key = row.path + ':' + lines.join('-');
+      if (symbols.has(key)) return '';
+      symbols.add(key);
+      return row.path + ':' + row.line + ' ' + name + ' L' + lines.join('-');
+    }).filter(Boolean).join('\n');
+  };
   api.text = value => {
     if (Array.isArray(value)) {
       let previous;
+      const seen = new Map();
       return value.map(row => {
         const key = row?.symbol && row.path + ':' + row.symbol.lines.join('-');
         const header = key && key !== previous && row.line !== row.symbol.lines[0]
           ? '## ' + row.path + ' > ' + row.symbol.name + ' L' + row.symbol.lines.join('-') + '\n' : '';
         previous = key;
-        return header + formatRow(row, false);
-      }).join('\n');
+        return header + formatRow(row, false, seen);
+      }).filter(Boolean).join('\n');
     }
     if (Array.isArray(value?.items)) return api.text(value.items);
     const data = value?.data;

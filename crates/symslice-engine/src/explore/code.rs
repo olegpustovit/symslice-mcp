@@ -6,7 +6,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::{
-    Case, Noise, Opts, PREVIEW_HITS, build_regex, is_catalog, no_matches, non_code, previews, scan,
+    Case, Noise, Opts, build_regex, is_catalog, no_matches, non_code, scan,
     spans::{self, Spans},
     walker,
 };
@@ -160,8 +160,6 @@ pub(crate) fn grep(root: &Path, args: Value, warnings: &mut Vec<String>) -> anyh
     let mut bytes = 0;
     let mut noise = Noise::default();
     let mut searched = 0;
-    let mut code_hits = 0;
-    let mut snippets = Vec::new();
     for entry in walk(root, &opts, operands)? {
         anyhow::ensure!(!request_stopped(), "Grep cancelled");
         let entry = entry?;
@@ -195,17 +193,9 @@ pub(crate) fn grep(root: &Path, args: Value, warnings: &mut Vec<String>) -> anyh
             continue;
         }
         let symbols = if non_code.is_none() {
-            code_hits += count;
             spans.file(path, Some(&content))
         } else {
             Vec::new()
-        };
-        let mut file_snippets = if code_hits <= PREVIEW_HITS && opts.before == 0 {
-            previews(&rel.to_string_lossy(), &lines, &content, &symbols)
-                .into_iter()
-                .peekable()
-        } else {
-            Vec::new().into_iter().peekable()
         };
         for hit in lines {
             let chain = spans::enclosing(&symbols, hit.line);
@@ -223,28 +213,11 @@ pub(crate) fn grep(root: &Path, args: Value, warnings: &mut Vec<String>) -> anyh
                 bytes <= crate::explore::EXPLORATION_BYTES,
                 "Too many grep results. Narrow glob or max."
             );
-            if file_snippets
-                .peek()
-                .is_some_and(|(line, _)| *line == hit.line)
-            {
-                let (_, snippet) = file_snippets.next().unwrap();
-                snippets.push((hits.len(), snippet));
-            }
             if non_code.is_some() {
                 non_code_hits.push(row);
             } else {
                 hits.push(row);
             }
-        }
-    }
-    if code_hits <= PREVIEW_HITS {
-        for (index, preview) in snippets {
-            bytes += preview.len();
-            anyhow::ensure!(
-                bytes <= crate::explore::EXPLORATION_BYTES,
-                "Too many grep results. Narrow glob or max."
-            );
-            hits[index]["preview"] = json!(preview.trim_end());
         }
     }
     hits.extend(non_code_hits);
