@@ -1,22 +1,22 @@
 declare namespace symslice {
   type ToolReply<T> = {ok: true; data?: T; status?: string; warnings?: string[]; _meta?: {confidence?: string}};
-  // Rank declarations. include_body shows top code. Regex scans text.
+  // Find declarations, regex hits, or related code (nl). Rows give file index, line, kind, name, snippet and enclosing ref.
   interface searchArgs {
+    cursor?: string;
     include_body?: boolean;
     mode?: "keyword" | "regex" | "nl";
+    per_file_limit?: number;
     query: string;
     scope?: string;
     limit?: number;
     max_tokens?: number;
-    per_file_limit?: number;
-    cursor?: string;
     fuzzy?: boolean;
     compact?: boolean;
     diagnostics?: boolean;
     with_neighbors?: boolean;
   }
-  function search(query: string, options?: Omit<searchArgs, "query">): Array<{path: string; line: number; name: string; kind: string; signature: string; ref: string; body?: string}> & ToolReply<{files?: string[]; rows?: [file: number, line: number, kind: string, name: string, signature: string, id: string, body?: string][]; items?: unknown[]; cursor?: string; truncated?: boolean}>;
-  function search(args: searchArgs): Array<{path: string; line: number; name: string; kind: string; signature: string; ref: string; body?: string}> & ToolReply<{files?: string[]; rows?: [file: number, line: number, kind: string, name: string, signature: string, id: string, body?: string][]; items?: unknown[]; cursor?: string; truncated?: boolean}>;
+  function search(query: string, options?: Omit<searchArgs, "query">): Array<{path: string; line: number; name: string; kind: string; signature: string; ref: string; body?: string}> & ToolReply<{files?: string[]; rows?: [file: number, line: number, kind: string, name: string, signature: string, id: string, body?: string][]; items?: unknown[]; cursor?: string; truncated?: boolean; more_paths?: string[]; hint?: string}>;
+  function search(args: searchArgs): Array<{path: string; line: number; name: string; kind: string; signature: string; ref: string; body?: string}> & ToolReply<{files?: string[]; rows?: [file: number, line: number, kind: string, name: string, signature: string, id: string, body?: string][]; items?: unknown[]; cursor?: string; truncated?: boolean; more_paths?: string[]; hint?: string}>;
   // List file declarations and lines.
   interface outlineArgs {
     path?: string;

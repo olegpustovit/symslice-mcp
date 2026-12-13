@@ -1,7 +1,7 @@
 declare namespace symslice {
   type ToolReply = {ok: true; data?: unknown};
   type GraphResult = {items: unknown[]; truncated: boolean; warnings: string[]; confidence?: string};
-  function search(args: object): object[]; // Rank declarations
+  function search(args: object): object[]; // Find declarations, regex hits, or related code (nl)
   function search(query: string, options?: object): object[];
   function outline(args?: object): ToolReply; // List file declarations and lines.
   function outline(path?: string, options?: object): ToolReply;

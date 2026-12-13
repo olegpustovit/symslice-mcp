@@ -2,7 +2,7 @@
   {
     "name": "search",
     "capabilities_version": "v3",
-    "description": "Locate declarations by identifier, source lines by regex, or code by question (nl). Rows give file index, line, kind, name, snippet and enclosing ref.",
+    "description": "Find declarations, regex hits, or related code (nl). Rows give file index, line, kind, name, snippet and enclosing ref.",
     "outputSchema": {"type":"object","required":["ok"],"properties":{"ok":{"type":"boolean"},"data":{"type":"object","properties":{"rows":{"type":"array"},"files":{"type":"array"},"items":{"type":"array"},"suggestions":{"type":"array"},"cursor":{"type":"string"}}}}},
     "inputSchema": {
       "type": "object",

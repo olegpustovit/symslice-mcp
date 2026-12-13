@@ -280,17 +280,14 @@ fn tool_details(name: &str) -> (&'static [&'static str], &'static str) {
     match name {
         "search" => (
             &[
-                "scope?: string",
                 "limit?: number",
                 "max_tokens?: number",
-                "per_file_limit?: number",
-                "cursor?: string",
                 "fuzzy?: boolean",
                 "compact?: boolean",
                 "diagnostics?: boolean",
                 "with_neighbors?: boolean",
             ],
-            "{files?: string[]; rows?: [file: number, line: number, kind: string, name: string, signature: string, id: string, body?: string][]; items?: unknown[]; cursor?: string; truncated?: boolean}",
+            "{files?: string[]; rows?: [file: number, line: number, kind: string, name: string, signature: string, id: string, body?: string][]; items?: unknown[]; cursor?: string; truncated?: boolean; more_paths?: string[]; hint?: string}",
         ),
         "outline" => (
             &["paths?: string[]", "view?: string", "max_tokens?: number"],
