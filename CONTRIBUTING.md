@@ -14,10 +14,11 @@ cargo build --workspace --all-targets
 cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings
 cargo fmt --all -- --check
-cargo run -- self-check --workspace .
+SYMSLICE_INDEX_DIR="$(mktemp -d)" cargo run -- self-check --workspace .
 ```
 
-CI (`.github/workflows/ci.yml`) runs the same commands on Linux and macOS.
+Run these checks locally on Linux and macOS before merging. See
+[AGENTS.md](AGENTS.md#commands) for the additional macOS stdio check.
 
 Integration tests are compiled into a single `integration` binary
 (`tests/all.rs`). Run one file with, for example,
