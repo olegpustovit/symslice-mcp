@@ -232,9 +232,18 @@ cargo fmt --all
 `cargo nextest run` handles incremental compilation — rustc only rebuilds
 changed crates.
 
-Full suite (merge gate or sanity check):
+Before merging, run the [local checks](CONTRIBUTING.md#dev-loop) on Linux
+and macOS with stable Rust. Report failures or missing hosts; do not assume
+a push runs CI. The native release workflow is separate.
+
+For the macOS stdio regression, before the full suite run:
 
 ```bash
-cargo nextest run
+diag=$(mktemp -d) && touch "$diag/start"
+cargo test --test integration stdio_pipeline -- --test-threads=1
 ```
+
+On a crash, collect reports locally with
+`bash .github/scripts/collect-macos-crash-reports.sh "$diag/start" "$diag"`.
+Keep diagnostics private. `cargo nextest run` remains available for full sanity checks.
 
